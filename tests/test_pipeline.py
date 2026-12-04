@@ -145,7 +145,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--name", "Acme Cloud Observability",
                     "--site-url", "https://acme-cloud.example",
                     "--languages", "en",
-                    "--theme-preset", "modern-slate",
+                    "--theme-preset", "emerald-clean",
                     "--kb", str(kb),
                 ],
                 capture_output=True, text=True, check=True,
@@ -180,7 +180,11 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             (art / "assets" / "arch.svg").write_text(SAMPLE_SVG, encoding="utf-8")
             (art / "draft.en.md").write_text(
                 "# Tail-Based OpenTelemetry Sampling Guide\n\n"
-                "Tail-based sampling retains 100% of error traces while capping storage cost.\n\n"
+                "> [!SUMMARY]\n"
+                "> Tail-based sampling retains 100% of error traces while capping ingestion cost.\n\n"
+                "> [!HERO-CTA]\n"
+                "> - [Read Trace Docs](https://acme-cloud.example/docs/traces)\n"
+                "> - [Compare Plans](https://acme-cloud.example/pricing)\n\n"
                 "![Sampling pipeline](assets/arch.svg \"Figure 1: Collector Architecture\")\n\n"
                 "## Head vs Tail Sampling\n\nSee [Trace Docs](https://acme-cloud.example/docs/traces).\n\n"
                 "## Collector Sizing\n\nMemory budget details.\n\n"
@@ -197,13 +201,16 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             prompt_text = Path(json.loads(rp.stdout)["prompt_file"]).read_text(encoding="utf-8")
             self.assertIn("Never claim 100% zero-downtime SLA.", prompt_text)
 
-            # 4. Build & verify self-contained HTML with custom container class
+            # 4. Build & verify self-contained HTML with custom container class, sidebar-toc, summary card & hero CTA
             subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
             v = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True, check=True)
             rep = json.loads(v.stdout)
             self.assertTrue(rep["all_passed"])
             out_html = (art / "dist" / "otel-sampling-guide-en.html").read_text(encoding="utf-8")
             self.assertIn("acme-saas-article", out_html)
+            self.assertIn("gf-layout-grid", out_html)
+            self.assertIn("gf-summary-card", out_html)
+            self.assertIn("gf-hero-cta", out_html)
             self.assertIn("data:image/webp;base64,", out_html)
 
     def test_review_scoring_and_round3_fallback_80(self) -> None:

@@ -79,27 +79,32 @@ function stripLeadingH1(md) {
   return md.replace(/^\s*#\s+[^\n]+\n+/, '');
 }
 
-function extractCtaBlock(md) {
+function extractSpecialBlocks(md) {
   const lines = md.split(/\r?\n/);
   const kept = [];
-  let ctaLines = null;
-  let inCta = false;
+  const blocks = { SUMMARY: [], 'HERO-CTA': [], CTA: [] };
+  let active = null;
   for (const line of lines) {
-    if (!inCta && /^\s*>\s*\[!CTA\]\s*$/i.test(line)) {
-      inCta = true;
-      ctaLines = [];
+    const startMatch = !active && line.match(/^\s*>\s*\[!(SUMMARY|HERO-CTA|CTA)\]\s*$/i);
+    if (startMatch) {
+      active = startMatch[1].toUpperCase();
       continue;
     }
-    if (inCta) {
+    if (active) {
       if (/^\s*>/.test(line)) {
-        ctaLines.push(line.replace(/^\s*>\s?/, ''));
+        blocks[active].push(line.replace(/^\s*>\s?/, ''));
         continue;
       }
-      inCta = false;
+      active = null;
     }
     kept.push(line);
   }
-  return { bodyMd: kept.join('\n'), ctaMd: ctaLines ? ctaLines.join('\n').trim() : '' };
+  return {
+    bodyMd: kept.join('\n'),
+    summaryMd: blocks.SUMMARY.join('\n').trim(),
+    heroCtaMd: blocks['HERO-CTA'].join('\n').trim(),
+    ctaMd: blocks.CTA.join('\n').trim(),
+  };
 }
 
 function buildTokenizedCss(profile, lang) {
@@ -131,15 +136,25 @@ ${p} {
 }
 ${p} *, ${p} *::before, ${p} *::after { box-sizing: border-box; }
 ${p} .gf-inner { max-width: ${t.max_width_px}px; margin: 0 auto; }
-${p} .gf-header { padding-bottom: 22px; border-bottom: 1px solid var(--gf-border); margin-bottom: 28px; }
-${p} .gf-kicker { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gf-muted); margin: 0 0 11px; }
-${p} .gf-title { font-size: 31px; font-weight: 700; line-height: 1.3; letter-spacing: -0.01em; color: var(--gf-ink); margin: 0 0 15px; }
-${p} .gf-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-size: 14px; color: var(--gf-muted); margin: 0; }
-${p} .gf-toc { background: var(--gf-tint); border: 1px solid var(--gf-border); border-radius: 10px; padding: 18px 22px; margin: 0 0 28px; }
-${p} .gf-toc-title { font-size: 14px; font-weight: 700; color: var(--gf-ink); margin: 0 0 10px; }
-${p} .gf-toc ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
-${p} .gf-toc a { color: var(--gf-ink); text-decoration: none; border-bottom: 1px solid var(--gf-border); }
-${p} .gf-toc a:hover { border-bottom-color: var(--gf-accent); }
+${p} .gf-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 44px; align-items: start; }
+${p} .gf-main { min-width: 0; }
+${p} .gf-sidebar { position: sticky; top: 24px; min-width: 0; }
+${p} .gf-header { padding-bottom: 20px; border-bottom: 1px solid var(--gf-border); margin-bottom: 24px; }
+${p} .gf-kicker { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gf-accent); margin: 0 0 10px; }
+${p} .gf-title { font-size: 32px; font-weight: 700; line-height: 1.28; letter-spacing: -0.015em; color: var(--gf-ink); margin: 0 0 14px; }
+${p} .gf-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; font-size: 13.5px; color: var(--gf-muted); margin: 0; }
+${p} .gf-summary-card { background: var(--gf-tint); border: 1px solid var(--gf-border); border-radius: 12px; padding: 18px 22px; margin: 0 0 22px; box-shadow: 0 2px 10px rgba(17, 24, 39, 0.05); font-size: 15.5px; line-height: 1.7; color: var(--gf-ink); }
+${p} .gf-summary-card p:last-child { margin-bottom: 0; }
+${p} .gf-hero-cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 0 0 28px; }
+${p} .gf-pill-primary { display: inline-block; padding: 10px 24px; border-radius: 999px; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); font-size: 14.5px; font-weight: 600; text-decoration: none; border: 1.5px solid var(--gf-cta-btn-bg); }
+${p} .gf-pill-outline { display: inline-block; padding: 10px 24px; border-radius: 999px; background: var(--gf-surface); color: var(--gf-accent); font-size: 14.5px; font-weight: 600; text-decoration: none; border: 1.5px solid var(--gf-accent); }
+${p} .gf-toc { background: var(--gf-tint); border: 1px solid var(--gf-border); border-radius: 12px; padding: 18px 22px; margin: 0 0 28px; }
+${p} .gf-sidebar .gf-toc { background: var(--gf-surface); margin: 0; padding: 18px 20px; box-shadow: 0 2px 10px rgba(17, 24, 39, 0.04); }
+${p} .gf-toc-title { font-size: 14px; font-weight: 700; color: var(--gf-ink); margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--gf-border); }
+${p} .gf-toc ol { margin: 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.48; }
+${p} .gf-sidebar .gf-toc ol { list-style: disc; }
+${p} .gf-toc a { color: var(--gf-ink); text-decoration: none; border-bottom: 1px solid transparent; }
+${p} .gf-toc a:hover { color: var(--gf-accent); border-bottom-color: var(--gf-accent); }
 ${p} h2 { font-size: 23.5px; font-weight: 700; line-height: 1.36; color: var(--gf-ink); margin: 38px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--gf-border); scroll-margin-top: 24px; }
 ${p} h3 { font-size: 18.5px; font-weight: 700; line-height: 1.42; color: var(--gf-ink); margin: 26px 0 10px; scroll-margin-top: 24px; }
 ${p} p { margin: 0 0 16px; }
@@ -154,17 +169,22 @@ ${p} figure { margin: 26px 0; padding: 0; }
 ${p} figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 10px; border: 1px solid var(--gf-border); background: var(--gf-surface); }
 ${p} figcaption { margin-top: 10px; font-size: 13.5px; line-height: 1.55; color: var(--gf-muted); text-align: center; }
 ${p} .gf-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 22px 0; border: 1px solid var(--gf-border); border-radius: 10px; background: var(--gf-surface); }
-${p} table { width: 100%; border-collapse: collapse; min-width: 580px; font-size: 14.5px; line-height: 1.58; }
-${p} th { background: var(--gf-tint); color: var(--gf-ink); font-weight: 700; text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--gf-border); }
-${p} td { padding: 11px 14px; border-bottom: 1px solid var(--gf-border); vertical-align: top; }
+${p} table { width: 100%; border-collapse: collapse; min-width: 540px; font-size: 14.5px; line-height: 1.58; }
+${p} th { background: var(--gf-tint); color: var(--gf-ink); font-weight: 700; text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--gf-border); border-right: 1px solid var(--gf-border); }
+${p} td { padding: 11px 14px; border-bottom: 1px solid var(--gf-border); border-right: 1px solid var(--gf-border); vertical-align: top; }
+${p} th:last-child, ${p} td:last-child { border-right: none; }
 ${p} tr:last-child td { border-bottom: none; }
 ${p} .gf-cta { margin-top: 42px; padding: 26px 24px; background: var(--gf-cta-bg); color: var(--gf-cta-ink); border: 1px solid var(--gf-border); border-radius: 12px; }
 ${p} .gf-cta h2, ${p} .gf-cta h3 { margin: 0 0 10px; padding: 0; border: none; font-size: 20.5px; color: var(--gf-cta-ink); }
 ${p} .gf-cta p { margin: 0 0 16px; color: var(--gf-cta-ink); opacity: 0.92; }
 ${p} .gf-cta-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
-${p} .gf-cta-btn { display: inline-block; padding: 11px 22px; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); font-weight: 700; text-decoration: none; border-radius: 8px; }
+${p} .gf-cta-btn { display: inline-block; padding: 11px 24px; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); font-weight: 700; text-decoration: none; border-radius: 999px; }
 ${p} .gf-cta-link { color: var(--gf-cta-ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--gf-accent); }
 ${p} .gf-placeholder { border: 2px dashed var(--gf-accent); background: var(--gf-tint); border-radius: 10px; padding: 22px; margin: 24px 0; color: var(--gf-ink); }
+@media (max-width: 960px) {
+  ${p} .gf-layout-grid { grid-template-columns: 1fr; gap: 20px; }
+  ${p} .gf-sidebar { position: static; order: -1; }
+}
 @media (max-width: 680px) {
   ${p} { padding: 24px 16px 42px; font-size: 15.5px; }
   ${p} .gf-title { font-size: 24.5px; }
@@ -230,6 +250,19 @@ function findManifestEntry(manifest, relSrc) {
   return null;
 }
 
+function renderHeroCtaHtml(heroCtaMd) {
+  if (!heroCtaMd) return '';
+  const links = [];
+  for (const l of heroCtaMd.split(/\r?\n/).filter(Boolean)) {
+    const m = l.match(/^\s*[-*]?\s*\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)\s*$/);
+    if (m) links.push({ label: m[1].trim(), href: m[2].trim() });
+  }
+  if (!links.length) return '';
+  return `<div class="gf-hero-cta">${links
+    .map((lnk, idx) => `<a class="${idx === 0 ? 'gf-pill-primary' : 'gf-pill-outline'}" href="${escapeHtml(lnk.href)}">${escapeHtml(lnk.label)}</a>`)
+    .join('')}</div>`;
+}
+
 function renderCtaHtml(ctaMd, mdParser) {
   if (!ctaMd) return '';
   const lines = ctaMd.split(/\r?\n/).filter(Boolean);
@@ -256,7 +289,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
     throw new Error(`Draft markdown missing: ${draftPath}`);
   }
   const rawMd = fs.readFileSync(draftPath, 'utf8');
-  const { bodyMd, ctaMd } = extractCtaBlock(stripLeadingH1(rawMd));
+  const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
   const tokens = md.parse(bodyMd, {});
@@ -384,15 +417,46 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
         .join('')}</ol></nav>`
     : '';
 
+  const summaryHtml = summaryMd ? `<div class="gf-summary-card">\n${md.render(summaryMd)}</div>` : '';
+  const heroCtaHtml = renderHeroCtaHtml(heroCtaMd);
   const ctaHtml = renderCtaHtml(ctaMd, md);
   const htmlLang = lang === 'en' ? 'en' : 'zh-CN';
   const css = buildTokenizedCss(profile, lang);
+  const useSidebar = profile.theme.layout === 'sidebar-toc' && Boolean(tocHtml);
 
   const metaItems = [
     `<span>${dateLabel}<time datetime="${escapeHtml(pubDate)}">${escapeHtml(formatDate(pubDate, lang))}</time></span>`,
     author ? `<span>${escapeHtml(author)}</span>` : '',
     metaExtra ? `<span>${escapeHtml(metaExtra)}</span>` : '',
   ].filter(Boolean).join('\n      ');
+
+  const headerHtml = `<header class="gf-header">
+    ${kicker ? `<p class="gf-kicker">${escapeHtml(kicker)}</p>` : ''}
+    <h1 class="gf-title">${escapeHtml(title)}</h1>
+    <p class="gf-meta">
+      ${metaItems}
+    </p>
+  </header>`;
+
+  const innerContent = useSidebar
+    ? `<div class="gf-layout-grid">
+    <div class="gf-main">
+      ${headerHtml}
+      ${summaryHtml}
+      ${heroCtaHtml}
+      ${renderedBody}
+      ${ctaHtml}
+    </div>
+    <aside class="gf-sidebar">
+      ${tocHtml}
+    </aside>
+  </div>`
+    : `${headerHtml}
+  ${summaryHtml}
+  ${heroCtaHtml}
+  ${tocHtml}
+  ${renderedBody}
+  ${ctaHtml}`;
 
   const html = `<!doctype html>
 <html lang="${htmlLang}">
@@ -407,16 +471,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
 ${css}
 </style>
 <div class="gf-inner">
-  <header class="gf-header">
-    ${kicker ? `<p class="gf-kicker">${escapeHtml(kicker)}</p>` : ''}
-    <h1 class="gf-title">${escapeHtml(title)}</h1>
-    <p class="gf-meta">
-      ${metaItems}
-    </p>
-  </header>
-  ${tocHtml}
-  ${renderedBody}
-  ${ctaHtml}
+  ${innerContent}
 </div>
 </article>
 </body>

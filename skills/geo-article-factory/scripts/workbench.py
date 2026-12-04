@@ -864,7 +864,8 @@ def make_handler(
                 languages = str(body.get("languages") or "zh").strip()
                 author_zh = str(body.get("author_zh") or "").strip()
                 author_en = str(body.get("author_en") or "").strip()
-                theme_preset = str(body.get("theme_preset") or "modern-slate").strip()
+                theme_preset = str(body.get("theme_preset") or "emerald-clean").strip()
+                layout = str(body.get("layout") or "").strip()
                 kb_path = str(body.get("kb") or "").strip()
                 redlines = [str(x).strip() for x in (body.get("redlines") or []) if str(x).strip()]
                 if not PROFILE_ID_RE.fullmatch(pid) or not name:
@@ -878,6 +879,8 @@ def make_handler(
                     "--languages", languages,
                     "--theme-preset", theme_preset,
                 ]
+                if layout in ("single-column", "sidebar-toc"):
+                    cmd.extend(["--layout", layout])
                 if site_url:
                     cmd.extend(["--site-url", site_url])
                 if author_zh:

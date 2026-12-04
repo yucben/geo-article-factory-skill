@@ -340,9 +340,21 @@
         </div>
         <div class="field-stack">
           <span>文章排版配色（点击卡片切换，一眼看效果）</span>
-          <input type="hidden" id="profTheme" value="warm-editorial">
+          <input type="hidden" id="profTheme" value="emerald-clean">
           <div class="theme-picker-grid" id="themePickerGrid" role="radiogroup" aria-label="文章排版配色">
-            <button type="button" class="theme-card active" data-theme="warm-editorial" aria-checked="true">
+            <button type="button" class="theme-card active" data-theme="emerald-clean" data-default-layout="sidebar-toc" aria-checked="true">
+              <div class="theme-preview tp-two-col" style="background:#FFFFFF;border-color:#E5E7EB">
+                <div class="tp-col-main">
+                  <span class="tp-title" style="background:#111827"></span>
+                  <span class="tp-summary" style="background:#F5F7FA"></span>
+                  <span class="tp-cta" style="background:#2E9E5B"></span>
+                </div>
+                <div class="tp-col-toc" style="background:#F9FAFB;border-color:#E5E7EB"></div>
+              </div>
+              <strong>翠绿白底独立站风</strong>
+              <span class="muted small">外贸 B2B · 包装/制造 · 右栏目录</span>
+            </button>
+            <button type="button" class="theme-card" data-theme="warm-editorial" data-default-layout="single-column" aria-checked="false">
               <div class="theme-preview" style="background:#FDF9F3;border-color:rgba(51,45,41,0.16)">
                 <span class="tp-title" style="background:#332D29"></span>
                 <span class="tp-line" style="background:#6B5E53"></span>
@@ -351,30 +363,42 @@
               <strong>暖米书刊风</strong>
               <span class="muted small">消费品牌 · 生活方式 · 门店故事</span>
             </button>
-            <button type="button" class="theme-card" data-theme="olive-gold" aria-checked="false">
+            <button type="button" class="theme-card" data-theme="olive-gold" data-default-layout="single-column" aria-checked="false">
               <div class="theme-preview" style="background:#F6F5EC;border-color:rgba(42,44,33,0.18)">
                 <span class="tp-title" style="background:#2A2C21"></span>
                 <span class="tp-line" style="background:#555847"></span>
                 <span class="tp-cta" style="background:#C5A500"></span>
               </div>
               <strong>暖橄榄工业风</strong>
-              <span class="muted small">制造业 · B2B 工厂 · 供应链指南</span>
+              <span class="muted small">制造业 · 供应链指南 · 沉稳质感</span>
             </button>
-            <button type="button" class="theme-card" data-theme="modern-slate" aria-checked="false">
-              <div class="theme-preview" style="background:#FFFFFF;border-color:rgba(24,32,44,0.15)">
-                <span class="tp-title" style="background:#18202C"></span>
-                <span class="tp-line" style="background:#526071"></span>
-                <span class="tp-cta" style="background:#2563EB"></span>
+            <button type="button" class="theme-card" data-theme="modern-slate" data-default-layout="sidebar-toc" aria-checked="false">
+              <div class="theme-preview tp-two-col" style="background:#FFFFFF;border-color:rgba(24,32,44,0.15)">
+                <div class="tp-col-main">
+                  <span class="tp-title" style="background:#18202C"></span>
+                  <span class="tp-summary" style="background:#F3F5F8"></span>
+                  <span class="tp-cta" style="background:#2563EB"></span>
+                </div>
+                <div class="tp-col-toc" style="background:#F8FAFC;border-color:rgba(24,32,44,0.12)"></div>
               </div>
               <strong>纯净白底商务风</strong>
-              <span class="muted small">软件 SaaS · 企业服务 · 技术方案</span>
+              <span class="muted small">软件 SaaS · 企业服务 · 右栏目录</span>
             </button>
           </div>
         </div>
-        <label class="field-stack">
-          <span>默认文章署名（选填，留空自动用上面的品牌名）</span>
-          <input type="text" id="profAuthorZh" placeholder="如：XX 官方研发团队（选填）">
-        </label>
+        <div class="form-row">
+          <label class="field-stack">
+            <span>页面结构框架</span>
+            <select id="profLayout">
+              <option value="sidebar-toc">桌面右栏粘性目录 + 摘要卡（推荐长文）</option>
+              <option value="single-column">经典单栏沉浸阅读（手机/CMS 通用）</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>默认文章署名（选填）</span>
+            <input type="text" id="profAuthorZh" placeholder="留空自动用品牌名">
+          </label>
+        </div>
         <label class="field-stack">
           <span>默认知识库 .md（选填，选完自动提取官网内链池）</span>
           <div class="kb-picker-row">

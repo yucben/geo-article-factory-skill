@@ -1016,6 +1016,7 @@ function bindEvents() {
         c.setAttribute('aria-checked', active ? 'true' : 'false');
       });
       $('#profTheme').value = card.dataset.theme;
+      if (card.dataset.defaultLayout) $('#profLayout').value = card.dataset.defaultLayout;
     });
   });
   $$('#redlineChips .chip-btn').forEach((btn) => {
@@ -1033,9 +1034,10 @@ function bindEvents() {
 
   $('#btnNewProfile').addEventListener('click', () => {
     $('#formNewProfile').reset();
-    $('#profTheme').value = 'warm-editorial';
+    $('#profTheme').value = 'emerald-clean';
+    $('#profLayout').value = 'sidebar-toc';
     $$('#themePickerGrid .theme-card').forEach((c) => {
-      const active = c.dataset.theme === 'warm-editorial';
+      const active = c.dataset.theme === 'emerald-clean';
       c.classList.toggle('active', active);
       c.setAttribute('aria-checked', active ? 'true' : 'false');
     });
@@ -1052,6 +1054,7 @@ function bindEvents() {
       site_url: $('#profUrl').value.trim(),
       languages: $('#profLangs').value,
       theme_preset: $('#profTheme').value,
+      layout: $('#profLayout').value,
       author_zh: $('#profAuthorZh').value.trim(),
       kb: $('#profKb').value.trim(),
       redlines,

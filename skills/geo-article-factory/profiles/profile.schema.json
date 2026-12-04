@@ -46,6 +46,7 @@
       "required": ["container_class", "bg", "ink", "accent"],
       "properties": {
         "container_class": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$" },
+        "layout": { "type": "string", "enum": ["single-column", "sidebar-toc"] },
         "max_width_px": { "type": "integer" },
         "bg": { "type": "string" },
         "surface": { "type": "string" },

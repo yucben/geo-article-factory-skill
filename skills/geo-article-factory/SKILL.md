@@ -91,6 +91,10 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Articl
 ### Step 1.2: Draft Markdown (Pass 1) & Anti-Defensive Trim (Pass 2)
 1. **Pass 1 (isolated from negative prohibition lists)**: Write `articles/<slug>/draft.<primary_lang>.md` from `fact-sheet.md` and `editorial-guide.md` in confident practitioner voice (70% Answer-First verifiable evidence + 30% concrete CTA).
    - Open every core H2/H3 with a standalone 40–80 word extractable answer block.
+   - **Optional High-Converting Editorial Blocks** (great for `sidebar-toc` / B2B buying guides):
+     - `> [!SUMMARY]` right after H1: 2–3 sentence executive summary rendered as a soft elevated card above the fold.
+     - `> [!HERO-CTA]` right after summary: 1–2 verified links (`- [Primary CTA](https://...)` / `- [Secondary CTA](https://...)`) rendered as primary solid + secondary outlined pill buttons.
+     - Recommended B2B decision-guide spine: Core Definition → Step-by-Step Verification (`Step 1..N`) → Comparison Table → Buyer Question-to-Verify 2-Column Table → Pre-Quote Preparation Checklist → FAQ.
    - Include structured comparison tables, process steps, and buyer-language FAQs where natural.
    - **Rich Contextual Internal Linking (内链论据强化)**: Weave **3–6 contextual internal links** across core H2/H3 arguments—linking specific product specs, manufacturing/capability pages, FAQ/terms pages, and in-depth guides as verifiable supporting evidence (use descriptive anchor text like `[洁净车间与研发能力](https://...)`, never generic "点击这里" / "click here"). Every URL MUST come verbatim from `profile.verified_links` / `fact-sheet.md` (zero invented paths).
    - Place image references pointing to `assets/<filename>` with accurate `alt` text (first image = overview cover).

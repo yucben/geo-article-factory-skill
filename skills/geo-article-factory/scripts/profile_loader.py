@@ -58,6 +58,7 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         },
         "theme": {
             "container_class": ccls,
+            "layout": str(theme.get("layout") or "single-column") if str(theme.get("layout") or "single-column") in ("single-column", "sidebar-toc") else "single-column",
             "max_width_px": int(theme.get("max_width_px", 860)),
             "bg": str(theme.get("bg") or "#FAF8F3"),
             "surface": str(theme.get("surface") or "#FFFFFF"),

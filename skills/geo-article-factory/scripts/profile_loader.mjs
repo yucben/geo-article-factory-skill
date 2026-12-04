@@ -23,6 +23,7 @@ function normalizeProfile(data) {
     allow_any_links: Boolean(data.allow_any_links),
     theme: {
       container_class: String(theme.container_class || `${pid}-article`),
+      layout: ['single-column', 'sidebar-toc'].includes(theme.layout) ? theme.layout : 'single-column',
       max_width_px: Number(theme.max_width_px || 860),
       bg: String(theme.bg || '#FAF8F3'),
       surface: String(theme.surface || '#FFFFFF'),

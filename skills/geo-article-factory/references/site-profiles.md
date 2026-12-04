@@ -18,7 +18,8 @@ python3 <SKILL_DIR>/scripts/init_profile.py \
   --name "Acme Cloud" \
   --site-url "https://acme-cloud.example/" \
   --languages zh,en \
-  --theme-preset modern-slate \
+  --theme-preset emerald-clean \
+  --layout sidebar-toc \
   --kb path/to/acme-kb.md \
   --redline "Never promise 100% uptime or undisclosed pricing." \
   --term "SOC 2 Type II audited"
@@ -31,7 +32,8 @@ This creates:
 ## Theme Tokens (`profile.json → theme`)
 
 All generated self-contained HTML uses scoped CSS variables under `.<container_class>`:
-- `container_class` (e.g., `acme-article`), `max_width_px`
+- `container_class` (e.g., `acme-article`), `layout` (`sidebar-toc` sticky desktop right TOC + mobile auto-stack, or `single-column`), `max_width_px`
+- Built-in theme presets: `emerald-clean` (white + crisp emerald `#2E9E5B` + sticky right TOC), `warm-editorial`, `olive-gold`, `modern-slate`
 - `bg`, `surface`, `tint`, `ink`, `muted`, `border`, `accent`
 - `cta_bg`, `cta_ink`, `cta_btn_bg`, `cta_btn_ink`
 - `fonts_by_lang` (`zh`, `en` system/site-local sans-serif stacks—zero remote fonts)

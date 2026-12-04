@@ -21,7 +21,23 @@ from profile_loader import PROFILE_ID_RE, validate_profile  # noqa: E402
 ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|ico|pdf|xml|zip|css|js|woff2?)$", re.I)
 
 THEME_PRESETS = {
+    "emerald-clean": {
+        "layout": "sidebar-toc",
+        "bg": "#FFFFFF",
+        "surface": "#FFFFFF",
+        "tint": "#F5F7FA",
+        "ink": "#111827",
+        "muted": "#6B7280",
+        "border": "#E5E7EB",
+        "accent": "#2E9E5B",
+        "cta_bg": "#F5F7FA",
+        "cta_ink": "#111827",
+        "cta_btn_bg": "#2E9E5B",
+        "cta_btn_ink": "#FFFFFF",
+        "max_width_px": 1120,
+    },
     "warm-editorial": {
+        "layout": "single-column",
         "bg": "#FDF9F3",
         "surface": "#FFFFFF",
         "tint": "#F5EBDD",
@@ -36,6 +52,7 @@ THEME_PRESETS = {
         "max_width_px": 820,
     },
     "olive-gold": {
+        "layout": "single-column",
         "bg": "#F6F5EC",
         "surface": "#FFFFFF",
         "tint": "#EFECE0",
@@ -50,6 +67,7 @@ THEME_PRESETS = {
         "max_width_px": 880,
     },
     "modern-slate": {
+        "layout": "sidebar-toc",
         "bg": "#FFFFFF",
         "surface": "#FFFFFF",
         "tint": "#F3F5F8",
@@ -61,7 +79,7 @@ THEME_PRESETS = {
         "cta_ink": "#F8FAFC",
         "cta_btn_bg": "#2563EB",
         "cta_btn_ink": "#FFFFFF",
-        "max_width_px": 860,
+        "max_width_px": 1120,
     },
 }
 
@@ -108,7 +126,8 @@ def main() -> int:
     parser.add_argument("--author-zh", default="", help="Default Chinese author/brand line")
     parser.add_argument("--author-en", default="", help="Default English author/brand line")
     parser.add_argument("--output-format", default="self_contained_html", choices=["self_contained_html"])
-    parser.add_argument("--theme-preset", default="modern-slate", choices=list(THEME_PRESETS.keys()))
+    parser.add_argument("--theme-preset", default="emerald-clean", choices=list(THEME_PRESETS.keys()))
+    parser.add_argument("--layout", default="", choices=["", "single-column", "sidebar-toc"], help="Optional layout override")
     parser.add_argument("--kb", default="", help="Optional knowledge base .md path (auto-extracts links)")
     parser.add_argument("--sitemap", default="", help="Optional local sitemap.xml path (auto-extracts links)")
     parser.add_argument("--link", action="append", default=[], help="Extra verified URL (repeatable)")
@@ -133,7 +152,13 @@ def main() -> int:
     links.extend(args.link)
     dedup_links = list(dict.fromkeys(u.strip() for u in links if u.strip()))
 
-    preset = THEME_PRESETS[args.theme_preset]
+    preset = dict(THEME_PRESETS[args.theme_preset])
+    if args.layout:
+        preset["layout"] = args.layout
+        if args.layout == "sidebar-toc" and preset.get("max_width_px", 860) < 1040:
+            preset["max_width_px"] = 1120
+        elif args.layout == "single-column" and preset.get("max_width_px", 860) > 960:
+            preset["max_width_px"] = 860
     profile_data = validate_profile({
         "id": pid,
         "name": args.name.strip(),
