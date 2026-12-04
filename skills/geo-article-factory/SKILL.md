@@ -1,66 +1,57 @@
 ---
 name: geo-article-factory
 description: >-
-  End-to-end two-phase GEO article production workflow for daohefashion
-  (daohefashion.com) and Huaxia (huaxia-cosmetic.com). Use when drafting,
-  anti-defensive checking, multi-vendor scoring, illustrating, or compiling
-  self-contained CMS-ready static HTML articles from knowledge base markdown
-  files.
+  Generic, plug-and-play two-phase GEO article production workflow and local
+  workbench for any brand or B2B/B2C website. Use when onboarding a new site
+  profile, drafting from knowledge base markdown files, anti-defensive gating,
+  multi-vendor blind scoring, illustrating, or compiling self-contained Base64
+  static HTML articles.
 ---
 
-# GEO Article Factory
+# GEO Article Factory (Generic Profile-Driven Engine)
 
-Two-phase, resumable workflow that turns knowledge-base `.md` files + title + GEO intent into CMS-verified, offline-ready static HTML articles for **道和时尚 (`daohe`)** and **华厦官网 (`huaxia`)**.
+Two-phase, resumable workflow that turns **any project's** knowledge-base `.md` files + title + GEO intent + plug-and-play **Site Profile** into CMS-verified, offline self-contained Base64 WebP static HTML articles.
 
-Every article lives in its own state folder `<workspace>/articles/<slug>/`. Never mutate source knowledge base files.
+Every article lives in `<workspace>/articles/<slug>/`. Every project/website configuration lives in `<workspace>/profiles/<site-id>/` (overriding built-in starter examples). Never mutate source knowledge base files.
 
 ## Prerequisites
 
 - **Python 3.9+** and **Node.js 18+** (run `npm install` once inside the skill repo root to install `sharp` and `markdown-it`).
-- **Anti-defensive copy CLI** (`check-defensive-copy`, optional but strongly recommended): install from `https://github.com/yucben/anti-defensive-copy-skill`. If unavailable in your environment, apply the same Pass 1 / Pass 2 anti-defensive rules manually before proceeding.
+- **Anti-defensive copy CLI** (`check-defensive-copy`, strongly recommended): install from `https://github.com/yucben/anti-defensive-copy-skill`. If unavailable, apply the Pass 1 / Pass 2 anti-defensive rules manually.
 
-## First-Time Installation & Host Adaptation (WorkBuddy / Any Agent)
+## First-Time Installation & Host Adaptation (WorkBuddy / Cindy / Any Agent)
 
-When a user asks you to install this skill into **WorkBuddy**, Antigravity, Claude Code, Codex, Cursor, or another agent workspace, execute this adaptation checklist once and save the detected setup to `<workspace>/.geo-factory-local.json`:
+When a user asks you to install this skill into **WorkBuddy**, **Cindy**, Antigravity, Claude Code, Codex, Cursor, or another agent workspace, execute this adaptation checklist once and save the detected setup to `<workspace>/.geo-factory-local.json`:
 
 1. **Install runtime dependencies**:
    - Verify `python3` (≥3.9) and `node` (≥18).
-   - Run `npm install` in the cloned `geo-article-factory-skill` root (installs `sharp` and `markdown-it`).
-   - Copy or symlink `skills/geo-article-factory` into the workspace's skills directory (e.g., `.agents/skills/geo-article-factory` or WorkBuddy's configured skills folder).
+   - Run `npm install` in the cloned `geo-article-factory-skill` root.
+   - Copy or symlink `skills/geo-article-factory` into the workspace's skills directory (e.g., `.agents/skills/geo-article-factory` or the host's configured skills folder).
 2. **Install or verify `check-defensive-copy`**:
-   - Check `check-defensive-copy --help`. If missing, install companion repo `https://github.com/yucben/anti-defensive-copy-skill` so Pass 2 deterministic gating works automatically.
-3. **Probe multi-vendor review capability & pick the best adapter** (in priority order—never assume `herdr-orch` exists):
+   - Check `check-defensive-copy --help`. If missing, install `https://github.com/yucben/anti-defensive-copy-skill`.
+3. **Probe multi-vendor review capability & pick the best adapter** (never assume `herdr-orch` exists):
    - **Tier A (`herdr-orch`)**: If `~/.agents/skills/herdr-orch/scripts/run_cross_vendor_review.py` exists, use `run_panel_review.py --mode herdr-orch`.
-   - **Tier B (`host_multi_model`)**: If the host (e.g., WorkBuddy / Cursor / IDE agent) can invoke subagents or tools across ≥2 different model vendors, generate `blind-prompt.md` with `--mode prompt-only`, dispatch 2 cross-vendor read-only reviewers, save responses as `.txt`, and run `--mode ingest --report <f1> <f2>`.
-   - **Tier C (`local_cli_or_api`)**: If the host itself is single-model but local CLIs (`codex`, `claude`, `agy`, etc.) or configured API keys for another vendor are available, run `--mode prompt-only`, call the external vendor CLI/API read-only, save output, and run `--mode ingest`.
-   - **Tier D (`human_relay` / explicit `single_vendor_fallback`)**: If no second vendor can be called automatically, run `--mode prompt-only` and ask the user to paste `blind-prompt.md` into another vendor's chat (ChatGPT / Claude / DeepSeek / Gemini) and return the reply for `--mode ingest`. Only use a fresh isolated same-vendor blind judge if the user explicitly approves, and pass `--review-mode single_vendor_fallback` so the report never masquerades as multi-vendor.
-4. **Verify installation**: Run `python3 -m unittest discover -s tests -v` in the skill repo root and report the selected review tier (`A/B/C/D`), `check-defensive-copy` status, and ready-to-use article input format.
+   - **Tier B (`host_multi_model`)**: If the host can invoke subagents across ≥2 different model vendors, generate `blind-prompt.md` with `--mode prompt-only`, dispatch 2 cross-vendor read-only reviewers, save responses as `.txt`, and run `--mode ingest --report <f1> <f2>`.
+   - **Tier C (`local_cli_or_api`)**: If local CLIs (`codex`, `claude`, `agy`, etc.) or external API keys exist, run `--mode prompt-only`, invoke the external model read-only, and run `--mode ingest`.
+   - **Tier D (`human_relay` / explicit `single_vendor_fallback`)**: Run `--mode prompt-only` and ask the user to paste `blind-prompt.md` into another vendor's chat and return the reply for `--mode ingest`. Only use an isolated same-vendor blind judge with explicit user approval, passing `--review-mode single_vendor_fallback`.
+4. **Verify installation**: Run `python3 -m unittest discover -s tests -v`, then report the active review tier (`A/B/C/D`), `check-defensive-copy` status, and how to launch the workbench (`npm run workbench`).
 
-### Copy-Paste Installation Prompt (For Users on WorkBuddy / Other Agents)
+### Copy-Paste Installation Prompt (For Users on WorkBuddy / Cindy / Other Agents)
 
 ```text
-请帮我安装并本地适配这个 GEO 文章生产 Skill：https://github.com/yucben/geo-article-factory-skill
+请帮我安装并本地适配这个通用 GEO 文章生产 Skill：https://github.com/yucben/geo-article-factory-skill
 并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
 
 请按仓库内 skills/geo-article-factory/SKILL.md 的「First-Time Installation & Host Adaptation」章节自动完成：
 1. 克隆仓库、安装 Python/Node 依赖（npm install）并配置到当前工作区 Skills 目录；
-2. 探测你当前环境（如 WorkBuddy）实际可用的多厂商模型调用能力（原生多模型子代理 / 本机其他模型 CLI 或 API / 或生成盲评 Prompt 由我转发其他模型），选择最适合的方案写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
-3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式和开始写第一篇文章的输入格式。
+2. 探测你当前环境（如 WorkBuddy / Cindy）实际可用的多厂商模型调用能力，选择最适合的方案写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
+3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式、如何为新项目建档（init_profile.py）以及如何启动本地小工作台。
 ```
-
-## Required Inputs (Pre-flight)
-
-Confirm all 5 inputs before starting Phase 1:
-1. **Knowledge base file(s)** (`.md`, read-only): e.g., `daohefashion官网知识库.md` or `huaxia-知识库.md`.
-2. **Target site**: `daohe` (default Chinese single HTML) or `huaxia` (Chinese + English dual HTMLs).
-3. **Article title** (plus English title if provided for `huaxia`).
-4. **Core GEO purpose**: AI citation positioning + buyer conversion intent.
-5. **Publish date** (`YYYY-MM-DD`): **must be confirmed**. If omitted by the user, stop and ask before drafting (accept `今天` / `today` to fill today's date).
 
 ## Context Pointers (Read Only What Applies)
 
-- Read [references/site-daohe.md](references/site-daohe.md) when target site is `daohe`.
-- Read [references/site-huaxia.md](references/site-huaxia.md) when target site is `huaxia`.
+- Read [references/site-profiles.md](references/site-profiles.md) when onboarding a new website/project or customizing colors, fonts, links, or redlines.
+- Read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting for that site.
 - Read [references/geo-rubric.md](references/geo-rubric.md) before running multi-vendor scoring or revising drafts.
 - Read [references/visuals-and-svg.md](references/visuals-and-svg.md) before outputting the image brief or authoring SVG flowcharts.
 
@@ -68,102 +59,96 @@ Confirm all 5 inputs before starting Phase 1:
 
 ---
 
+## Step 0: Onboard Any New Project (One-Time Per Website, ~3 Minutes)
+
+If `<workspace>/profiles/<site-id>/profile.json` does not exist yet, create it from a knowledge base `.md` (and optional `sitemap.xml`):
+
+```bash
+python3 <SKILL_DIR>/scripts/init_profile.py \
+  --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
+  --languages <zh|en|zh,en> --theme-preset <warm-editorial|olive-gold|modern-slate> \
+  --kb <path/to/kb.md> [--sitemap <sitemap.xml>]
+```
+
+Review the generated `profiles/<site-id>/profile.json` and `editorial-guide.md` with the user (colors, verified internal links, compliance redlines, locked terminology). You can also create profiles directly in the local workbench UI.
+
+---
+
 ## Phase 1: Draft → Gate → Multi-Vendor Score → Preview & Visual Brief
+
+Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Article title** (plus English title for bilingual profiles), **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
 
 ### Step 1.1: Initialize workspace & lock `fact-sheet.md`
 1. Run:
    ```bash
    python3 <SKILL_DIR>/scripts/init_article.py \
-     --workspace . --site <daohe|huaxia> --slug <slug> --title "<title>" \
+     --workspace . --site <site-id> --slug <slug> --title "<title>" \
      --date <YYYY-MM-DD> --purpose "<geo-purpose>" --kb "<kb-path>" [--en-title "<en-title>"]
    ```
-2. Read the **positive fact sections** of the KB (Daohe §1–5; Huaxia §1–9) and write `articles/<slug>/fact-sheet.md` containing ONLY verified figures, certifications, MOQs, lead times, workflows, product specs, and verified site URLs.
-3. List any required facts missing from the KB under `## Missing Facts`. If critical claims lack source evidence, stop and ask the user before drafting.
-- **Done when**: `state.json`, `brief.md`, and `fact-sheet.md` exist with zero unverified figures or URLs.
+2. Read the **positive fact sections** of the KB and write `articles/<slug>/fact-sheet.md` containing ONLY verified figures, certifications, workflows, specs, and verified site URLs.
+3. List any required missing facts under `## Missing Facts`. If critical claims lack source evidence, stop and ask the user before drafting.
 
 ### Step 1.2: Draft Markdown (Pass 1) & Anti-Defensive Trim (Pass 2)
-1. **Pass 1 (isolated from negative prohibition lists)**: Write `articles/<slug>/draft.zh.md` directly from `fact-sheet.md` in confident practitioner voice (70% Answer-First verifiable evidence + 30% natural buyer CTA).
+1. **Pass 1 (isolated from negative prohibition lists)**: Write `articles/<slug>/draft.<primary_lang>.md` from `fact-sheet.md` and `editorial-guide.md` in confident practitioner voice (70% Answer-First verifiable evidence + 30% concrete CTA).
    - Open every core H2/H3 with a standalone 40–80 word extractable answer block.
-   - Include structured comparison tables, workflow steps, and buyer-language FAQs where natural.
-   - Place image references pointing to `assets/<filename>` with accurate `alt` text (first image = article cover).
-   - End with a `> [!CTA]` block using only verified URLs from the site's link pool.
-2. **Pass 2 (compliance trim)**: Audit against the KB's isolated compliance section (Daohe §6; Huaxia §10). Replace any overreach with real standards/tests/workflows—never insert hedging adverbs or mid-sentence disclaimers.
-3. Run the anti-defensive gate:
-   ```bash
-   check-defensive-copy articles/<slug>/draft.zh.md
-   ```
-   Fix every `ERROR` (exit code must be `0`) and audit every `WARNING`.
+   - Include structured comparison tables, process steps, and buyer-language FAQs where natural.
+   - Place image references pointing to `assets/<filename>` with accurate `alt` text (first image = overview cover).
+   - End with a `> [!CTA]` block using only verified URLs from the active profile's link pool.
+2. **Pass 2 (compliance trim)**: Audit against the profile's `compliance_redlines` and the KB's compliance section. Replace overreach with real standards/tests/workflows—never insert hedging adverbs or mid-sentence disclaimers.
+3. Run `check-defensive-copy articles/<slug>/draft.<primary_lang>.md` until exit code `0`.
 
 ### Step 1.3: Multi-Vendor Blind Scoring Loop (Target ≥85, Max 3 Rounds, Fallback ≥80)
-1. Generate a blind review prompt (hides author model and prior scores) or run automated cross-vendor reviewers:
-   - **Tier B/C/D Universal mode (WorkBuddy / Custom CLI / Human Relay)**:
+1. Run blind review (prompt automatically injects the active profile's redlines & locked terminology, while hiding author model and prior scores):
+   - **Universal mode (Tier B/C/D)**:
      ```bash
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
-       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode prompt-only
-     ```
-     Dispatch `reviews/zh-round-<N>/blind-prompt.md` using the adapter selected in `.geo-factory-local.json` (Tier B host multi-model subagents, Tier C local external CLI/API, or Tier D human relay to another vendor model), save outputs as `.txt` files, then ingest & score:
-     ```bash
+       --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode prompt-only
+     # After collecting reviewer replies:
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
-       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode ingest \
+       --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode ingest \
        --report <reviewer1.txt> <reviewer2.txt> [--review-mode multi_vendor|single_vendor_fallback]
      ```
-   - **Tier A Automated `herdr-orch` mode** (only when `herdr-orch` is installed):
+   - **Automated `herdr-orch` mode (Tier A)**:
      ```bash
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
-       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode herdr-orch \
+       --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode herdr-orch \
        --author-model <author-model-slug>
      ```
-2. Inspect `reviews/<lang>-round-<N>/summary.json`:
-   - Filter out **reviewer conservatism bias** (reject suggestions asking to add blanket disclaimers or soften verified facts).
-   - Apply all valid `P0` (factual/compliance) and `P1` (GEO extractability/structure/conversion) fixes while verifying against `fact-sheet.md` so zero fact drift creeps in.
-3. Convergence rules:
-   - **Pass (Rounds 1–3)**: Panel mean **≥85.0**, every reviewer's `factual_fidelity >= 22/25`, and `p0_blockers` empty.
-   - **Round 3 fallback**: If Round 3 finishes below 85.0, accept if panel mean **≥80.0** (with `factual_fidelity >= 22` and zero `p0_blockers`). If still `<80.0`, stop and present the highest-scoring draft + deductions to the user.
-4. Once converged, run `check-defensive-copy` a **second time** on `draft.zh.md` (must exit `0`).
+2. Inspect `reviews/<lang>-round-<N>/summary.json`, filter out reviewer conservatism bias, apply valid P0/P1 fixes with zero fact drift against `fact-sheet.md`.
+3. Convergence: **Rounds 1–3 ≥85.0** passes; if Round 3 finishes below 85.0, accept if **≥80.0** (both require `factual_fidelity >= 22/25` and zero `p0_blockers`). Otherwise escalate to user.
+4. Re-run `check-defensive-copy` after convergence (`0 ERROR`).
 
-### Step 1.4: Huaxia English GEO Localization (`huaxia` site only)
-1. After `draft.zh.md` passes all gates, write `articles/<slug>/draft.en.md` anchored to the same `fact-sheet.md` and section structure—localized for overseas B2B buyers (not literal translation; accurate US FDA MoCRA / EU CPNP / INCI / Clean Beauty terminology).
-2. Run `check-defensive-copy draft.en.md` (exit `0`), then run at least 1 round of multi-vendor blind review on `draft.en.md` (up to 3 rounds with the same 85 / fallback-80 rule), followed by a final `check-defensive-copy` pass.
+### Step 1.4: Secondary Language Localization (For Bilingual Profiles)
+If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `check-defensive-copy` + multi-vendor blind review on `draft.en.md`.
 
 ### Step 1.5: Preview Folder, Image Brief & AI SVG Flowcharts (Phase Break)
-1. Write `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json` specifying every visual slot (cover photo first, human-sourced photos vs AI-generated flowcharts, placement, composition notes, Chinese/English `alt` & captions).
-2. Author clean static SVG flowchart(s) directly into `articles/<slug>/assets/*.svg` following [references/visuals-and-svg.md](references/visuals-and-svg.md). Keep `.svg` files editable as source assets.
-3. Build local preview HTML (renders completed SVGs + clear placeholder cards for pending human photos):
+1. Write `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json`.
+2. Author clean static `.svg` flowchart(s) into `articles/<slug>/assets/` matched to the active profile's palette.
+3. Build local preview HTML:
    ```bash
    node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
    ```
-4. Update `state.json` phase to `awaiting_human_assets` and **STOP**. Present the score trajectory, preview folder path, `assets/image-brief.md`, generated `.svg` flowcharts, and exact filenames to drop into `articles/<slug>/assets/` to trigger Phase 2.
+4. Set `state.json` phase to `awaiting_human_assets` and **STOP** for human-sourced photos (can be dragged straight into the local workbench UI).
 
 ---
 
-## Phase 2: Asset Processing → Deterministic HTML Compilation → CMS Verification
+## Phase 2: Deterministic Base64 HTML Build → Contract Verification
 
-Resume once the user places the required images into `articles/<slug>/assets/` (or supplies image paths).
-
-### Step 2.1: Compile Self-Contained CMS-Ready HTML
+### Step 2.1: Compile Self-Contained Base64 Static HTML
 ```bash
 node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode dist
 ```
-Automatically resizes photos (longest edge ≤1800px, never upscaling), converts to crisp WebP, rasterizes `.svg` at 192 DPI to WebP (100% dual-CMS compatibility), embeds full Base64, and enforces a 1.90 MB safety budget under Huaxia's 2 MiB hard CMS limit.
-- **Outputs**:
-  - `daohe`: `articles/<slug>/dist/<slug>-zh.html`
-  - `huaxia`: `articles/<slug>/dist/<slug>-zh.html` and `articles/<slug>/dist/<slug>-en.html`
+Compresses photos (≤1800px WebP, never upscaling), rasterizes `.svg` at 192 DPI to WebP, embeds complete Base64 data URIs, injects profile-scoped CSS variables, and enforces the profile's HTML byte budget.
 
-### Step 2.2: Objective Verification Gate (Must Pass All)
+### Step 2.2: Objective Verification Gate
 ```bash
 python3 <SKILL_DIR>/scripts/verify_html.py --article-dir articles/<slug>
 ```
-Verifies:
-1. Built-in dual-CMS contract check (zero forbidden tags/CSS, zero `<svg>` or `data:image/svg+xml`, size ≤ 2 MiB; optionally also invokes local CMS sanitizer source if configured).
-2. Visible H1, confirmed publish date `<time>`, ≥1 real Base64 WebP image with non-empty `alt`, zero `<script>` / `<iframe>` / external resources.
-3. All TOC/in-page `#anchor` links resolve; all `https://` links exist in the site's verified link pool; all tables wrapped for horizontal scroll.
-4. Preview desktop and mobile (375px) rendering offline to confirm zero broken images and zero page horizontal overflow.
+Verifies scoped container class, single H1, confirmed publish date `<time>`, Base64 WebP cover & non-empty `alt`, zero `<script>`/`<iframe>`/`<svg>`/remote resources, resolved `#anchor` links, profile allowlisted URLs, table scroll wrappers, and byte cap.
 
 ---
 
 ## Companion Local Workbench UI
-
-Launch the zero-extra-dependency local editorial workbench anytime to browse all articles, import `.xlsx`/`.csv` title banks, edit drafts side-by-side with `fact-sheet.md`, inspect multi-vendor score bars, drag-and-drop images into slots, preview desktop & 375px mobile frames, and export verified HTML:
 
 ```bash
 python3 <SKILL_DIR>/scripts/workbench.py --workspace . --open
@@ -171,4 +156,4 @@ python3 <SKILL_DIR>/scripts/workbench.py --workspace . --open
 npm run workbench
 ```
 
-Security & safety guarantees: binds strictly to `127.0.0.1`, enforces `Host` + `Origin` + per-session CSRF token + sandboxed paths, and protects against Agent/human concurrent overwrite via SHA-256 optimistic locking (`409 Conflict`) and atomic file writes.
+Supports dynamic Site Profiles (create/switch projects in UI), native `.md` knowledge base file picker (auto-imports into `knowledge-bases/`), `.xlsx`/`.csv` title-bank import, side-by-side `fact-sheet.md` editing with SHA-256 optimistic lock (`409 Conflict`), 4-dimension score bars + manual relay drawer, drag-and-drop asset slots, desktop & 375px mobile sandboxed `<iframe>` preview, and one-click HTML copy/download.

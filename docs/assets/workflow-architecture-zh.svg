@@ -7,7 +7,7 @@
   <text x="48" y="58" font-family="WenQuanYi Zen Hei, PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#9A7D00">GEO ARTICLE FACTORY · END-TO-END WORKFLOW ARCHITECTURE</text>
   <text x="48" y="90" font-family="WenQuanYi Zen Hei, PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif" font-size="24" font-weight="700" fill="#1F221A">GEO 文章两阶段人机协同生产全流程</text>
   <rect x="920" y="48" width="232" height="34" rx="17" fill="#F4F1E8" stroke="#D9D4C5" stroke-width="1.2"/>
-  <text x="1036" y="70" text-anchor="middle" font-family="WenQuanYi Zen Hei, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#2A2C21">适配 WorkBuddy · Cindy · AGY</text>
+  <text x="1036" y="70" text-anchor="middle" font-family="WenQuanYi Zen Hei, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#2A2C21">WorkBuddy · Claude · Codex</text>
   <line x1="48" y1="108" x2="1152" y2="108" stroke="#EAE6DA" stroke-width="1.5"/>
 
   <!-- ==================== PHASE 1 BAND ==================== -->
@@ -21,8 +21,8 @@
   <rect x="64" y="180" width="244" height="34" rx="10" fill="#EFECE0"/>
   <rect x="64" y="204" width="244" height="10" fill="#EFECE0"/>
   <text x="78" y="202" font-family="WenQuanYi Zen Hei, sans-serif" font-size="13.5" font-weight="700" fill="#1F221A">1. 锁定事实账本</text>
-  <text x="78" y="234" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 输入：知识库 .md + 标题</text>
-  <text x="78" y="256" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">  + GEO 目的 + 确认日期</text>
+  <text x="78" y="234" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 输入：Site Profile + .md 知识库</text>
+  <text x="78" y="256" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">  + 标题 + GEO 目的 + 日期</text>
   <text x="78" y="278" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 运行 init_article.py</text>
   <text x="78" y="300" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 抽取 fact-sheet.md</text>
   <rect x="78" y="311" width="216" height="20" rx="5" fill="#EAF6EE"/>
@@ -56,7 +56,7 @@
   <text x="626" y="234" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 4 级自适应：Tier A/B/C/D</text>
   <text x="626" y="256" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 最多 3 轮：≥85（超3轮≥80）</text>
   <text x="626" y="278" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 过滤评审保守偏见 + 锁事实</text>
-  <text x="626" y="300" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 达标后二次防防御 + 华厦英文</text>
+  <text x="626" y="300" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" fill="#3D4035">• 达标后二次防防御 + 双语改写</text>
   <rect x="626" y="311" width="228" height="20" rx="5" fill="#FDF4E3"/>
   <text x="740" y="325" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" font-weight="700" fill="#9A5B06">事实底线 ≥22/25 · 0 P0 阻断</text>
 
@@ -87,8 +87,8 @@
 
   <!-- 4 Workbench Pills -->
   <rect x="70" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
-  <text x="194" y="478" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" font-weight="700" fill="#FAF8F3">① 选题与新建任务</text>
-  <text x="194" y="496" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#CFCBB8">导入 .xlsx/.csv · 一键复制开工指令</text>
+  <text x="194" y="478" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" font-weight="700" fill="#FAF8F3">① 站点配置 &amp; 选 .md 新建</text>
+  <text x="194" y="496" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#CFCBB8">+站点 · 直选 .md · 导表复制指令</text>
 
   <rect x="338" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
   <text x="462" y="478" text-anchor="middle" font-family="WenQuanYi Zen Hei, sans-serif" font-size="12.5" font-weight="700" fill="#FAF8F3">② 正文微调 &amp; 评分看板</text>
@@ -134,12 +134,12 @@
   <line x1="766" y1="665" x2="790" y2="665" stroke="#1B6B3F" stroke-width="2.5"/>
   <polygon points="796,665 786,659 786,671" fill="#1B6B3F"/>
 
-  <!-- Dual Site Outputs -->
+  <!-- Plug-and-Play Site Profile Outputs -->
   <rect x="796" y="610" width="340" height="50" rx="9" fill="#F6F5EC" stroke="#C5A500" stroke-width="1.6"/>
-  <text x="812" y="632" font-family="WenQuanYi Zen Hei, sans-serif" font-size="13" font-weight="700" fill="#2A2C21">华厦官网 · huaxia-cosmetic.com</text>
-  <text x="812" y="650" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#555847">输出 dist/&lt;slug&gt;-zh.html + -en.html（.hx-article）</text>
+  <text x="812" y="632" font-family="WenQuanYi Zen Hei, sans-serif" font-size="13" font-weight="700" fill="#2A2C21">即插即用站点 · profiles/&lt;site-id&gt;/</text>
+  <text x="812" y="650" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#555847">主题 Token · 链接白名单 · 红线术语全配置驱动</text>
 
   <rect x="796" y="670" width="340" height="50" rx="9" fill="#FDF9F3" stroke="#84592E" stroke-width="1.6"/>
-  <text x="812" y="692" font-family="WenQuanYi Zen Hei, sans-serif" font-size="13" font-weight="700" fill="#332D29">道和时尚 · daohefashion.com</text>
-  <text x="812" y="710" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#6B5E53">输出 dist/&lt;slug&gt;-zh.html（.daohe-article · 轻留华厦）</text>
+  <text x="812" y="692" font-family="WenQuanYi Zen Hei, sans-serif" font-size="13" font-weight="700" fill="#332D29">单文件 Base64 WebP 静态 HTML</text>
+  <text x="812" y="710" font-family="WenQuanYi Zen Hei, sans-serif" font-size="11.5" fill="#6B5E53">输出 dist/&lt;slug&gt;-zh.html（及双语 -en.html）</text>
 </svg>

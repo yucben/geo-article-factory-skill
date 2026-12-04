@@ -2,6 +2,8 @@ const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content ||
 
 const state = {
   health: null,
+  profiles: [],
+  knowledgeBases: [],
   articles: [],
   siteFilter: 'all',
   activeSlug: null,
@@ -40,6 +42,10 @@ function phaseLabel(p) {
     awaiting_human_assets: '待配图',
     completed: '已验收就绪',
   }[p] || p;
+}
+
+function profileById(id) {
+  return state.profiles.find((p) => p.id === id) || null;
 }
 
 function toast(msg, isError = false) {
@@ -99,17 +105,87 @@ function readFileAsBase64(file) {
   });
 }
 
-/* Health */
+/* Health, Profiles & Knowledge Bases */
 async function loadHealth() {
   try {
     state.health = await api('/api/health');
     const ok = state.health.node_available && state.health.sharp_ok && state.health.markdown_it_ok;
-    const sub = $('#envStatusTrigger');
-    sub.textContent = ok
-      ? `环境就绪 · ${state.health.articles_count} 篇文章`
+    $('#envStatusTrigger').textContent = ok
+      ? `环境就绪 · ${state.health.profiles_count} 个站点 · ${state.health.articles_count} 篇`
       : '部分依赖未装 · 点此查看';
-  } catch (e) {
+  } catch {
     $('#envStatusTrigger').textContent = '连接异常';
+  }
+}
+
+async function loadProfiles() {
+  const data = await api('/api/profiles');
+  state.profiles = data.profiles || [];
+  renderProfileSelectors();
+}
+
+async function loadKnowledgeBases() {
+  const data = await api('/api/knowledge-bases');
+  state.knowledgeBases = data.knowledge_bases || [];
+  renderKbSelects();
+}
+
+function renderProfileSelectors() {
+  const filterSel = $('#selSiteFilter');
+  const prevFilter = state.siteFilter;
+  filterSel.innerHTML = [
+    `<option value="all">全部站点 (${state.profiles.length})</option>`,
+    ...state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`),
+  ].join('');
+  filterSel.value = state.profiles.some((p) => p.id === prevFilter) ? prevFilter : 'all';
+
+  const newSiteSel = $('#newSite');
+  const prevSite = newSiteSel.value;
+  newSiteSel.innerHTML = state.profiles.map((p) => {
+    const langStr = (p.languages || ['zh']).join('/');
+    const scopeStr = p._meta?.scope === 'workspace' ? '工作区' : '示例';
+    return `<option value="${esc(p.id)}">${esc(p.name)} [${langStr} · ${scopeStr}]</option>`;
+  }).join('');
+  if (prevSite && state.profiles.some((p) => p.id === prevSite)) {
+    newSiteSel.value = prevSite;
+  }
+  syncNewModalByProfile();
+}
+
+function renderKbSelects() {
+  const opts = [
+    '<option value="">— 从已入库知识库选择 —</option>',
+    ...state.knowledgeBases.map((kb) => `<option value="${esc(kb.path)}">${esc(kb.name)} (${fmtBytes(kb.bytes)})</option>`),
+  ].join('');
+  $('#selNewKb').innerHTML = opts;
+  $('#selProfKb').innerHTML = opts;
+}
+
+function syncNewModalByProfile() {
+  const prof = profileById($('#newSite').value);
+  if (!prof) return;
+  $('#newEnTitleWrap').hidden = !(prof.languages || []).includes('en');
+  const remembered = localStorage.getItem(`geo_kb_${prof.id}`) || prof.default_kb || '';
+  if (remembered && !$('#newKb').value) {
+    $('#newKb').value = remembered;
+  }
+}
+
+async function uploadKbFile(file, targetInputSel, targetSelectSel) {
+  toast(`正在导入知识库 ${file.name}…`);
+  try {
+    const content_base64 = await readFileAsBase64(file);
+    const res = await api('/api/knowledge-bases/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, content_base64 }),
+    });
+    state.knowledgeBases = res.knowledge_bases || [];
+    renderKbSelects();
+    $(targetInputSel).value = res.path;
+    $(targetSelectSel).value = res.path;
+    toast(`已选中并入库知识库：${res.name} (${fmtBytes(res.bytes)})`);
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 
@@ -150,20 +226,22 @@ function renderArticleList() {
   const list = $('#articleList');
   const filtered = state.articles.filter((a) => state.siteFilter === 'all' || a.site === state.siteFilter);
   if (!filtered.length) {
-    list.innerHTML = `<p class="muted small" style="padding:12px 6px">该筛选下暂无文章。</p>`;
+    list.innerHTML = `<p class="muted small" style="padding:12px 6px">该站点筛选下暂无文章。</p>`;
     return;
   }
   list.innerHTML = filtered.map((a) => {
-    const score = a.latest_scores?.zh?.mean_score;
+    const primaryLang = (a.languages || ['zh'])[0];
+    const score = a.latest_scores?.[primaryLang]?.mean_score ?? a.latest_scores?.zh?.mean_score;
     const scoreBadge = typeof score === 'number'
       ? `<span class="score-pill ${score >= 85 ? '' : 'warn'}">${score}</span>`
       : `<span class="score-pill muted">未评</span>`;
-    const siteTag = a.site === 'daohe' ? '道和' : '华厦';
+    const title = a.titles?.zh || a.titles?.en || a.slug;
+    const siteTag = a.profile_name || a.site;
     return `
       <button type="button" class="article-item ${a.slug === state.activeSlug ? 'active' : ''}" data-slug="${esc(a.slug)}">
-        <div class="article-item-title">${esc(a.titles?.zh || a.slug)}</div>
+        <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${siteTag} · ${phaseLabel(a.phase)}</span>
+          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}</span>
           ${scoreBadge}
         </div>
       </button>`;
@@ -182,9 +260,9 @@ async function selectArticle(slug) {
   $('#syncBanner').hidden = true;
   state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
   const langs = state.detail.state.languages || ['zh'];
-  if (!langs.includes(state.draftLang)) state.draftLang = 'zh';
-  if (!langs.includes(state.reviewLang)) state.reviewLang = 'zh';
-  if (!langs.includes(state.previewLang)) state.previewLang = 'zh';
+  if (!langs.includes(state.draftLang)) state.draftLang = langs[0];
+  if (!langs.includes(state.reviewLang)) state.reviewLang = langs[0];
+  if (!langs.includes(state.previewLang)) state.previewLang = langs[0];
   renderArticleList();
   renderWorkspace();
 }
@@ -206,21 +284,29 @@ function renderWorkspace() {
   const d = state.detail;
   if (!d) return;
   const st = d.state;
+  const prof = d.profile || profileById(st.profile_id || st.site);
 
-  // Header
   const siteBadge = $('#hdrSiteBadge');
-  siteBadge.textContent = st.site === 'daohe' ? '道和时尚' : '华厦官网';
-  siteBadge.className = `badge ${st.site}`;
+  siteBadge.textContent = prof?.name || st.profile_name || st.site;
+  siteBadge.className = 'badge accent';
+  if (prof?.theme?.tint && prof?.theme?.ink) {
+    siteBadge.style.background = prof.theme.tint;
+    siteBadge.style.color = prof.theme.ink;
+  } else {
+    siteBadge.style.background = '';
+    siteBadge.style.color = '';
+  }
+
   const pBadge = $('#hdrPhaseBadge');
   pBadge.textContent = phaseLabel(st.phase);
   pBadge.className = `badge ${st.phase === 'completed' ? 'ok' : 'warn'}`;
   $('#hdrDate').textContent = st.publish_date || '';
-  $('#hdrTitle').textContent = st.titles?.zh || d.slug;
+  $('#hdrTitle').textContent = st.titles?.zh || st.titles?.en || d.slug;
 
-  // Pipeline status dots
-  $('#dotStep1').className = `step-dot ${d.drafts?.zh?.exists ? 'ok' : ''}`;
-  const zhScore = d.reviews?.history?.filter((r) => r.lang === 'zh').slice(-1)[0];
-  $('#dotStep2').className = `step-dot ${zhScore && zhScore.mean_score >= 80 ? 'ok' : zhScore ? 'warn' : ''}`;
+  const primaryLang = (st.languages || ['zh'])[0];
+  $('#dotStep1').className = `step-dot ${d.drafts?.[primaryLang]?.exists ? 'ok' : ''}`;
+  const lastScore = d.reviews?.history?.filter((r) => r.lang === primaryLang).slice(-1)[0];
+  $('#dotStep2').className = `step-dot ${lastScore && lastScore.mean_score >= 80 ? 'ok' : lastScore ? 'warn' : ''}`;
   const missingSlots = (d.slots || []).filter((s) => !s.exists).length;
   $('#dotStep3').className = `step-dot ${d.slots?.length && missingSlots === 0 ? 'ok' : 'warn'}`;
   $('#dotStep4').className = `step-dot ${d.dist?.verify?.all_passed ? 'ok' : ''}`;
@@ -382,7 +468,7 @@ function renderReviewStep() {
         <div class="round-head">
           <div>
             <span class="mono-meta">Round ${r.round} · ${esc(r.timestamp || '')}</span>
-            <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
+            <div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">
               <span class="score-big">${r.mean_score ?? '—'}</span>
               ${decBadge}
               ${modeTag}
@@ -408,7 +494,7 @@ function renderAssetsStep() {
   }
   const cacheBust = `?t=${Date.now()}`;
   grid.innerHTML = slots.map((s, idx) => {
-    const roleBadge = s.role === 'cover' ? '<span class="badge huaxia">首图 / 封面</span>' : s.source === 'ai_svg' ? '<span class="badge ok">AI SVG 流程图</span>' : '<span class="badge">正文配图</span>';
+    const roleBadge = s.role === 'cover' ? '<span class="badge accent">首图 / 封面</span>' : s.source === 'ai_svg' ? '<span class="badge ok">AI SVG 流程图</span>' : '<span class="badge">正文配图</span>';
     const previewHtml = s.exists
       ? `<img src="${esc(s.url)}${cacheBust}" alt="${esc(s.alt_zh || '')}"><span class="slot-overlay-hint">拖拽或点击替换图片</span>`
       : `<div class="slot-empty-msg"><strong>待补充：${esc(s.file || s.id)}</strong><br><span class="small">${esc(s.shooting_brief || '拖拽图片到此上传')}</span></div>`;
@@ -538,23 +624,24 @@ function renderPreviewStep() {
     iframe.removeAttribute('src');
   }
 
-  // Verify strip & export buttons
   const verify = d.dist?.verify;
   const rep = verify?.reports?.find((r) => r.file.endsWith(`-${state.previewLang}.html`));
   const summaryEl = $('#verifySummary');
   if (rep) {
-    const pct = Math.min(100, Math.round((rep.bytes / (2 * 1024 * 1024)) * 100));
+    const cap = rep.max_bytes || 2 * 1024 * 1024;
+    const capMib = (cap / (1024 * 1024)).toFixed(2);
+    const pct = Math.min(100, Math.round((rep.bytes / cap) * 100));
     const fillCls = pct > 90 ? 'err' : pct > 75 ? 'warn' : '';
     summaryEl.innerHTML = `
       <span class="badge ${rep.passed ? 'ok' : 'err'}">${rep.passed ? 'CMS 契约通过' : '验收未通过'}</span>
       <span class="budget-meter">
-        <span>${rep.mib} / 2.00 MiB (${pct}%)</span>
+        <span>${rep.mib} / ${capMib} MiB (${pct}%)</span>
         <span class="budget-track"><span class="budget-fill ${fillCls}" style="width:${pct}%"></span></span>
       </span>
       <span class="mono-meta">${rep.image_count} 图内嵌 · ${rep.anchor_count} 锚点 · ${rep.table_count} 表格</span>
       ${rep.errors?.length ? `<span class="badge err">${esc(rep.errors[0])}</span>` : ''}`;
   } else {
-    summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含静态文件。';
+    summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含 Base64 静态文件。';
   }
 
   const distReady = Boolean(d.dist?.ready?.[state.previewLang]);
@@ -590,14 +677,12 @@ async function runBuild(mode) {
   }
 }
 
-/* Step switching */
 function switchStep(step) {
   state.activeStep = step;
   $$('.step-tab').forEach((t) => t.classList.toggle('active', t.dataset.step === step));
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
 }
 
-/* Background lightweight revision poll (paused when tab hidden) */
 function startRevisionPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(async () => {
@@ -615,12 +700,9 @@ function startRevisionPoll() {
 /* Wire Events */
 function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
-  $$('.site-filter .pill').forEach((p) => {
-    p.addEventListener('click', () => {
-      state.siteFilter = p.dataset.site;
-      $$('.site-filter .pill').forEach((x) => x.classList.toggle('active', x === p));
-      renderArticleList();
-    });
+  $('#selSiteFilter').addEventListener('change', (e) => {
+    state.siteFilter = e.target.value;
+    renderArticleList();
   });
 
   $$('.step-tab').forEach((t) => t.addEventListener('click', () => switchStep(t.dataset.step)));
@@ -647,7 +729,6 @@ function bindEvents() {
     $('#editorGrid').classList.remove('with-facts');
   });
 
-  // Keyboard Ctrl/Cmd+S & Esc
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       if (state.activeStep === 'draft' && state.activeSlug) {
@@ -739,25 +820,46 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
-  // Modals
+  // Native .md file picker for New Article & New Profile modals
+  $('#selNewKb').addEventListener('change', (e) => {
+    if (e.target.value) $('#newKb').value = e.target.value;
+  });
+  $('#inpPickArticleKb').addEventListener('change', async (e) => {
+    if (e.target.files?.[0]) await uploadKbFile(e.target.files[0], '#newKb', '#selNewKb');
+    e.target.value = '';
+  });
+  $('#selProfKb').addEventListener('change', (e) => {
+    if (e.target.value) $('#profKb').value = e.target.value;
+  });
+  $('#inpPickProfKb').addEventListener('change', async (e) => {
+    if (e.target.files?.[0]) await uploadKbFile(e.target.files[0], '#profKb', '#selProfKb');
+    e.target.value = '';
+  });
+
+  // Modal: New Article
   const openNewModal = (prefill = {}) => {
     const today = new Date().toISOString().slice(0, 10);
     $('#newDate').value = prefill.date || today;
-    $('#newSite').value = prefill.site || 'huaxia';
+    if (prefill.site && state.profiles.some((p) => p.id === prefill.site)) {
+      $('#newSite').value = prefill.site;
+    } else if (state.siteFilter !== 'all' && state.profiles.some((p) => p.id === state.siteFilter)) {
+      $('#newSite').value = state.siteFilter;
+    }
     $('#newTitle').value = prefill.title || '';
     $('#newEnTitle').value = prefill.en_title || '';
     $('#newSlug').value = prefill.slug || '';
     $('#newPurpose').value = prefill.purpose || '';
-    const lastKb = localStorage.getItem(`geo_kb_${$('#newSite').value}`) || '';
-    $('#newKb').value = prefill.kb || lastKb;
+    $('#newKb').value = prefill.kb || '';
+    syncNewModalByProfile();
+    if ($('#newKb').value) $('#selNewKb').value = $('#newKb').value;
     $('#modalNew').hidden = false;
   };
   $('#btnNewArticle').addEventListener('click', () => openNewModal());
   $('#btnEmptyNew').addEventListener('click', () => openNewModal());
   $('#newSite').addEventListener('change', () => {
-    const lastKb = localStorage.getItem(`geo_kb_${$('#newSite').value}`) || '';
-    if (lastKb) $('#newKb').value = lastKb;
-    $('#newEnTitleWrap').hidden = $('#newSite').value === 'daohe';
+    $('#newKb').value = '';
+    syncNewModalByProfile();
+    $('#selNewKb').value = $('#newKb').value || '';
   });
 
   $('#formNewArticle').addEventListener('submit', async (e) => {
@@ -781,7 +883,35 @@ function bindEvents() {
     } catch (err) { toast(err.message, true); }
   });
 
-  // Title Bank Modal
+  // Modal: New Site Profile
+  $('#btnNewProfile').addEventListener('click', () => {
+    $('#formNewProfile').reset();
+    $('#modalProfile').hidden = false;
+  });
+  $('#formNewProfile').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const redlines = $('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const payload = {
+      id: $('#profId').value.trim().toLowerCase(),
+      name: $('#profName').value.trim(),
+      site_url: $('#profUrl').value.trim(),
+      languages: $('#profLangs').value,
+      theme_preset: $('#profTheme').value,
+      author_zh: $('#profAuthorZh').value.trim(),
+      kb: $('#profKb').value.trim(),
+      redlines,
+    };
+    try {
+      const res = await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
+      state.profiles = res.profiles || [];
+      renderProfileSelectors();
+      await loadHealth();
+      $('#modalProfile').hidden = true;
+      toast(`已创建站点 Profile：${payload.name}（自动提取 ${res.created.extracted_links_count} 条内链）`);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // Modal: Title Bank
   const openBank = () => { $('#modalBank').hidden = false; };
   $('#btnImportBank').addEventListener('click', openBank);
   $('#btnEmptyImport').addEventListener('click', openBank);
@@ -851,7 +981,7 @@ function bindEvents() {
 
 (async function init() {
   bindEvents();
-  await loadHealth();
+  await Promise.all([loadProfiles(), loadKnowledgeBases(), loadHealth()]);
   await loadArticles(true);
   startRevisionPoll();
 })();

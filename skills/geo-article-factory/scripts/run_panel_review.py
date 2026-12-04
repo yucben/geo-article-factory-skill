@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Portable multi-vendor blind GEO review helper & convergence evaluator.
+"""Profile-aware multi-vendor blind GEO review helper & convergence evaluator.
 
 Modes:
-  - prompt-only : Build blind-prompt.md (author & prior scores hidden) for WorkBuddy / any external model.
+  - prompt-only : Build blind-prompt.md (author & prior scores hidden; injects site redlines & locked terminology).
   - ingest      : Parse one or more saved reviewer output files (fenced JSON) and evaluate 85 / round-3 80 rules.
   - herdr-orch  : Dispatch cross-vendor reviewers via herdr-orch's run_cross_vendor_review.py if installed.
 """
@@ -18,8 +18,11 @@ import re
 import subprocess
 import sys
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+SKILL_DIR = SCRIPTS_DIR.parent
 RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
+sys.path.insert(0, str(SCRIPTS_DIR))
+from profile_loader import load_profile  # noqa: E402
 
 DEFAULT_PANEL_BY_AUTHOR_VENDOR = {
     "google": ["gpt-6.2-sol", "claude-opus-5-5-medium"],
@@ -59,25 +62,50 @@ def extract_json_block(text: str) -> dict | None:
     return None
 
 
+def _try_load_profile(article_dir: Path, state: dict) -> dict | None:
+    try:
+        pid = state.get("profile_id") or state.get("site") or ""
+        pp = Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
+        return load_profile(pid, workspace=article_dir.parent.parent, profile_path=pp)
+    except Exception:
+        return None
+
+
 def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path) -> str:
     rubric = RUBRIC_PATH.read_text(encoding="utf-8")
     fact_sheet = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
     draft = draft_path.read_text(encoding="utf-8")
-    title = state["titles"].get(lang) or state["titles"].get("zh", "")
+    title = state["titles"].get(lang) or state["titles"].get("zh") or state["titles"].get("en") or ""
+    profile = _try_load_profile(article_dir, state)
+
+    profile_rules = ""
+    if profile:
+        redlines = profile.get("compliance_redlines") or []
+        terms = profile.get("terminology_locks") or []
+        if redlines or terms:
+            parts = ["\n## Site Profile Redlines & Locked Terminology"]
+            if redlines:
+                parts.append("### Compliance Redlines")
+                parts.extend(f"- {r}" for r in redlines)
+            if terms:
+                parts.append("### Locked Terminology")
+                parts.extend(f"- {t}" for t in terms)
+            profile_rules = "\n".join(parts) + "\n"
+
     return f"""You are an independent, blind GEO & editorial judge.
 Do NOT edit any files. Return your critique and finish with the exact fenced ```json block specified in the rubric.
 
 ## Target Assignment
-- Target Site: {state['site']}
+- Site Profile: {state.get('profile_name') or state.get('site')} (`{state.get('profile_id') or state.get('site')}`)
 - Language: {lang}
 - Article Title: {title}
-- Publish Date: {state['publish_date']}
+- Publish Date: {state.get('publish_date', '')}
 - Core GEO Purpose (AI Citation Positioning + Conversion Intent):
-{state['purpose']}
-
+{state.get('purpose', '')}
+{profile_rules}
 ## Anti-Conservatism Rule (Important)
 Do NOT deduct points because the draft states verified facts directly without blanket disclaimers.
-Only flag genuine factual mismatches against the Fact Sheet below or real regulatory overreach (e.g., medical/hair-regrowth claims, fabricated numbers, guaranteed approval).
+Only flag genuine factual mismatches against the Fact Sheet below or real regulatory/policy overreach.
 
 ## Rubric
 {rubric}
@@ -218,12 +246,7 @@ def main() -> int:
     parser.add_argument("--author-model", default="unknown-author")
     parser.add_argument("--reviewers", nargs="*", default=None, help="Explicit cross-vendor reviewer models (herdr-orch mode)")
     parser.add_argument("--report", nargs="*", default=[], help="Saved reviewer output file(s) to parse (ingest mode)")
-    parser.add_argument(
-        "--review-mode",
-        default="multi_vendor",
-        choices=["multi_vendor", "single_vendor_fallback"],
-        help="Record whether ingested scores came from multiple vendors or an approved single-vendor fallback",
-    )
+    parser.add_argument("--review-mode", default="multi_vendor", choices=["multi_vendor", "single_vendor_fallback"])
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
@@ -277,7 +300,6 @@ def main() -> int:
         }, ensure_ascii=False, indent=2))
         return 0 if summary["valid_reviewer_count"] > 0 else 1
 
-    # herdr-orch mode
     candidate_script = Path(args.herdr_script) if args.herdr_script else Path.home() / ".agents/skills/herdr-orch/scripts/run_cross_vendor_review.py"
     if not candidate_script.is_file():
         print(f"ERROR: herdr-orch script not found at {candidate_script}. Use --mode prompt-only + --mode ingest instead.", file=sys.stderr)
@@ -301,7 +323,7 @@ def main() -> int:
         for fut in as_completed(futs):
             results.append(fut.result())
 
-    summary = evaluate_results(results, state, args.lang, args.round, args.author_model)
+    summary = evaluate_results(results, state, args.lang, args.round, args.author_model, review_mode="multi_vendor")
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({
         "lang": args.lang,

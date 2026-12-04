@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GEO Article Factory Site Profile",
+  "type": "object",
+  "required": ["id", "name", "languages", "authors", "output_format", "theme", "cms_constraints"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,48}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "site_url": { "type": "string" },
+    "languages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "enum": ["zh", "en"] }
+    },
+    "authors": { "type": "object", "additionalProperties": { "type": "string" } },
+    "default_kickers": { "type": "object", "additionalProperties": { "type": "string" } },
+    "default_kb": { "type": "string" },
+    "output_format": {
+      "type": "string",
+      "enum": ["self_contained_html"]
+    },
+    "verified_links": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "allow_any_links": { "type": "boolean" },
+    "compliance_redlines": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "terminology_locks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "scoring_policy": {
+      "type": "object",
+      "properties": {
+        "target_score": { "type": "number" },
+        "fallback_score_after_round_3": { "type": "number" },
+        "max_rounds": { "type": "integer" },
+        "factual_fidelity_floor": { "type": "number" }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "required": ["container_class", "bg", "ink", "accent"],
+      "properties": {
+        "container_class": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$" },
+        "max_width_px": { "type": "integer" },
+        "bg": { "type": "string" },
+        "surface": { "type": "string" },
+        "tint": { "type": "string" },
+        "ink": { "type": "string" },
+        "muted": { "type": "string" },
+        "border": { "type": "string" },
+        "accent": { "type": "string" },
+        "cta_bg": { "type": "string" },
+        "cta_ink": { "type": "string" },
+        "cta_btn_bg": { "type": "string" },
+        "cta_btn_ink": { "type": "string" },
+        "fonts_by_lang": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "cms_constraints": {
+      "type": "object",
+      "properties": {
+        "max_html_bytes": { "type": "integer" },
+        "safe_budget_bytes": { "type": "integer" },
+        "forbid_inline_svg": { "type": "boolean" },
+        "rasterize_svg_to_webp": { "type": "boolean" },
+        "max_image_edge": { "type": "integer" },
+        "require_cover_image": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+# Plug-and-Play Site Profiles (`profiles/<site-id>/`)
+
+`geo-article-factory` separates the **generic production engine** from **project-specific brand, theme, compliance, and link rules**. Adding any new website or industry requires zero code edits—only a Site Profile directory.
+
+## Discovery & Workspace Override Order
+
+1. `<workspace>/profiles/<site-id>/profile.json` — **Highest priority** (keeps your private client/company profiles in your own workspace, outside the open-source repo).
+2. `<skill-dir>/profiles/<site-id>/profile.json` — Built-in generic starter examples (`example-b2b-bilingual`, `example-brand-cn`).
+
+## 3-Minute New Project Onboarding
+
+Bootstrap a new project profile directly from a knowledge base `.md` (and optional `sitemap.xml`):
+
+```bash
+python3 <SKILL_DIR>/scripts/init_profile.py \
+  --workspace . \
+  --id acme-cloud \
+  --name "Acme Cloud" \
+  --site-url "https://acme-cloud.example/" \
+  --languages zh,en \
+  --theme-preset modern-slate \
+  --kb path/to/acme-kb.md \
+  --redline "Never promise 100% uptime or undisclosed pricing." \
+  --term "SOC 2 Type II audited"
+```
+
+This creates:
+- `profiles/acme-cloud/profile.json` — languages, default authors, tokenized CSS palette/fonts, auto-extracted `verified_links`, `compliance_redlines`, `terminology_locks`, scoring thresholds, and CMS byte/image constraints.
+- `profiles/acme-cloud/editorial-guide.md` — protagonist voice, Pass 1 vs Pass 2 KB slicing instructions, and domain terminology rules.
+
+## Theme Tokens (`profile.json → theme`)
+
+All generated self-contained HTML uses scoped CSS variables under `.<container_class>`:
+- `container_class` (e.g., `acme-article`), `max_width_px`
+- `bg`, `surface`, `tint`, `ink`, `muted`, `border`, `accent`
+- `cta_bg`, `cta_ink`, `cta_btn_bg`, `cta_btn_ink`
+- `fonts_by_lang` (`zh`, `en` system/site-local sans-serif stacks—zero remote fonts)
+
+## CMS Safety Defaults (`profile.json → cms_constraints`)
+
+- `max_html_bytes`: `2097152` (2 MiB hard verification cap)
+- `safe_budget_bytes`: `1900000` (automatic stepped WebP compression budget)
+- `forbid_inline_svg`: `true` + `rasterize_svg_to_webp`: `true` (ensures 100% compatibility across strict CMS sanitizers that reject `<svg>` or strip SVG text attributes)
+- `max_image_edge`: `1800` (never upscales small images)
+- `require_cover_image`: `true` (first `<img>` serves as article overview cover)

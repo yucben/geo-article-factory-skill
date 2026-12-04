@@ -1,0 +1,60 @@
+{
+  "id": "example-brand-cn",
+  "name": "素木家居志 (中文单语品牌示例)",
+  "site_url": "https://sumu-living.example/",
+  "languages": ["zh"],
+  "authors": {
+    "zh": "素木家居志"
+  },
+  "default_kickers": {
+    "zh": "材质与选购指南"
+  },
+  "default_kb": "",
+  "output_format": "self_contained_html",
+  "verified_links": [
+    "https://sumu-living.example/",
+    "https://sumu-living.example/products",
+    "https://sumu-living.example/contact"
+  ],
+  "allow_any_links": false,
+  "compliance_redlines": [
+    "不编造未归档的甲醛检测数值或使用寿命承诺。",
+    "所有材质与工艺口径以 fact-sheet.md 为准。"
+  ],
+  "terminology_locks": [
+    "FSC 认证北美黑胡桃木",
+    "木蜡油开放漆工艺"
+  ],
+  "scoring_policy": {
+    "target_score": 85.0,
+    "fallback_score_after_round_3": 80.0,
+    "max_rounds": 3,
+    "factual_fidelity_floor": 22.0
+  },
+  "theme": {
+    "container_class": "sumu-article",
+    "max_width_px": 820,
+    "bg": "#FDF9F3",
+    "surface": "#FFFFFF",
+    "tint": "#F5EBDD",
+    "ink": "#332D29",
+    "muted": "#6B5E53",
+    "border": "rgba(51, 45, 41, 0.14)",
+    "accent": "#84592E",
+    "cta_bg": "#F5EBDD",
+    "cta_ink": "#332D29",
+    "cta_btn_bg": "#84592E",
+    "cta_btn_ink": "#FFFFFF",
+    "fonts_by_lang": {
+      "zh": "\"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", system-ui, -apple-system, sans-serif"
+    }
+  },
+  "cms_constraints": {
+    "max_html_bytes": 2097152,
+    "safe_budget_bytes": 1900000,
+    "forbid_inline_svg": true,
+    "rasterize_svg_to_webp": true,
+    "max_image_edge": 1800,
+    "require_cover_image": true
+  }
+}
