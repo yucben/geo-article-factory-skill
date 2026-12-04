@@ -92,8 +92,9 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Articl
 1. **Pass 1 (isolated from negative prohibition lists)**: Write `articles/<slug>/draft.<primary_lang>.md` from `fact-sheet.md` and `editorial-guide.md` in confident practitioner voice (70% Answer-First verifiable evidence + 30% concrete CTA).
    - Open every core H2/H3 with a standalone 40–80 word extractable answer block.
    - Include structured comparison tables, process steps, and buyer-language FAQs where natural.
+   - **Rich Contextual Internal Linking (内链论据强化)**: Weave **3–6 contextual internal links** across core H2/H3 arguments—linking specific product specs, manufacturing/capability pages, FAQ/terms pages, and in-depth guides as verifiable supporting evidence (use descriptive anchor text like `[洁净车间与研发能力](https://...)`, never generic "点击这里" / "click here"). Every URL MUST come verbatim from `profile.verified_links` / `fact-sheet.md` (zero invented paths).
    - Place image references pointing to `assets/<filename>` with accurate `alt` text (first image = overview cover).
-   - End with a `> [!CTA]` block using only verified URLs from the active profile's link pool.
+   - End with a `> [!CTA]` block containing 1–2 concrete next-step conversion links from the active profile's verified link pool.
 2. **Pass 2 (compliance trim)**: Audit against the profile's `compliance_redlines` and the KB's compliance section. Replace overreach with real standards/tests/workflows—never insert hedging adverbs or mid-sentence disclaimers.
 3. Run `check-defensive-copy articles/<slug>/draft.<primary_lang>.md` until exit code `0`.
 

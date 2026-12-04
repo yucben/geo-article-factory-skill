@@ -191,17 +191,27 @@ async function uploadKbFile(file, targetInputSel, targetSelectSel) {
 
 function renderEnvModal() {
   const h = state.health || {};
-  const row = (label, ok, hint) => `
+  const nodeOk = Boolean(h.node_available && h.sharp_ok && h.markdown_it_ok);
+  const installTarget = h.skill_dir || h.workspace || '.';
+  const installCmd = `npm install --prefix "${installTarget}" sharp markdown-it`;
+  const row = (label, ok, hint, extraHtml = '') => `
     <div class="bank-row">
-      <div><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p></div>
+      <div style="min-width:0;flex:1"><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p>${extraHtml}</div>
       <span class="badge ${ok ? 'ok' : 'warn'}">${ok ? '正常' : '缺失'}</span>
+    </div>`;
+  const nodeExtra = nodeOk ? '' : `
+    <div class="env-cmd-box">
+      <code>${esc(installCmd)}</code>
+      <button type="button" class="btn btn-secondary btn-sm" id="btnCopyNodeCmd">复制安装命令</button>
     </div>`;
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
-    row('Node.js + sharp + markdown-it', Boolean(h.node_available && h.sharp_ok && h.markdown_it_ok), '用于 WebP 压缩、SVG 栅格化与 HTML 编译；缺失请在仓库根目录运行 npm install'),
+    row('Node.js + sharp + markdown-it', nodeOk, nodeOk ? 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪' : '用于 WebP 压缩、SVG 栅格化与 HTML 编译；运行下方命令安装后重启工作台即可：', nodeExtra),
     row('check-defensive-copy CLI', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；缺失可安装 github.com/yucben/anti-defensive-copy-skill'),
   ].join('');
+  const copyBtn = $('#btnCopyNodeCmd');
+  if (copyBtn) copyBtn.addEventListener('click', () => copyText(installCmd, '已复制 Node 依赖安装命令'));
   $('#modalEnv').hidden = false;
 }
 
@@ -318,6 +328,86 @@ function renderWorkspace() {
 }
 
 /* Step 1: Draft & Fact Sheet */
+function shortUrlLabel(u, primaryHost = '') {
+  try {
+    const parsed = new URL(u);
+    const p = (parsed.pathname || '/').replace(/\/$/, '') || '/';
+    const suffix = p + (parsed.search || '') + (parsed.hash || '');
+    if (primaryHost && parsed.hostname !== primaryHost) {
+      return `${parsed.hostname}${suffix}`;
+    }
+    return suffix;
+  } catch {
+    return u;
+  }
+}
+
+function insertLinkAtCursor(url) {
+  const ta = $('#draftTextarea');
+  if (!ta) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const selected = ta.value.slice(start, end).trim();
+  const label = selected || (state.draftLang === 'en' ? 'Learn more' : '相关页面说明');
+  const mdLink = `[${label}](${url})`;
+  ta.value = ta.value.slice(0, start) + mdLink + ta.value.slice(end);
+  const anchorStart = start + 1;
+  ta.focus();
+  ta.setSelectionRange(anchorStart, anchorStart + label.length);
+  state.dirtyDraft = true;
+  $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+  renderInternalLinksBar();
+  toast(`已插入内链：${shortUrlLabel(url)}`);
+}
+
+function renderInternalLinksBar() {
+  const d = state.detail;
+  const bar = $('#internalLinksBar');
+  if (!d || !bar) return;
+  const prof = d.profile || profileById(d.state?.profile_id || d.state?.site);
+  const allowed = prof?.verified_links || [];
+  if (!allowed.length) {
+    bar.hidden = true;
+    return;
+  }
+  const md = $('#draftTextarea')?.value || '';
+  const found = [...md.matchAll(/\[[^\]]+\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => m[1]);
+  const allowedSet = new Set(allowed);
+  const usedVerified = found.filter((u) => allowedSet.has(u));
+  const usedSet = new Set(usedVerified);
+  const unverified = [...new Set(found.filter((u) => !allowedSet.has(u)))];
+
+  const countBadgeClass = usedVerified.length >= 3 ? 'ok' : 'warn';
+  const countTip = usedVerified.length >= 3
+    ? `已插白名单内链 ${usedVerified.length} 处（覆盖 ${usedSet.size}/${allowed.length} 个页面）`
+    : `已插白名单内链 ${usedVerified.length} 处（建议正文穿插 3–6 处强化论据）`;
+  const unverifiedHtml = unverified.length
+    ? `<span class="badge err" title="${esc(unverified.join(', '))}">含 ${unverified.length} 条非白名单链接</span>`
+    : '';
+
+  let primaryHost = '';
+  try { primaryHost = prof?.site_url ? new URL(prof.site_url).hostname : ''; } catch {}
+  const pills = allowed.map((u, idx) => {
+    const isUsed = usedSet.has(u);
+    return `<button type="button" class="link-pill ${isUsed ? 'used' : ''}" data-link-idx="${idx}" title="点击在光标处插入 ${esc(u)}">${isUsed ? '✓ ' : '+ '}${esc(shortUrlLabel(u, primaryHost))}</button>`;
+  }).join('');
+
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="links-bar-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong>内链论据助手</strong>
+        <span class="badge ${countBadgeClass}">${esc(countTip)}</span>
+        ${unverifiedHtml}
+      </div>
+      <span class="muted small">点击下方白名单路径，在光标处一键插入 Markdown 内链</span>
+    </div>
+    <div class="links-pill-wrap">${pills}</div>`;
+  bar.querySelectorAll('.link-pill').forEach((btn) => {
+    btn.addEventListener('click', () => insertLinkAtCursor(allowed[Number(btn.dataset.linkIdx)]));
+  });
+}
+
 function renderDraftStep() {
   const d = state.detail;
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
@@ -334,6 +424,7 @@ function renderDraftStep() {
   $('#inpMetaDate').value = d.state.publish_date || '';
   $('#factsContent').textContent = d.fact_sheet?.content || '尚未生成 fact-sheet.md';
   $('#copyGateBox').hidden = true;
+  renderInternalLinksBar();
 }
 
 async function saveDraft() {
@@ -715,6 +806,7 @@ function bindEvents() {
   $('#draftTextarea').addEventListener('input', () => {
     state.dirtyDraft = true;
     $('#draftStatsLabel').textContent = `${$('#draftTextarea').value.length} 字符（未保存）`;
+    renderInternalLinksBar();
   });
   $('#btnSaveDraft').addEventListener('click', saveDraft);
   $('#btnSaveMeta').addEventListener('click', saveMeta);

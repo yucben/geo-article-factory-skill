@@ -176,10 +176,16 @@ def audit_file(
 
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
     allowed = set(profile.get("verified_links") or [])
+    warnings: list[str] = []
     if enforce_links and allowed:
         unverified_links = [u for u in auditor.external_links if u not in allowed]
         if unverified_links:
             errors.append(f"Unverified external URLs not in profile link pool: {sorted(set(unverified_links))}")
+        verified_used = [u for u in auditor.external_links if u in allowed]
+        if len(verified_used) < 1:
+            errors.append("No verified internal links found in article (include contextual body links + CTA links from profile.verified_links)")
+        elif len(allowed) >= 3 and len(verified_used) < 3:
+            warnings.append(f"Only {len(verified_used)} verified internal link(s) used; recommend weaving 3-6 contextual internal links into body arguments for richer evidence.")
 
     if auditor.tables > auditor.table_wraps:
         errors.append(f"Unwrapped tables detected ({auditor.tables} tables vs {auditor.table_wraps} wrappers)")
@@ -212,6 +218,7 @@ def audit_file(
         "cms_check": cms_result,
         "passed": len(errors) == 0,
         "errors": errors,
+        "warnings": warnings,
     }
 
 

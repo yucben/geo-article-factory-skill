@@ -15,8 +15,9 @@ const __dirname = path.dirname(__filename);
 
 function loadLocalDeps() {
   const candidates = [
-    path.resolve(__dirname, '../../../package.json'),
     path.resolve(__dirname, '../package.json'),
+    path.resolve(__dirname, '../../../package.json'),
+    path.resolve(__dirname, '../../../../package.json'),
     path.resolve(process.cwd(), 'package.json'),
   ];
   if (process.env.GEO_FACTORY_NODE_PKG) {

@@ -223,13 +223,20 @@ def parse_title_bank_bytes(filename: str, raw: bytes) -> list[dict]:
     return items
 
 
-def check_node_deps() -> dict:
+def check_node_deps(workspace: Path | None = None) -> dict:
     node_bin = shutil.which("node")
     if not node_bin:
         return {"node_available": False, "sharp_ok": False, "markdown_it_ok": False}
+    roots = [
+        str(SKILL_DIR / "package.json"),
+        str(SKILL_DIR.parent.parent / "package.json"),
+        str(SKILL_DIR.parent.parent.parent / "package.json"),
+    ]
+    if workspace:
+        roots.append(str(workspace / "package.json"))
     probe = (
         "import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';\n"
-        f"const roots = [{json.dumps(str(SKILL_DIR.parent.parent / 'package.json'))}, {json.dumps(str(SKILL_DIR / 'package.json'))}, path.resolve(process.cwd(), 'package.json')];\n"
+        f"const roots = {json.dumps(roots)}; roots.push(path.resolve(process.cwd(), 'package.json'));\n"
         "if (process.env.GEO_FACTORY_NODE_PKG) roots.unshift(path.resolve(process.env.GEO_FACTORY_NODE_PKG));\n"
         "let sharp=false, mdit=false;\n"
         "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
@@ -318,6 +325,7 @@ def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
         lines.append(f"英文标题：{en_title}")
     lines.append(f"发布日期：{state.get('publish_date', '')}")
     lines.append(f"文章的核心目的（AI 引用定位 + 转化意图）：{state.get('purpose', '')}")
+    lines.append("内链要求：正文核心论据处自然穿插 3–6 条当前站点白名单内链（用具体描述性锚文本支撑论点，严禁编造 URL），文末 CTA 附 1–2 条转化链接。")
     return "\n".join(lines)
 
 
@@ -584,13 +592,14 @@ def make_handler(
                 return
 
             if path == "/api/health":
-                node_info = check_node_deps()
+                node_info = check_node_deps(workspace)
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
                 profiles = list_profiles(workspace)
                 self._send_json({
                     "ok": True,
                     "workspace": str(workspace),
+                    "skill_dir": str(SKILL_DIR),
                     "articles_count": count,
                     "profiles_count": len(profiles),
                     "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",

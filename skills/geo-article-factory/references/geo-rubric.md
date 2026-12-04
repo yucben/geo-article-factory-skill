@@ -12,8 +12,8 @@ Reviewers NEVER see the author model name or prior round scores.
 | Dimension | Max | Floor | What earns full marks |
 | :--- | :---: | :---: | :--- |
 | **1. Factual Fidelity & Compliance** (`factual_fidelity`) | 25 | **≥22** | Every figure, cert, patent, MOQ, lead time, and URL matches `fact-sheet.md`; zero fabricated claims; zero medical/forbidden efficacy claims; boundaries stated once cleanly without legal-brief spam. |
-| **2. AI Citation Extractability (GEO)** (`geo_extractability`) | 30 | ≥24 | Core H2/H3 sections open with standalone 40–80 word Answer-First blocks; clear entity + parameter + standard naming; crisp comparison tables, step checklists, and buyer-language FAQs easy for AI engines to quote verbatim. |
-| **3. Buyer Conversion Clarity** (`conversion_clarity`) | 25 | ≥20 | Matches the stated conversion intent; demonstrates verifiable brand/factory edge organically; provides concrete next-step CTA with verified site links without sounding like hard-sell ad copy. |
+| **2. AI Citation Extractability (GEO)** (`geo_extractability`) | 30 | ≥24 | Core H2/H3 sections open with standalone 40–80 word Answer-First blocks; clear entity + parameter + standard naming; crisp comparison tables, step checklists, and buyer-language FAQs; contextual internal links to verified site pages strengthen key arguments with traceable evidence. |
+| **3. Buyer Conversion Clarity** (`conversion_clarity`) | 25 | ≥20 | Matches the stated conversion intent; weaves 3–6 natural contextual internal links (product/capability/FAQ/guide pages with descriptive anchor text, strictly from `fact-sheet.md`) into body prose plus 1–2 concrete CTA links—never leaving claims unlinked or dumping bare CTA-only links. |
 | **4. Operator Clarity & Anti-Fluff** (`operator_clarity`) | 20 | ≥16 | Confident practitioner tone; concrete numbers/processes instead of vague adjectives; zero AI defensive hedging ("仅供参考/通常情况下/以实际为准/cannot guarantee"); tight readability and zero filler. |
 
 ## Required Reviewer JSON Output

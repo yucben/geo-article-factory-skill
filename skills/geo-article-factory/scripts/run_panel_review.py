@@ -82,14 +82,18 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
     if profile:
         redlines = profile.get("compliance_redlines") or []
         terms = profile.get("terminology_locks") or []
-        if redlines or terms:
-            parts = ["\n## Site Profile Redlines & Locked Terminology"]
+        vlinks = profile.get("verified_links") or []
+        if redlines or terms or vlinks:
+            parts = ["\n## Site Profile Rules & Verified Internal Links"]
             if redlines:
                 parts.append("### Compliance Redlines")
                 parts.extend(f"- {r}" for r in redlines)
             if terms:
                 parts.append("### Locked Terminology")
                 parts.extend(f"- {t}" for t in terms)
+            if vlinks:
+                parts.append("### Verified Internal Links (Body arguments should cite 3–6 relevant links naturally; zero unverified URLs)")
+                parts.extend(f"- `{u}`" for u in vlinks)
             profile_rules = "\n".join(parts) + "\n"
 
     return f"""You are an independent, blind GEO & editorial judge.
