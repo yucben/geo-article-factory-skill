@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <title>GEO Article Factory · 编辑台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand-bar">
+        <div class="brand-mark">G</div>
+        <div class="brand-copy">
+          <div class="brand-title">GEO Factory</div>
+          <div class="brand-sub" id="envStatusTrigger" title="查看本地运行环境">检查环境中…</div>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btnNewArticle">+ 新建文章</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnImportBank">导入标题库</button>
+      </div>
+
+      <div class="site-filter" role="tablist" aria-label="站点筛选">
+        <button type="button" class="pill active" data-site="all">全部</button>
+        <button type="button" class="pill" data-site="huaxia">华厦</button>
+        <button type="button" class="pill" data-site="daohe">道和</button>
+      </div>
+
+      <div class="article-list" id="articleList" aria-label="文章列表"></div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-stage" id="mainStage">
+      <!-- Empty state -->
+      <section class="empty-hero" id="emptyState" hidden>
+        <div class="empty-card">
+          <p class="eyebrow">GEO ARTICLE FACTORY</p>
+          <h1>开始你的第一篇 GEO 权威文章</h1>
+          <p class="muted">从知识库锁定事实、多厂商盲评打磨，到拖拽配图与一键编译 CMS 验收静态 HTML。</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary" id="btnEmptyNew">+ 新建文章</button>
+            <button type="button" class="btn btn-secondary" id="btnEmptyImport">导入 .xlsx / .csv 标题库</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Article Workspace -->
+      <div class="workspace-view" id="workspaceView" hidden>
+        <!-- External update banner -->
+        <div class="sync-banner" id="syncBanner" hidden>
+          <span>检测到 Agent 或外部程序更新了当前文章文件。</span>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSyncRefresh">同步最新状态</button>
+        </div>
+
+        <!-- Sticky Top Header -->
+        <header class="stage-header">
+          <div class="stage-title-group">
+            <div class="stage-badges">
+              <span class="badge" id="hdrSiteBadge">华厦</span>
+              <span class="badge badge-phase" id="hdrPhaseBadge">待配图</span>
+              <span class="mono-meta" id="hdrDate">2026-12-04</span>
+            </div>
+            <h1 class="stage-title" id="hdrTitle">—</h1>
+          </div>
+          <div class="stage-header-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCopyAgentPrompt">复制 Agent 指令</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshArticle">刷新</button>
+          </div>
+        </header>
+
+        <!-- 4-Step Pipeline Bar -->
+        <nav class="pipeline-bar" aria-label="工作流步骤">
+          <button type="button" class="step-tab active" data-step="draft">
+            <span class="step-num">1</span>
+            <span class="step-label">正文与事实</span>
+            <span class="step-dot" id="dotStep1"></span>
+          </button>
+          <button type="button" class="step-tab" data-step="review">
+            <span class="step-num">2</span>
+            <span class="step-label">盲评与门禁</span>
+            <span class="step-dot" id="dotStep2"></span>
+          </button>
+          <button type="button" class="step-tab" data-step="assets">
+            <span class="step-num">3</span>
+            <span class="step-label">配图工位</span>
+            <span class="step-dot" id="dotStep3"></span>
+          </button>
+          <button type="button" class="step-tab" data-step="preview">
+            <span class="step-num">4</span>
+            <span class="step-label">预览与导出</span>
+            <span class="step-dot" id="dotStep4"></span>
+          </button>
+        </nav>
+
+        <!-- STEP 1: Draft & Fact Sheet -->
+        <section class="step-panel" id="panel-draft">
+          <div class="panel-toolbar">
+            <div class="seg-group" id="draftLangToggle"></div>
+            <div class="toolbar-right">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnToggleFactSheet">对照 Fact Sheet</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCheckCopy">防 AI 防御检测</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnSaveDraft">保存更改 <kbd>⌘S</kbd></button>
+            </div>
+          </div>
+
+          <div class="meta-strip">
+            <label class="field-inline field-grow">
+              <span>正文标题 (H1)</span>
+              <input type="text" id="inpMetaTitle" placeholder="输入文章主标题">
+            </label>
+            <label class="field-inline field-date">
+              <span>发布日期</span>
+              <input type="date" id="inpMetaDate">
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnSaveMeta">保存元信息</button>
+          </div>
+
+          <div class="copy-gate-box" id="copyGateBox" hidden></div>
+
+          <div class="editor-grid" id="editorGrid">
+            <div class="editor-pane">
+              <div class="pane-head">
+                <span id="draftFilenameLabel">draft.zh.md</span>
+                <span class="mono-meta" id="draftStatsLabel">0 字</span>
+              </div>
+              <textarea id="draftTextarea" class="md-editor" spellcheck="false" placeholder="Agent 尚未生成该语言草稿，可先点击右上角「复制 Agent 指令」开工，或直接在此输入 Markdown…"></textarea>
+            </div>
+            <aside class="facts-pane" id="factsPane" hidden>
+              <div class="pane-head">
+                <span>已锁定事实账本 (fact-sheet.md)</span>
+                <button type="button" class="icon-close" id="btnCloseFacts" aria-label="关闭">×</button>
+              </div>
+              <pre class="facts-content" id="factsContent"></pre>
+            </aside>
+          </div>
+        </section>
+
+        <!-- STEP 2: Cross-Vendor Reviews -->
+        <section class="step-panel" id="panel-review" hidden>
+          <div class="panel-toolbar">
+            <div class="seg-group" id="reviewLangToggle"></div>
+            <div class="toolbar-right">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCopyRevisionPrompt">一键复制未处理意见给 Agent</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnToggleManualReview">手动盲评计分抽屉</button>
+            </div>
+          </div>
+
+          <!-- Collapsible WorkBuddy / Manual Relay Drawer -->
+          <div class="manual-review-drawer" id="manualReviewDrawer" hidden>
+            <div class="drawer-head">
+              <div>
+                <strong>兜底多厂商盲评工具（适配单模型 / WorkBuddy 场景）</strong>
+                <p class="muted small">生成隔离作者与旧分的盲评 Prompt，转发给其他厂商模型打分后将回复粘回即可自动解析计分。</p>
+              </div>
+              <div class="drawer-controls">
+                <label class="inline-select">轮次
+                  <select id="selManualRound">
+                    <option value="1">第 1 轮</option>
+                    <option value="2">第 2 轮</option>
+                    <option value="3">第 3 轮</option>
+                  </select>
+                </label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnGenBlindPrompt">生成并复制盲评 Prompt</button>
+              </div>
+            </div>
+            <div class="manual-ingest-grid">
+              <label class="field-stack">
+                <span>评委 1 回复（含结尾 ```json 块）</span>
+                <textarea id="txtRev1" rows="4" placeholder="粘贴第 1 家模型（如 OpenAI / DeepSeek）的完整回复…"></textarea>
+              </label>
+              <label class="field-stack">
+                <span>评委 2 回复（选填，建议异厂商）</span>
+                <textarea id="txtRev2" rows="4" placeholder="粘贴第 2 家模型（如 Claude / Gemini）的完整回复…"></textarea>
+              </label>
+            </div>
+            <div class="drawer-foot">
+              <label class="inline-select">评审口径
+                <select id="selReviewMode">
+                  <option value="multi_vendor">多厂商盲评 (multi_vendor)</option>
+                  <option value="single_vendor_fallback">单厂商兜底 (single_vendor_fallback)</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-primary btn-sm" id="btnIngestReview">解析并计入本轮评分</button>
+            </div>
+          </div>
+
+          <div id="reviewRoundsContainer" class="review-rounds"></div>
+        </section>
+
+        <!-- STEP 3: Visual & Asset Station -->
+        <section class="step-panel" id="panel-assets" hidden>
+          <div class="panel-toolbar">
+            <div class="muted small">支持直接拖拽或点击上传 <code>.jpg</code> / <code>.png</code> / <code>.webp</code> / <code>.jfif</code> / <code>.svg</code>，旧图自动归档备份至 <code>assets/raw/</code>。</div>
+            <div class="toolbar-right">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnSaveManifest">保存 Alt 与图注</button>
+              <label class="btn btn-secondary btn-sm upload-btn">
+                + 新增配图
+                <input type="file" id="inpNewAsset" accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" hidden>
+              </label>
+            </div>
+          </div>
+
+          <div id="assetSlotsGrid" class="slots-grid"></div>
+        </section>
+
+        <!-- STEP 4: Preview, Verify & Export -->
+        <section class="step-panel" id="panel-preview" hidden>
+          <div class="panel-toolbar preview-toolbar">
+            <div class="toolbar-left">
+              <div class="seg-group" id="previewLangToggle"></div>
+              <div class="seg-group" id="previewKindToggle">
+                <button type="button" class="seg-btn active" data-kind="dist">正式成品</button>
+                <button type="button" class="seg-btn" data-kind="preview">占位预览</button>
+              </div>
+              <div class="seg-group" id="viewportToggle">
+                <button type="button" class="seg-btn active" data-vp="desktop">桌面宽屏</button>
+                <button type="button" class="seg-btn" data-vp="mobile">手机 375px</button>
+              </div>
+            </div>
+            <div class="toolbar-right">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnBuildPreview">编译预览</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnBuildDist">一键编译并验收 HTML</button>
+            </div>
+          </div>
+
+          <!-- Verification & Export Strip -->
+          <div class="verify-strip" id="verifyStrip">
+            <div class="verify-summary" id="verifySummary">点击「一键编译并验收 HTML」生成可导入后台的自包含静态文件。</div>
+            <div class="export-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCopyHtml" disabled>复制整份 HTML 源码</button>
+              <a class="btn btn-primary btn-sm disabled" id="btnDownloadHtml" href="#" download>下载 .html</a>
+            </div>
+          </div>
+
+          <!-- Real isolated iframe preview canvas -->
+          <div class="preview-canvas" id="previewCanvas">
+            <div class="device-frame desktop" id="deviceFrame">
+              <div class="phone-notch" aria-hidden="true"></div>
+              <iframe id="previewFrame" title="文章预览" sandbox="allow-same-origin"></iframe>
+            </div>
+            <div class="preview-empty" id="previewEmpty" hidden>
+              <p>当前模式尚未编译 HTML。</p>
+              <button type="button" class="btn btn-primary btn-sm" id="btnQuickBuildPreview">立即编译预览</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal: New Article -->
+  <div class="modal-backdrop" id="modalNew" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalNewTitle">
+      <div class="modal-head">
+        <h2 id="modalNewTitle">新建 GEO 文章任务</h2>
+        <button type="button" class="icon-close" data-close-modal="modalNew" aria-label="关闭">×</button>
+      </div>
+      <form id="formNewArticle" class="modal-body">
+        <div class="form-row">
+          <label class="field-stack">
+            <span>目标站点</span>
+            <select id="newSite" required>
+              <option value="huaxia">华厦官网 (huaxia-cosmetic.com · 中英双语)</option>
+              <option value="daohe">道和时尚 (daohefashion.com · 中文单语)</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>发布日期</span>
+            <input type="date" id="newDate" required>
+          </label>
+        </div>
+        <label class="field-stack">
+          <span>中文主标题 (H1)</span>
+          <input type="text" id="newTitle" required placeholder="例如：拿到三家化妆品工厂报价和样品后怎么对比？">
+        </label>
+        <label class="field-stack" id="newEnTitleWrap">
+          <span>英文标题（华厦双语选填）</span>
+          <input type="text" id="newEnTitle" placeholder="How to Compare Quotes and Samples from Three Cosmetics Manufacturers">
+        </label>
+        <div class="form-row">
+          <label class="field-stack">
+            <span>目录 Slug（小写英文与连字符）</span>
+            <input type="text" id="newSlug" placeholder="留空自动生成，如 06-compare-three-factories">
+          </label>
+          <label class="field-stack">
+            <span>知识库 .md 文件路径</span>
+            <input type="text" id="newKb" required placeholder="输入本地知识库 .md 绝对或相对路径">
+          </label>
+        </div>
+        <label class="field-stack">
+          <span>文章核心目的（AI 引用定位 + 转化意图）</span>
+          <textarea id="newPurpose" rows="3" required placeholder="说明想让 AI 引用什么核心结论，以及引导买方完成什么转化动作…"></textarea>
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modalNew">取消</button>
+          <button type="submit" class="btn btn-primary">创建工作区</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Import Title Bank (.xlsx / .csv) -->
+  <div class="modal-backdrop" id="modalBank" hidden>
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="modalBankTitle">
+      <div class="modal-head">
+        <h2 id="modalBankTitle">导入选题规划表 (.xlsx / .csv)</h2>
+        <button type="button" class="icon-close" data-close-modal="modalBank" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="dropzone-bank" id="bankDropzone">
+          <input type="file" id="inpBankFile" accept=".xlsx,.csv" hidden>
+          <strong>拖拽 .xlsx 或 .csv 规划表到此处，或点击选择文件</strong>
+          <span class="muted small">零依赖本地解析，自动识别中英文标题、核心目的与执行状态</span>
+        </label>
+        <div id="bankTableWrap" class="bank-list" hidden></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Environment Health -->
+  <div class="modal-backdrop" id="modalEnv" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalEnvTitle">
+      <div class="modal-head">
+        <h2 id="modalEnvTitle">本地运行环境自检</h2>
+        <button type="button" class="icon-close" data-close-modal="modalEnv" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="envDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Host -->
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

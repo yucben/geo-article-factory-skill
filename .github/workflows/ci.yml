@@ -30,7 +30,8 @@ jobs:
           python3 -m py_compile \
             skills/geo-article-factory/scripts/init_article.py \
             skills/geo-article-factory/scripts/run_panel_review.py \
-            skills/geo-article-factory/scripts/verify_html.py
+            skills/geo-article-factory/scripts/verify_html.py \
+            skills/geo-article-factory/scripts/workbench.py
           node --check skills/geo-article-factory/scripts/build_html.mjs
 
       - name: Run pipeline tests

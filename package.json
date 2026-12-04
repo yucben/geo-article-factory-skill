@@ -5,7 +5,8 @@
   "description": "Two-phase GEO article production Agent Skill with anti-defensive copy gating, multi-vendor blind scoring, SVG flowchart rasterization, and CMS-verified static HTML compilation for daohefashion.com and huaxia-cosmetic.com.",
   "type": "module",
   "scripts": {
-    "test": "python3 -m unittest discover -s tests -v"
+    "test": "python3 -m unittest discover -s tests -v",
+    "workbench": "python3 skills/geo-article-factory/scripts/workbench.py --workspace . --open"
   },
   "dependencies": {
     "markdown-it": "^14.1.0",

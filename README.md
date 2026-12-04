@@ -95,6 +95,25 @@ Phase 1 完成后，将实拍图放入 `articles/<slug>/assets/`，回复“**�
 
 ---
 
+## 本地伴生小工作台（零额外依赖 · 1 秒启动）
+
+除了对话式 Agent 驱动，本 Skill 内置一套**暖象牙杂志编辑台风格的本地 Web 工作台**（纯 Python 3 标准库后端 + 零构建原生前端，无需 Next.js 或额外 pip 包）：
+
+```bash
+# 在你的文章工作区根目录运行（自动打开浏览器）
+python3 skills/geo-article-factory/scripts/workbench.py --workspace . --open
+# 或在仓库根目录直接：
+npm run workbench
+```
+
+- **选题与新建**：支持手动建任务，或直接拖拽导入 `.xlsx` / `.csv` 标题规划表一键挑选未写篇目，并复制带完整参数的 Agent 开工指令；
+- **正文微调与防冲突**：支持中英文 Markdown 轻量编辑（`⌘/Ctrl+S` 保存）、右侧展开 `fact-sheet.md` 对照与一键 `check-defensive-copy` 检测；内置 `SHA-256` 乐观锁（`409 Conflict` 防覆盖 Agent 后台改稿）与原子写入；
+- **评分轨迹与兜底盲评**：4 维分数进度条 + 85 / 第 3 轮 80 达标状态 + P0/P1 意见一键复制；折叠内置单模型兜底盲评 Prompt 生成与粘贴计分抽屉；
+- **拖拽配图工位**：按 `manifest.json` 槽位直接拖入 `.jpg/.png/.webp/.jfif/.svg`，自动归档备份旧图至 `assets/raw/` 并同步更新双语 Markdown 引用；
+- **真机预览与一键导出**：一键调用 `build_html.mjs` + `verify_html.py` 展示 CMS 体检卡与 2 MiB 体积条，内置桌面宽屏 / **375px 手机真机 `<iframe>` 预览**、一键复制整份 HTML 源码与下载 `.html`。
+
+---
+
 ## 目录结构
 
 ```text
@@ -110,9 +129,15 @@ geo-article-factory-skill/
 │       ├── init_article.py         # 初始化单篇文章状态工作区
 │       ├── run_panel_review.py     # 盲评 Prompt 生成 / 多模型结果汇总 / herdr-orch 编排
 │       ├── build_html.mjs          # 确定性 WebP/SVG 编译与静态 HTML 打包
-│       └── verify_html.py          # 双站 CMS 契约与静态审计验收
-├── prompts/quick-prompt-zh.txt     # 开箱提问模板
-├── tests/test_pipeline.py          # 端到端自动化测试
+│       ├── verify_html.py          # 双站 CMS 契约与静态审计验收
+│       ├── workbench.py            # 本地伴生工作台（Python 标准库，127.0.0.1 + CSRF + 乐观锁）
+│       └── workbench_ui/           # 零构建现代编辑台前端（index.html / styles.css / app.js）
+├── prompts/
+│   ├── install-and-adapt-prompt-zh.txt
+│   └── quick-prompt-zh.txt
+├── tests/
+│   ├── test_pipeline.py            # 编译/校验/评分端到端测试
+│   └── test_workbench.py           # 工作台 API/安全/409 冲突/上传下载测试
 └── package.json                    # sharp + markdown-it 依赖
 ```
 

@@ -1,0 +1,1069 @@
+#!/usr/bin/env python3
+"""Companion Local Workbench for geo-article-factory-skill.
+
+Zero external Python dependencies (Python 3.9+ stdlib only).
+Security invariants:
+- Binds strictly to 127.0.0.1.
+- Enforces Host allowlist, Origin/Sec-Fetch-Site checks, and per-session CSRF token on writes.
+- Enforces path sandboxing inside <workspace>/articles/<slug>.
+- Uses atomic writes (temp file + os.replace) and SHA-256 optimistic locking (409 on conflict).
+- Delegates initialization, scoring, HTML compilation, and CMS verification to the canonical scripts.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import csv
+from datetime import datetime
+import hashlib
+import hmac
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from urllib.parse import parse_qs, unquote, urlparse
+import webbrowser
+import xml.etree.ElementTree as ET
+import zipfile
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+SKILL_DIR = SCRIPTS_DIR.parent
+UI_DIR = SCRIPTS_DIR / "workbench_ui"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".jfif"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_JSON_BODY = 35 * 1024 * 1024
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return sha256_bytes(path.read_bytes())
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def safe_resolve_child(base_dir: Path, *parts: str) -> Path:
+    base = base_dir.resolve()
+    target = (base.joinpath(*parts)).resolve()
+    if target != base and not target.is_relative_to(base):
+        raise ValueError("Path escapes allowed workspace sandbox")
+    return target
+
+
+def sanitize_filename(name: str) -> str:
+    base = Path(name).name.strip()
+    stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", Path(base).stem).strip("-.") or "asset"
+    ext = Path(base).suffix.lower()
+    if ext == ".jfif":
+        ext = ".jpg"
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(f"Unsupported image extension: {ext or '(none)'}")
+    return f"{stem[:80]}{ext}"
+
+
+def make_slug_from_title(title: str, en_title: str = "", rank: str = "") -> str:
+    prefix = f"{int(rank):02d}-" if rank.isdigit() else ""
+    source = en_title.strip() or title.strip()
+    ascii_part = re.sub(r"[^a-z0-9]+", "-", source.lower()).strip("-")
+    if len(ascii_part) < 3:
+        ascii_part = f"article-{datetime.now().strftime('%m%d-%H%M')}"
+    slug = f"{prefix}{ascii_part}"[:72].strip("-")
+    if not SLUG_RE.fullmatch(slug):
+        slug = f"geo-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    return slug
+
+
+def parse_title_bank_bytes(filename: str, raw: bytes) -> list[dict]:
+    ext = Path(filename).suffix.lower()
+    rows: list[list[str]] = []
+    if ext == ".csv":
+        text = raw.decode("utf-8-sig", errors="replace")
+        rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+    elif ext == ".xlsx":
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            sst: list[str] = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                sst_root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                for si in sst_root.findall("s:si", ns):
+                    sst.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
+            sheet_name = "xl/worksheets/sheet1.xml"
+            if sheet_name not in z.namelist():
+                candidates = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+                if not candidates:
+                    raise ValueError("No worksheet found inside .xlsx file")
+                sheet_name = candidates[0]
+            sroot = ET.fromstring(z.read(sheet_name))
+            col_maps: list[dict[str, str]] = []
+            all_cols: list[str] = []
+            for row in sroot.findall(".//s:sheetData/s:row", ns):
+                rmap: dict[str, str] = {}
+                for c in row.findall("s:c", ns):
+                    ref = c.attrib.get("r", "")
+                    col = "".join(ch for ch in ref if ch.isalpha())
+                    t, v, isel = c.attrib.get("t"), c.find("s:v", ns), c.find("s:is", ns)
+                    if t == "s" and v is not None and v.text is not None:
+                        val = sst[int(v.text)]
+                    elif t == "inlineStr" and isel is not None:
+                        val = "".join(x.text or "" for x in isel.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
+                    elif v is not None and v.text is not None:
+                        val = v.text
+                    else:
+                        val = ""
+                    val = val.strip()
+                    if col:
+                        rmap[col] = val
+                        if col not in all_cols:
+                            all_cols.append(col)
+                if any(rmap.values()):
+                    col_maps.append(rmap)
+            all_cols.sort(key=lambda s: (len(s), s))
+            rows = [[rm.get(col, "") for col in all_cols] for rm in col_maps]
+    else:
+        raise ValueError("Only .xlsx and .csv title bank files are supported")
+
+    if not rows:
+        return []
+
+    hdr_idx = 0
+    for i, r in enumerate(rows[:15]):
+        non_empty = [c for c in r if c]
+        if len(non_empty) >= 2 and any(("标题" in c or "title" in c.lower() or "问题" in c) for c in non_empty):
+            hdr_idx = i
+            break
+    headers = rows[hdr_idx]
+
+    def find_col(pred) -> int | None:
+        for idx, h in enumerate(headers):
+            if pred(h, h.lower()):
+                return idx
+        return None
+
+    col_rank = find_col(lambda h, l: "排名" in h or "序号" in h or l in ("rank", "no", "id", "#"))
+    col_zh = find_col(lambda h, l: ("规划标题" in h) or ("标题" in h and "英文" not in h and "english" not in l) or l in ("title", "zh_title"))
+    col_en = find_col(lambda h, l: "英文" in h or "english" in l or l == "en_title")
+    col_purpose = find_col(lambda h, l: "目的" in h or "定位" in h or "意图" in h or "purpose" in l or "intent" in l)
+    col_status = find_col(lambda h, l: "状态" in h or "status" in l)
+    col_safety = find_col(lambda h, l: "合规" in h or "安全" in h or "note" in l)
+    if col_zh is None:
+        col_zh = 0
+
+    items: list[dict] = []
+    for r in rows[hdr_idx + 1:]:
+        def get(idx: int | None) -> str:
+            return r[idx].strip() if idx is not None and idx < len(r) else ""
+
+        title = get(col_zh).strip("《》 ")
+        if not title or "平均分" in title or "汇总" in title or "总计" in title:
+            continue
+        rank = get(col_rank)
+        en_title = get(col_en)
+        purpose = get(col_purpose)
+        status = get(col_status) or "未开始"
+        safety = get(col_safety)
+        items.append({
+            "rank": rank,
+            "title": title,
+            "en_title": en_title,
+            "purpose": purpose,
+            "status": status,
+            "safety_note": safety,
+            "suggested_slug": make_slug_from_title(title, en_title, rank),
+        })
+    return items
+
+
+def check_node_deps() -> dict:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {"node_available": False, "sharp_ok": False, "markdown_it_ok": False}
+    probe = (
+        "import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';\n"
+        f"const roots = [{json.dumps(str(SKILL_DIR.parent.parent / 'package.json'))}, {json.dumps(str(SKILL_DIR / 'package.json'))}, path.resolve(process.cwd(), 'package.json')];\n"
+        "if (process.env.GEO_FACTORY_NODE_PKG) roots.unshift(path.resolve(process.env.GEO_FACTORY_NODE_PKG));\n"
+        "let sharp=false, mdit=false;\n"
+        "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
+        "console.log(JSON.stringify({ node_available: true, sharp_ok: sharp, markdown_it_ok: mdit }));\n"
+    )
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", probe], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
+    try:
+        return json.loads(proc.stdout.strip())
+    except json.JSONDecodeError:
+        return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
+
+
+def compute_article_revision(article_dir: Path) -> str:
+    h = hashlib.sha256()
+    watched = [
+        article_dir / "state.json",
+        article_dir / "fact-sheet.md",
+        article_dir / "draft.zh.md",
+        article_dir / "draft.en.md",
+        article_dir / "assets" / "manifest.json",
+        article_dir / "reviews" / "score-history.json",
+        article_dir / "dist" / "verify-report.json",
+        article_dir / "dist" / "build-manifest.json",
+        article_dir / "preview" / "build-manifest.json",
+    ]
+    for p in watched:
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size};".encode())
+    assets_dir = article_dir / "assets"
+    if assets_dir.is_dir():
+        for p in sorted(assets_dir.iterdir()):
+            if p.is_file():
+                st = p.stat()
+                h.update(f"asset/{p.name}:{st.st_mtime_ns}:{st.st_size};".encode())
+    return h.hexdigest()[:16]
+
+
+def read_json_if_exists(path: Path, default):
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return default
+
+
+def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
+    site = state.get("site", "huaxia")
+    title = state.get("titles", {}).get("zh", "")
+    en_title = state.get("titles", {}).get("en", "")
+    kbs = state.get("knowledge_bases") or []
+    kb_str = " / ".join(kbs) if kbs else "<填入知识库路径>"
+    lines = [
+        "请使用 geo-article-factory Skill 执行本文 Phase 1（已初始化工作区，直接读取 brief.md 推进）：",
+        f"工作区目录：{article_dir}",
+        f"目标站点：{site}",
+        f"知识库文件：{kb_str}",
+        f"文章的标题：《{title}》",
+    ]
+    if en_title:
+        lines.append(f"英文标题：{en_title}")
+    lines.append(f"发布日期：{state.get('publish_date', '')}")
+    lines.append(f"文章的核心目的（AI 引用定位 + 转化意图）：{state.get('purpose', '')}")
+    return "\n".join(lines)
+
+
+def build_article_summary(article_dir: Path) -> dict | None:
+    state = read_json_if_exists(article_dir / "state.json", None)
+    if not isinstance(state, dict):
+        return None
+    slug = state.get("slug") or article_dir.name
+    history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
+    latest_scores: dict[str, dict] = {}
+    for row in history:
+        lang = row.get("lang", "zh")
+        latest_scores[lang] = {
+            "round": row.get("round"),
+            "mean_score": row.get("mean_score"),
+            "decision": row.get("decision"),
+            "min_factual_fidelity": row.get("min_factual_fidelity"),
+        }
+    manifest = read_json_if_exists(article_dir / "assets" / "manifest.json", {"images": []})
+    images = manifest.get("images") or []
+    missing_assets = 0
+    for img in images:
+        f = img.get("file", "")
+        if f and not (article_dir / "assets" / f).is_file():
+            missing_assets += 1
+        fe = img.get("file_en", "")
+        if fe and not (article_dir / "assets" / fe).is_file():
+            missing_assets += 1
+
+    verify = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
+    langs = state.get("languages") or ["zh"]
+    dist_files = [
+        {"lang": l, "exists": (article_dir / "dist" / f"{slug}-{l}.html").is_file(),
+         "bytes": (article_dir / "dist" / f"{slug}-{l}.html").stat().st_size if (article_dir / "dist" / f"{slug}-{l}.html").is_file() else 0}
+        for l in langs
+    ]
+    return {
+        "slug": slug,
+        "site": state.get("site", "huaxia"),
+        "phase": state.get("phase", "initialized"),
+        "publish_date": state.get("publish_date", ""),
+        "languages": langs,
+        "titles": state.get("titles", {}),
+        "latest_scores": latest_scores,
+        "image_slot_count": len(images),
+        "missing_assets_count": missing_assets,
+        "dist_files": dist_files,
+        "verify_passed": bool(verify.get("all_passed")) if isinstance(verify, dict) else None,
+        "revision": compute_article_revision(article_dir),
+        "created_at": state.get("created_at", ""),
+    }
+
+
+def build_article_detail(article_dir: Path) -> dict:
+    state_path = article_dir / "state.json"
+    state = read_json_if_exists(state_path, None)
+    if not isinstance(state, dict):
+        raise FileNotFoundError("state.json not found")
+    slug = state.get("slug") or article_dir.name
+    langs = state.get("languages") or ["zh"]
+
+    drafts = {}
+    for lang in langs:
+        dp = article_dir / f"draft.{lang}.md"
+        drafts[lang] = {
+            "exists": dp.is_file(),
+            "content": dp.read_text(encoding="utf-8") if dp.is_file() else "",
+            "sha256": sha256_file(dp) or "",
+        }
+
+    fs_path = article_dir / "fact-sheet.md"
+    manifest_path = article_dir / "assets" / "manifest.json"
+    manifest = read_json_if_exists(manifest_path, {"images": []})
+    slots = []
+    for idx, img in enumerate(manifest.get("images") or []):
+        f_zh = img.get("file", "")
+        f_en = img.get("file_en", "")
+        p_zh = article_dir / "assets" / f_zh if f_zh else None
+        p_en = article_dir / "assets" / f_en if f_en else None
+        slots.append({
+            **img,
+            "index": idx,
+            "exists": bool(p_zh and p_zh.is_file()),
+            "bytes": p_zh.stat().st_size if (p_zh and p_zh.is_file()) else 0,
+            "url": f"/api/articles/{slug}/asset/{f_zh}" if (p_zh and p_zh.is_file()) else None,
+            "exists_en": bool(p_en and p_en.is_file()) if f_en else None,
+            "bytes_en": p_en.stat().st_size if (p_en and p_en.is_file()) else 0,
+            "url_en": f"/api/articles/{slug}/asset/{f_en}" if (p_en and p_en.is_file()) else None,
+        })
+
+    # Collect all actual files in assets/ (excluding raw/)
+    asset_files = []
+    assets_dir = article_dir / "assets"
+    if assets_dir.is_dir():
+        for p in sorted(assets_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
+                asset_files.append({"name": p.name, "bytes": p.stat().st_size, "url": f"/api/articles/{slug}/asset/{p.name}"})
+
+    # Collect reviews
+    history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
+    rounds = []
+    reviews_dir = article_dir / "reviews"
+    if reviews_dir.is_dir():
+        for rd in sorted(reviews_dir.iterdir()):
+            sp = rd / "summary.json"
+            if rd.is_dir() and sp.is_file():
+                s = read_json_if_exists(sp, None)
+                if s:
+                    rounds.append(s)
+
+    preview_manifest = read_json_if_exists(article_dir / "preview" / "build-manifest.json", None)
+    dist_manifest = read_json_if_exists(article_dir / "dist" / "build-manifest.json", None)
+    verify_report = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
+
+    preview_ready = {l: (article_dir / "preview" / f"preview-{l}.html").is_file() for l in langs}
+    dist_ready = {l: (article_dir / "dist" / f"{slug}-{l}.html").is_file() for l in langs}
+
+    return {
+        "slug": slug,
+        "article_dir": str(article_dir),
+        "state": state,
+        "state_sha256": sha256_file(state_path) or "",
+        "fact_sheet": {
+            "exists": fs_path.is_file(),
+            "content": fs_path.read_text(encoding="utf-8") if fs_path.is_file() else "",
+            "sha256": sha256_file(fs_path) or "",
+        },
+        "drafts": drafts,
+        "manifest_sha256": sha256_file(manifest_path) or "",
+        "slots": slots,
+        "asset_files": asset_files,
+        "reviews": {"history": history, "rounds": rounds},
+        "preview": {"ready": preview_ready, "manifest": preview_manifest},
+        "dist": {"ready": dist_ready, "manifest": dist_manifest, "verify": verify_report},
+        "agent_prompt": build_agent_kickoff_prompt(state, article_dir),
+        "revision": compute_article_revision(article_dir),
+    }
+
+
+def make_handler(
+    workspace: Path,
+    csrf_token: str,
+    huaxia_cms_dir: str = "",
+    daohe_sanitizer: str = "",
+):
+    articles_root = (workspace / "articles").resolve()
+    articles_root.mkdir(parents=True, exist_ok=True)
+
+    class WorkbenchHandler(BaseHTTPRequestHandler):
+        server_version = "GeoFactoryWorkbench/1.0"
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            if os.environ.get("GEO_WORKBENCH_VERBOSE"):
+                super().log_message(format, *args)
+
+        def _check_host(self) -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost"):
+                self._send_json({"error": "Forbidden host header"}, HTTPStatus.FORBIDDEN)
+                return False
+            return True
+
+        def _check_write_security(self) -> bool:
+            if not self._check_host():
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                parsed = urlparse(origin)
+                if parsed.hostname not in ("127.0.0.1", "localhost"):
+                    self._send_json({"error": "Cross-origin write rejected"}, HTTPStatus.FORBIDDEN)
+                    return False
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if sfs and sfs not in ("same-origin", "none"):
+                self._send_json({"error": "Cross-site fetch rejected"}, HTTPStatus.FORBIDDEN)
+                return False
+            token = self.headers.get("X-Workbench-Token") or ""
+            if not hmac.compare_digest(token, csrf_token):
+                self._send_json({"error": "Invalid or missing CSRF token"}, HTTPStatus.FORBIDDEN)
+                return False
+            return True
+
+        def _send_json(self, payload: dict | list, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_bytes(self, data: bytes, content_type: str, status: int = HTTPStatus.OK, extra_headers: dict | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json_body(self) -> dict | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json({"error": "Invalid Content-Length"}, HTTPStatus.BAD_REQUEST)
+                return None
+            if length < 0 or length > MAX_JSON_BODY:
+                self._send_json({"error": "Request body too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return None
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("JSON body must be an object")
+                return obj
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"Invalid JSON body: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return None
+
+        def _article_dir(self, slug: str) -> Path | None:
+            if not SLUG_RE.fullmatch(slug):
+                self._send_json({"error": f"Invalid slug: {slug}"}, HTTPStatus.BAD_REQUEST)
+                return None
+            try:
+                d = safe_resolve_child(articles_root, slug)
+            except ValueError:
+                self._send_json({"error": "Path escapes sandbox"}, HTTPStatus.BAD_REQUEST)
+                return None
+            if not d.is_dir():
+                self._send_json({"error": f"Article not found: {slug}"}, HTTPStatus.NOT_FOUND)
+                return None
+            return d
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
+            qs = parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                html = (UI_DIR / "index.html").read_text(encoding="utf-8").replace("__CSRF_TOKEN__", csrf_token)
+                self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path in ("/styles.css", "/app.js"):
+                fp = safe_resolve_child(UI_DIR, path.lstrip("/"))
+                ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
+                self._send_bytes(fp.read_bytes(), ctype)
+                return
+
+            if path == "/api/health":
+                node_info = check_node_deps()
+                cdc_bin = shutil.which("check-defensive-copy")
+                count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
+                self._send_json({
+                    "ok": True,
+                    "workspace": str(workspace),
+                    "articles_count": count,
+                    "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+                    "check_defensive_copy_available": bool(cdc_bin),
+                    **node_info,
+                })
+                return
+
+            if path == "/api/articles":
+                items = []
+                for p in sorted(articles_root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                    if p.is_dir():
+                        summary = build_article_summary(p)
+                        if summary:
+                            items.append(summary)
+                self._send_json({"articles": items})
+                return
+
+            m_art = re.fullmatch(r"/api/articles/([^/]+)", path)
+            if m_art:
+                d = self._article_dir(m_art.group(1))
+                if not d:
+                    return
+                try:
+                    self._send_json(build_article_detail(d))
+                except FileNotFoundError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
+            m_html = re.fullmatch(r"/api/articles/([^/]+)/html", path)
+            if m_html:
+                d = self._article_dir(m_html.group(1))
+                if not d:
+                    return
+                kind = (qs.get("kind") or ["dist"])[0]
+                lang = (qs.get("lang") or ["zh"])[0]
+                if kind not in ("preview", "dist") or lang not in ("zh", "en"):
+                    self._send_json({"error": "Invalid kind or lang"}, HTTPStatus.BAD_REQUEST)
+                    return
+                slug = m_html.group(1)
+                fname = f"preview-{lang}.html" if kind == "preview" else f"{slug}-{lang}.html"
+                target = safe_resolve_child(d, kind, fname)
+                if not target.is_file():
+                    self._send_json({"error": f"HTML not built yet: {kind}/{fname}"}, HTTPStatus.NOT_FOUND)
+                    return
+                extra = {}
+                if (qs.get("download") or ["0"])[0] == "1":
+                    extra["Content-Disposition"] = f'attachment; filename="{slug}-{lang}.html"'
+                self._send_bytes(target.read_bytes(), "text/html; charset=utf-8", extra_headers=extra)
+                return
+
+            m_asset = re.fullmatch(r"/api/articles/([^/]+)/asset/(.+)", path)
+            if m_asset:
+                d = self._article_dir(m_asset.group(1))
+                if not d:
+                    return
+                try:
+                    target = safe_resolve_child(d / "assets", m_asset.group(2))
+                except ValueError:
+                    self._send_json({"error": "Invalid asset path"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if not target.is_file():
+                    self._send_json({"error": "Asset not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                if target.suffix.lower() == ".svg":
+                    ctype = "image/svg+xml"
+                elif target.suffix.lower() == ".webp":
+                    ctype = "image/webp"
+                self._send_bytes(target.read_bytes(), ctype)
+                return
+
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            if not self._check_write_security():
+                return
+            path = unquote(urlparse(self.path).path)
+            body = self._read_json_body()
+            if body is None:
+                return
+
+            m_draft = re.fullmatch(r"/api/articles/([^/]+)/draft", path)
+            if m_draft:
+                d = self._article_dir(m_draft.group(1))
+                if not d:
+                    return
+                lang = body.get("lang", "zh")
+                if lang not in ("zh", "en"):
+                    self._send_json({"error": "Invalid lang"}, HTTPStatus.BAD_REQUEST)
+                    return
+                content = body.get("content")
+                if not isinstance(content, str):
+                    self._send_json({"error": "Missing draft content"}, HTTPStatus.BAD_REQUEST)
+                    return
+                dp = safe_resolve_child(d, f"draft.{lang}.md")
+                current_sha = sha256_file(dp) or ""
+                base_sha = body.get("base_sha256")
+                if base_sha is None:
+                    self._send_json({"error": "Missing base_sha256 for optimistic locking"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if base_sha != current_sha:
+                    self._send_json({
+                        "error": "Conflict: file was modified externally (likely by your Agent). Refresh before saving.",
+                        "code": "conflict",
+                        "server_sha256": current_sha,
+                        "server_content": dp.read_text(encoding="utf-8") if dp.is_file() else "",
+                    }, HTTPStatus.CONFLICT)
+                    return
+                atomic_write_text(dp, content)
+                self._send_json({"ok": True, "sha256": sha256_file(dp), "revision": compute_article_revision(d)})
+                return
+
+            m_meta = re.fullmatch(r"/api/articles/([^/]+)/meta", path)
+            if m_meta:
+                d = self._article_dir(m_meta.group(1))
+                if not d:
+                    return
+                sp = d / "state.json"
+                current_sha = sha256_file(sp) or ""
+                if body.get("base_sha256") != current_sha:
+                    self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                    return
+                state = json.loads(sp.read_text(encoding="utf-8"))
+                pub_date = body.get("publish_date")
+                if pub_date is not None:
+                    if not isinstance(pub_date, str) or not DATE_RE.fullmatch(pub_date.strip()):
+                        self._send_json({"error": "publish_date must be YYYY-MM-DD"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    state["publish_date"] = pub_date.strip()
+                if isinstance(body.get("titles"), dict):
+                    for k in ("zh", "en"):
+                        if k in body["titles"] and isinstance(body["titles"][k], str):
+                            state.setdefault("titles", {})[k] = body["titles"][k].strip()
+                if isinstance(body.get("kickers"), dict):
+                    for k in ("zh", "en"):
+                        if k in body["kickers"] and isinstance(body["kickers"][k], str):
+                            state.setdefault("kickers", {})[k] = body["kickers"][k].strip()
+                if isinstance(body.get("meta_extra"), dict):
+                    for k in ("zh", "en"):
+                        if k in body["meta_extra"] and isinstance(body["meta_extra"][k], str):
+                            state.setdefault("meta_extra", {})[k] = body["meta_extra"][k].strip()
+                if isinstance(body.get("purpose"), str):
+                    state["purpose"] = body["purpose"].strip()
+                atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+                self._send_json({"ok": True, "state": state, "state_sha256": sha256_file(sp), "revision": compute_article_revision(d)})
+                return
+
+            m_man = re.fullmatch(r"/api/articles/([^/]+)/manifest", path)
+            if m_man:
+                d = self._article_dir(m_man.group(1))
+                if not d:
+                    return
+                mp = d / "assets" / "manifest.json"
+                current_sha = sha256_file(mp) or ""
+                if body.get("base_sha256") != current_sha:
+                    self._send_json({"error": "Conflict: manifest.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                    return
+                images = body.get("images")
+                if not isinstance(images, list):
+                    self._send_json({"error": "images must be a list"}, HTTPStatus.BAD_REQUEST)
+                    return
+                cleaned = []
+                for item in images:
+                    if not isinstance(item, dict):
+                        continue
+                    cleaned.append({
+                        k: v for k, v in item.items()
+                        if k in ("id", "file", "file_en", "source", "role", "placement", "alt_zh", "alt_en", "caption_zh", "caption_en", "shooting_brief")
+                    })
+                atomic_write_text(mp, json.dumps({"images": cleaned}, ensure_ascii=False, indent=2) + "\n")
+                self._send_json({"ok": True, "manifest_sha256": sha256_file(mp), "revision": compute_article_revision(d)})
+                return
+
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_write_security():
+                return
+            path = unquote(urlparse(self.path).path)
+            body = self._read_json_body()
+            if body is None:
+                return
+
+            if path == "/api/title-bank/parse":
+                fname = str(body.get("filename") or "")
+                b64 = str(body.get("content_base64") or "")
+                try:
+                    raw = base64.b64decode(b64, validate=True)
+                    items = parse_title_bank_bytes(fname, raw)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": f"Failed to parse title bank: {exc}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                existing_titles = set()
+                for p in articles_root.iterdir():
+                    st = read_json_if_exists(p / "state.json", None)
+                    if st:
+                        existing_titles.add((st.get("titles", {}).get("zh") or "").strip("《》 "))
+                for it in items:
+                    it["already_in_workspace"] = it["title"] in existing_titles
+                self._send_json({"items": items, "count": len(items)})
+                return
+
+            if path == "/api/articles":
+                site = str(body.get("site") or "").strip()
+                title = str(body.get("title") or "").strip()
+                en_title = str(body.get("en_title") or "").strip()
+                pub_date = str(body.get("publish_date") or "today").strip()
+                purpose = str(body.get("purpose") or "").strip()
+                slug = str(body.get("slug") or "").strip() or make_slug_from_title(title, en_title)
+                kb_path = str(body.get("kb") or "").strip()
+                if site not in ("daohe", "huaxia") or not title or not purpose:
+                    self._send_json({"error": "site (daohe|huaxia), title, and purpose are required"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if not kb_path:
+                    self._send_json({"error": "Knowledge base .md file path (kb) is required"}, HTTPStatus.BAD_REQUEST)
+                    return
+                cmd = [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(workspace),
+                    "--site", site,
+                    "--slug", slug,
+                    "--title", title,
+                    "--date", pub_date,
+                    "--purpose", purpose,
+                    "--kb", kb_path,
+                ]
+                if en_title:
+                    cmd.extend(["--en-title", en_title])
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                if proc.returncode != 0:
+                    self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "init_article failed"}, HTTPStatus.BAD_REQUEST)
+                    return
+                d = articles_root / slug
+                self._send_json(build_article_detail(d), HTTPStatus.CREATED)
+                return
+
+            m_upload = re.fullmatch(r"/api/articles/([^/]+)/assets/upload", path)
+            if m_upload:
+                d = self._article_dir(m_upload.group(1))
+                if not d:
+                    return
+                fname_raw = str(body.get("filename") or "")
+                b64 = str(body.get("content_base64") or "")
+                slot_id = str(body.get("slot_id") or "").strip()
+                lang_slot = str(body.get("lang_slot") or "zh").strip()
+                try:
+                    safe_name = sanitize_filename(fname_raw)
+                    raw = base64.b64decode(b64, validate=True)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": f"Invalid upload: {exc}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if len(raw) == 0 or len(raw) > MAX_UPLOAD_BYTES:
+                    self._send_json({"error": "Image size must be between 1 byte and 25 MB"}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                assets_dir = d / "assets"
+                raw_dir = assets_dir / "raw"
+                raw_dir.mkdir(parents=True, exist_ok=True)
+                ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                atomic_write_bytes(raw_dir / f"{ts}-{safe_name}", raw)
+
+                mp = assets_dir / "manifest.json"
+                manifest = read_json_if_exists(mp, {"images": []})
+                images = manifest.get("images") or []
+                target_entry = next((x for x in images if x.get("id") == slot_id), None) if slot_id else None
+
+                old_name = ""
+                if target_entry is not None:
+                    field = "file_en" if (lang_slot == "en" and target_entry.get("file_en")) else "file"
+                    old_name = target_entry.get(field, "")
+                    if old_name:
+                        old_path = safe_resolve_child(assets_dir, old_name)
+                        if old_path.is_file():
+                            atomic_write_bytes(raw_dir / f"backup-{ts}-{old_path.name}", old_path.read_bytes())
+                    new_ext = Path(safe_name).suffix.lower()
+                    new_stem = Path(old_name).stem if old_name else Path(safe_name).stem
+                    final_name = sanitize_filename(f"{new_stem}{new_ext}")
+                    final_path = safe_resolve_child(assets_dir, final_name)
+                    atomic_write_bytes(final_path, raw)
+                    target_entry[field] = final_name
+                    target_entry["source"] = "human_upload"
+                    atomic_write_text(mp, json.dumps({"images": images}, ensure_ascii=False, indent=2) + "\n")
+
+                    # Sync draft markdown references if filename changed (e.g., .webp -> .jpg or .jfif -> .jpg)
+                    if old_name and old_name != final_name:
+                        for lg in ("zh", "en"):
+                            dp = d / f"draft.{lg}.md"
+                            if dp.is_file():
+                                txt = dp.read_text(encoding="utf-8")
+                                updated = txt.replace(f"assets/{old_name}", f"assets/{final_name}")
+                                if updated != txt:
+                                    atomic_write_text(dp, updated)
+                else:
+                    final_name = safe_name
+                    final_path = safe_resolve_child(assets_dir, final_name)
+                    if final_path.is_file():
+                        atomic_write_bytes(raw_dir / f"backup-{ts}-{final_path.name}", final_path.read_bytes())
+                    atomic_write_bytes(final_path, raw)
+                    new_id = slot_id or Path(final_name).stem
+                    images.append({
+                        "id": new_id,
+                        "file": final_name,
+                        "source": "human_upload",
+                        "role": "cover" if not images else "scene",
+                        "alt_zh": body.get("alt_zh", ""),
+                        "alt_en": body.get("alt_en", ""),
+                        "caption_zh": body.get("caption_zh", ""),
+                        "caption_en": body.get("caption_en", ""),
+                    })
+                    atomic_write_text(mp, json.dumps({"images": images}, ensure_ascii=False, indent=2) + "\n")
+
+                self._send_json({
+                    "ok": True,
+                    "file": final_name,
+                    "bytes": len(raw),
+                    "url": f"/api/articles/{m_upload.group(1)}/asset/{final_name}",
+                    "detail": build_article_detail(d),
+                })
+                return
+
+            m_cdc = re.fullmatch(r"/api/articles/([^/]+)/check-copy", path)
+            if m_cdc:
+                d = self._article_dir(m_cdc.group(1))
+                if not d:
+                    return
+                lang = str(body.get("lang") or "zh")
+                if lang not in ("zh", "en"):
+                    self._send_json({"error": "Invalid lang"}, HTTPStatus.BAD_REQUEST)
+                    return
+                dp = d / f"draft.{lang}.md"
+                if not dp.is_file():
+                    self._send_json({"error": f"Draft not found: draft.{lang}.md"}, HTTPStatus.NOT_FOUND)
+                    return
+                cdc_bin = shutil.which("check-defensive-copy")
+                if not cdc_bin:
+                    self._send_json({
+                        "available": False,
+                        "passed": None,
+                        "message": "未检测到 check-defensive-copy 命令。可安装配套仓库：https://github.com/yucben/anti-defensive-copy-skill",
+                        "output": "",
+                    })
+                    return
+                proc = subprocess.run([cdc_bin, str(dp)], capture_output=True, text=True, check=False)
+                out = (proc.stdout + "\n" + proc.stderr).strip()
+                self._send_json({
+                    "available": True,
+                    "passed": proc.returncode == 0,
+                    "returncode": proc.returncode,
+                    "output": out,
+                })
+                return
+
+            m_rprompt = re.fullmatch(r"/api/articles/([^/]+)/review/prompt", path)
+            if m_rprompt:
+                d = self._article_dir(m_rprompt.group(1))
+                if not d:
+                    return
+                lang = str(body.get("lang") or "zh")
+                rnd = int(body.get("round") or 1)
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
+                     "--article-dir", str(d), "--lang", lang, "--round", str(rnd), "--mode", "prompt-only"],
+                    capture_output=True, text=True, check=False,
+                )
+                if proc.returncode != 0:
+                    self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
+                    return
+                meta = json.loads(proc.stdout)
+                pf = Path(meta["prompt_file"])
+                self._send_json({"ok": True, "prompt_file": str(pf), "prompt": pf.read_text(encoding="utf-8")})
+                return
+
+            m_ringest = re.fullmatch(r"/api/articles/([^/]+)/review/ingest", path)
+            if m_ringest:
+                d = self._article_dir(m_ringest.group(1))
+                if not d:
+                    return
+                lang = str(body.get("lang") or "zh")
+                rnd = int(body.get("round") or 1)
+                review_mode = str(body.get("review_mode") or "multi_vendor")
+                responses = body.get("responses") or []
+                if not isinstance(responses, list) or not responses:
+                    self._send_json({"error": "Provide at least one reviewer response"}, HTTPStatus.BAD_REQUEST)
+                    return
+                rdir = d / "reviews" / f"{lang}-round-{rnd}"
+                rdir.mkdir(parents=True, exist_ok=True)
+                rep_paths = []
+                for idx, item in enumerate(responses, 1):
+                    if isinstance(item, dict):
+                        label = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(item.get("model") or f"reviewer-{idx}")).strip("-") or f"reviewer-{idx}"
+                        text = str(item.get("text") or "")
+                    else:
+                        label = f"reviewer-{idx}"
+                        text = str(item)
+                    if not text.strip():
+                        continue
+                    rp = safe_resolve_child(rdir, f"manual-{idx}-{label}.txt")
+                    atomic_write_text(rp, text)
+                    rep_paths.append(str(rp))
+                if not rep_paths:
+                    self._send_json({"error": "Reviewer responses cannot be empty"}, HTTPStatus.BAD_REQUEST)
+                    return
+                cmd = [
+                    sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
+                    "--article-dir", str(d), "--lang", lang, "--round", str(rnd),
+                    "--mode", "ingest", "--review-mode", review_mode, "--report", *rep_paths,
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                if proc.returncode != 0:
+                    self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "Failed to parse JSON score block"}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "summary": json.loads(proc.stdout), "detail": build_article_detail(d)})
+                return
+
+            m_build = re.fullmatch(r"/api/articles/([^/]+)/build", path)
+            if m_build:
+                d = self._article_dir(m_build.group(1))
+                if not d:
+                    return
+                mode = str(body.get("mode") or "dist")
+                if mode not in ("preview", "dist"):
+                    self._send_json({"error": "mode must be preview or dist"}, HTTPStatus.BAD_REQUEST)
+                    return
+                node_bin = shutil.which("node")
+                if not node_bin:
+                    self._send_json({"error": "Node.js not found in PATH"}, HTTPStatus.BAD_REQUEST)
+                    return
+                b_proc = subprocess.run(
+                    [node_bin, str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(d), "--mode", mode],
+                    capture_output=True, text=True, check=False,
+                )
+                if b_proc.returncode != 0:
+                    self._send_json({"ok": False, "stage": "build", "error": b_proc.stderr.strip() or b_proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
+                    return
+                build_out = json.loads(b_proc.stdout)
+                verify_out = None
+                if mode == "dist":
+                    v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d)]
+                    if huaxia_cms_dir:
+                        v_cmd.extend(["--huaxia-cms-dir", huaxia_cms_dir])
+                    if daohe_sanitizer:
+                        v_cmd.extend(["--daohe-sanitizer", daohe_sanitizer])
+                    v_proc = subprocess.run(v_cmd, capture_output=True, text=True, check=False)
+                    try:
+                        verify_out = json.loads(v_proc.stdout)
+                    except json.JSONDecodeError:
+                        verify_out = {"all_passed": False, "error": v_proc.stderr.strip() or v_proc.stdout.strip()}
+                    if verify_out.get("all_passed"):
+                        sp = d / "state.json"
+                        st = read_json_if_exists(sp, {})
+                        if st:
+                            st["phase"] = "completed"
+                            atomic_write_text(sp, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
+                self._send_json({
+                    "ok": True,
+                    "mode": mode,
+                    "build": build_out,
+                    "verify": verify_out,
+                    "detail": build_article_detail(d),
+                })
+                return
+
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+    return WorkbenchHandler
+
+
+def find_free_port(preferred: int) -> int:
+    for port in range(preferred, preferred + 30):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def create_server(
+    workspace: Path,
+    port: int = 8788,
+    csrf_token: str | None = None,
+    huaxia_cms_dir: str = "",
+    daohe_sanitizer: str = "",
+) -> tuple[ThreadingHTTPServer, str]:
+    token = csrf_token or secrets.token_urlsafe(32)
+    handler = make_handler(workspace.expanduser().resolve(), token, huaxia_cms_dir, daohe_sanitizer)
+    actual_port = port if port == 0 else find_free_port(port)
+    srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
+    return srv, token
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Start the local GEO Article Factory Workbench.")
+    parser.add_argument("--workspace", default=".", help="Workspace containing articles/ (default: current directory)")
+    parser.add_argument("--port", type=int, default=8788, help="Preferred localhost port (default: 8788)")
+    parser.add_argument("--open", action="store_true", help="Open the workbench in your default browser")
+    parser.add_argument("--huaxia-cms-dir", default=os.environ.get("HUAXIA_CMS_DIR", ""), help="Optional local huaxia-cms repo dir")
+    parser.add_argument("--daohe-sanitizer", default=os.environ.get("DAOHE_SANITIZER_TS", ""), help="Optional local Daohe article-html.ts path")
+    args = parser.parse_args()
+
+    ws = Path(args.workspace).expanduser().resolve()
+    srv, _ = create_server(ws, args.port, huaxia_cms_dir=args.huaxia_cms_dir, daohe_sanitizer=args.daohe_sanitizer)
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    print(f"GEO Article Factory Workbench running at {url}")
+    print(f"Workspace: {ws}")
+    print("Press Ctrl+C to stop.")
+    if args.open:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

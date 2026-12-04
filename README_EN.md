@@ -48,6 +48,18 @@ python3 -m unittest discover -s tests -v
 
 Copy or symlink `skills/geo-article-factory` into your workspace's `.agents/skills/geo-article-factory` (or your WorkBuddy Skills directory).
 
+## Companion Local Workbench UI
+
+Launch the zero-extra-dependency local editorial workbench (Python 3 stdlib backend + build-free modern UI, strictly bound to `127.0.0.1` with Host/Origin/CSRF guards and SHA-256 optimistic locking):
+
+```bash
+python3 skills/geo-article-factory/scripts/workbench.py --workspace . --open
+# or
+npm run workbench
+```
+
+Includes `.xlsx`/`.csv` title-bank import, side-by-side `fact-sheet.md` editing, `check-defensive-copy` triggers, 4-dimension review progress bars + manual blind-review relay drawer, drag-and-drop asset slots (with non-destructive backups in `assets/raw/`), desktop & 375px mobile sandboxed `<iframe>` preview, and one-click HTML source copy / download.
+
 ## License
 
 [MIT License](LICENSE)

@@ -158,3 +158,17 @@ Verifies:
 2. Visible H1, confirmed publish date `<time>`, ≥1 real Base64 WebP image with non-empty `alt`, zero `<script>` / `<iframe>` / external resources.
 3. All TOC/in-page `#anchor` links resolve; all `https://` links exist in the site's verified link pool; all tables wrapped for horizontal scroll.
 4. Preview desktop and mobile (375px) rendering offline to confirm zero broken images and zero page horizontal overflow.
+
+---
+
+## Companion Local Workbench UI
+
+Launch the zero-extra-dependency local editorial workbench anytime to browse all articles, import `.xlsx`/`.csv` title banks, edit drafts side-by-side with `fact-sheet.md`, inspect multi-vendor score bars, drag-and-drop images into slots, preview desktop & 375px mobile frames, and export verified HTML:
+
+```bash
+python3 <SKILL_DIR>/scripts/workbench.py --workspace . --open
+# Or from the skill repo root:
+npm run workbench
+```
+
+Security & safety guarantees: binds strictly to `127.0.0.1`, enforces `Host` + `Origin` + per-session CSRF token + sandboxed paths, and protects against Agent/human concurrent overwrite via SHA-256 optimistic locking (`409 Conflict`) and atomic file writes.
