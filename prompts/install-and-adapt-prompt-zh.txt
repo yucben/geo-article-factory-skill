@@ -1,0 +1,7 @@
+请帮我安装并本地适配这个 GEO 文章生产 Skill：https://github.com/yucben/geo-article-factory-skill
+并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
+
+请按仓库内 skills/geo-article-factory/SKILL.md 的「First-Time Installation & Host Adaptation」章节自动完成：
+1. 克隆仓库、安装 Python/Node 依赖（npm install）并配置到当前工作区 Skills 目录；
+2. 探测你当前环境（如 WorkBuddy）实际可用的多厂商模型调用能力（原生多模型子代理 / 本机其他模型 CLI 或 API / 或生成盲评 Prompt 由我转发其他模型），选择最适合的方案写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
+3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式和开始写第一篇文章的输入格式。

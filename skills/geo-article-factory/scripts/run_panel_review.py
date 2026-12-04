@@ -90,7 +90,14 @@ Only flag genuine factual mismatches against the Fact Sheet below or real regula
 """
 
 
-def evaluate_results(results: list[dict], state: dict, lang: str, round_num: int, author_model: str) -> dict:
+def evaluate_results(
+    results: list[dict],
+    state: dict,
+    lang: str,
+    round_num: int,
+    author_model: str,
+    review_mode: str = "multi_vendor",
+) -> dict:
     valid_scores: list[float] = []
     factual_scores: list[float] = []
     all_p0: list[dict] = []
@@ -135,6 +142,7 @@ def evaluate_results(results: list[dict], state: dict, lang: str, round_num: int
         "lang": lang,
         "round": round_num,
         "author_model": author_model,
+        "review_mode": review_mode,
         "valid_reviewer_count": len(valid_scores),
         "mean_score": mean_score,
         "min_factual_fidelity": min_fact,
@@ -153,6 +161,7 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
         "timestamp": summary["timestamp"],
         "lang": summary["lang"],
         "round": summary["round"],
+        "review_mode": summary.get("review_mode", "multi_vendor"),
         "mean_score": summary["mean_score"],
         "min_factual_fidelity": summary["min_factual_fidelity"],
         "valid_reviewer_count": summary["valid_reviewer_count"],
@@ -209,6 +218,12 @@ def main() -> int:
     parser.add_argument("--author-model", default="unknown-author")
     parser.add_argument("--reviewers", nargs="*", default=None, help="Explicit cross-vendor reviewer models (herdr-orch mode)")
     parser.add_argument("--report", nargs="*", default=[], help="Saved reviewer output file(s) to parse (ingest mode)")
+    parser.add_argument(
+        "--review-mode",
+        default="multi_vendor",
+        choices=["multi_vendor", "single_vendor_fallback"],
+        help="Record whether ingested scores came from multiple vendors or an approved single-vendor fallback",
+    )
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
@@ -247,7 +262,7 @@ def main() -> int:
                 "report_path": str(rp),
                 "parsed": extract_json_block(raw),
             })
-        summary = evaluate_results(results, state, args.lang, args.round, args.author_model)
+        summary = evaluate_results(results, state, args.lang, args.round, args.author_model, review_mode=args.review_mode)
         save_summary(article_dir, round_dir, summary)
         print(json.dumps({
             "lang": args.lang,

@@ -23,9 +23,21 @@
 5. **Deterministic HTML Builder (`build_html.mjs`)**: Compresses photos (longest edge ≤1800px, never upscaling) to WebP, rasterizes `.svg` flowcharts at 192 DPI to WebP (preventing Huaxia CMS `<svg>` rejections and Daohe SVG text-attribute stripping), embeds full Base64 data URIs, scopes CSS (`.daohe-article` / `.hx-article`), wraps tables for horizontal scroll, and enforces a 1.90 MB budget guard under Huaxia's 2 MiB hard limit.
 6. **Objective Contract Verifier (`verify_html.py`)**: Validates H1, publish date `<time>`, Base64 WebP images with `alt`, resolved `#anchor` links, verified site link pools, zero `<script>`/`<iframe>`/`<svg>`/external fetches, and 2 MiB size caps offline.
 
-## Quick Setup (WorkBuddy / Antigravity / Claude Code / Codex / Cursor)
+## Quick Setup & Automatic Host Adaptation (WorkBuddy / Any Agent)
 
-Requires **Python 3.9+** and **Node.js 18+**:
+Because different users run **WorkBuddy**, Cursor, Claude Code, Codex, or Antigravity with different multi-model capabilities, paste the prompt below directly to your agent. It will read the **First-Time Installation & Host Adaptation** section inside [SKILL.md](skills/geo-article-factory/SKILL.md), install dependencies, probe available cross-vendor review options (Tier A `herdr-orch` → Tier B host multi-model subagents → Tier C local external CLI/API → Tier D human relay / explicit `single_vendor_fallback`), save `.geo-factory-local.json`, and run the test suite:
+
+```text
+Install and adapt this GEO article production skill for my workspace: https://github.com/yucben/geo-article-factory-skill
+Also install the companion anti-defensive-copy CLI: https://github.com/yucben/anti-defensive-copy-skill
+
+Follow the "First-Time Installation & Host Adaptation" section in skills/geo-article-factory/SKILL.md:
+1. Clone the repo, run `npm install`, and register `skills/geo-article-factory` in this workspace's skills directory.
+2. Probe which multi-vendor review path works in my current host (host multi-model subagents, local external model CLIs/APIs, or prompt-only human relay), save the chosen tier to `.geo-factory-local.json`, and never assume unavailable orchestrators.
+3. Run `python3 -m unittest discover -s tests -v` and report the active review tier and article input format.
+```
+
+Manual setup (**Python 3.9+** and **Node.js 18+**):
 
 ```bash
 git clone https://github.com/yucben/geo-article-factory-skill.git

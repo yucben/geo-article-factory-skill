@@ -2,7 +2,7 @@
 
 **从知识库 Markdown 到可导入官网后台的自包含静态 HTML —— 面向 WorkBuddy / Antigravity / Claude Code / Codex / Cursor 的两阶段断点续跑 Agent Skill**
 
-[English README](README_EN.md) · [Skill 主规范](skills/geo-article-factory/SKILL.md) · [评分量表](skills/geo-article-factory/references/geo-rubric.md) · [道和规范](skills/geo-article-factory/references/site-daohe.md) · [华厦规范](skills/geo-article-factory/references/site-huaxia.md) · [中文快捷提示词](prompts/quick-prompt-zh.txt)
+[English README](README_EN.md) · [Skill 主规范](skills/geo-article-factory/SKILL.md) · [一键安装与适配提示词](prompts/install-and-adapt-prompt-zh.txt) · [中文写作提示词](prompts/quick-prompt-zh.txt) · [评分量表](skills/geo-article-factory/references/geo-rubric.md) · [道和规范](skills/geo-article-factory/references/site-daohe.md) · [华厦规范](skills/geo-article-factory/references/site-huaxia.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -36,9 +36,32 @@
 
 ---
 
-## 快速安装（支持 WorkBuddy / Antigravity / Claude Code / Codex / Cursor）
+## 快速安装（WorkBuddy / 任意 Agent 自动适配）
 
-### 1. 克隆并安装 Node 图像与 Markdown 依赖
+### 方式一：直接复制安装提示词发给 WorkBuddy / 你的 Agent（推荐）
+
+因为每个人的 **WorkBuddy** 或 Agent 环境不同（有的支持多模型切换，有的只有单一模型，没有 `herdr-orch`），直接复制下面这段安装提示词（完整版见 [prompts/install-and-adapt-prompt-zh.txt](prompts/install-and-adapt-prompt-zh.txt)，也已内嵌在 [SKILL.md](skills/geo-article-factory/SKILL.md) 中），让对方自己的 Agent 自动完成安装与多模型盲评适配：
+
+```text
+请帮我安装并本地适配这个 GEO 文章生产 Skill：https://github.com/yucben/geo-article-factory-skill
+并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
+
+请按仓库内 skills/geo-article-factory/SKILL.md 的「First-Time Installation & Host Adaptation」章节自动完成：
+1. 克隆仓库、安装 Python/Node 依赖（npm install）并配置到当前工作区 Skills 目录；
+2. 探测你当前环境（如 WorkBuddy）实际可用的多厂商模型调用能力（原生多模型子代理 / 本机其他模型 CLI 或 API / 或生成盲评 Prompt 由我转发其他模型），选择最适合的方案写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
+3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式和开始写第一篇文章的输入格式。
+```
+
+### 多厂商盲评的 4 级自适应策略（Agent 安装时自动选择）
+
+| 适配级别 | 适用环境 | 运行方式 |
+| :--- | :--- | :--- |
+| **Tier A** | 本机已装 `herdr-orch` 跨厂商编排 | 自动运行 `run_panel_review.py --mode herdr-orch` 并行调度异厂商模型 |
+| **Tier B** | WorkBuddy / IDE Agent 支持调用多厂商子代理或切换模型 | 生成 `blind-prompt.md` → 派发 2 个异厂商只读子代理盲评 → `--mode ingest` 自动算分裁决 |
+| **Tier C** | 宿主单模型，但本机装有 `codex`/`claude` 等 CLI 或其他厂商 API | 生成 `blind-prompt.md` → 调用外部模型 CLI/API 盲评 → `--mode ingest` 汇总 |
+| **Tier D** | 纯单模型环境（无任何自动异厂商调用能力） | 生成 `blind-prompt.md` 交由用户复制到其他模型盲评后贴回 `--mode ingest`（或经用户明确同意后显式标记 `single_vendor_fallback`） |
+
+### 方式二：手动克隆安装
 
 需要 **Python 3.9+** 和 **Node.js 18+**：
 
@@ -46,16 +69,10 @@
 git clone https://github.com/yucben/geo-article-factory-skill.git
 cd geo-article-factory-skill
 npm install
+python3 -m unittest discover -s tests -v
 ```
 
-### 2. 在 WorkBuddy 或其他 Agent 中加载 Skill
-
-- **直接发给 Agent 自动配置**（推荐）：
-  ```text
-  帮我安装并启用这个工作区 Skill：https://github.com/yucben/geo-article-factory-skill
-  同时安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
-  ```
-- **手动方式**：将 `skills/geo-article-factory` 复制或软链接到你的工作区 `.agents/skills/geo-article-factory`（或 WorkBuddy 指定的 Skills 目录）。
+将 `skills/geo-article-factory` 复制或软链接到你的工作区 `.agents/skills/geo-article-factory`（或 WorkBuddy 指定的 Skills 目录）。
 
 ---
 
