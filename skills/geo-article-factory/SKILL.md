@@ -16,7 +16,7 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website con
 
 ## Prerequisites
 
-- **Python 3.9+** and **Node.js 18+** (run `npm install` once inside the skill repo root to install `sharp` and `markdown-it`).
+- **Python 3.9+** and **Node.js 18+ LTS** (if a fresh machine has neither, install Python from `python.org` and Node.js LTS from `nodejs.org`, then run `npm install` once inside `<SKILL_DIR>` — or click **"一键自动安装"** inside the local workbench's Environment Health modal).
 - **Anti-defensive copy CLI** (`check-defensive-copy`, strongly recommended): install from `https://github.com/yucben/anti-defensive-copy-skill`. If unavailable, apply the Pass 1 / Pass 2 anti-defensive rules manually.
 
 ## First-Time Installation & Host Adaptation (WorkBuddy / Cindy / Any Agent)
@@ -24,9 +24,9 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website con
 When a user asks you to install this skill into **WorkBuddy**, **Cindy**, Antigravity, Claude Code, Codex, Cursor, or another agent workspace, execute this adaptation checklist once and save the detected setup to `<workspace>/.geo-factory-local.json`:
 
 1. **Install runtime dependencies**:
-   - Verify `python3` (≥3.9) and `node` (≥18).
-   - Run `npm install` in the cloned `geo-article-factory-skill` root.
+   - Check `python3 --version` (≥3.9) and `node --version` (≥18). If either is missing on a fresh computer, give the user the exact OS install command (e.g., `winget install OpenJS.NodeJS.LTS` on Windows or `brew install node` on macOS) before continuing.
    - Copy or symlink `skills/geo-article-factory` into the workspace's skills directory (e.g., `.agents/skills/geo-article-factory` or the host's configured skills folder).
+   - Run `npm install` **inside the installed `geo-article-factory` skill folder** (`skills/geo-article-factory/` ships its own `package.json` for `sharp` and `markdown-it`) so the skill works standalone in any workspace without extra environment variables.
 2. **Install or verify `check-defensive-copy`**:
    - Check `check-defensive-copy --help`. If missing, install `https://github.com/yucben/anti-defensive-copy-skill`.
 3. **Probe multi-vendor review capability & pick the best adapter** (never assume `herdr-orch` exists):

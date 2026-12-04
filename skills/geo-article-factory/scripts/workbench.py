@@ -793,6 +793,47 @@ def make_handler(
             if body is None:
                 return
 
+            if path == "/api/env/install-node-deps":
+                npm_bin = shutil.which("npm")
+                if not npm_bin:
+                    self._send_json({
+                        "ok": False,
+                        "npm_missing": True,
+                        "error": "本机未检测到 Node.js / npm。请先从 https://nodejs.org 下载安装 LTS 版本，装完重启工作台后再点此安装。",
+                    }, HTTPStatus.BAD_REQUEST)
+                    return
+                pkg_file = SKILL_DIR / "package.json"
+                if not pkg_file.is_file():
+                    atomic_write_text(pkg_file, json.dumps({
+                        "name": "geo-article-factory-runtime",
+                        "private": True,
+                        "type": "module",
+                        "dependencies": {"markdown-it": "^14.1.0", "sharp": "^0.34.0"},
+                    }, indent=2) + "\n")
+                try:
+                    proc = subprocess.run(
+                        [npm_bin, "install", "--no-audit", "--no-fund"],
+                        cwd=str(SKILL_DIR),
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    self._send_json({"ok": False, "error": "npm install 超时（180s），请检查网络或配置 npm 镜像源后重试。"}, HTTPStatus.GATEWAY_TIMEOUT)
+                    return
+                node_info = check_node_deps(workspace)
+                ok_now = bool(node_info.get("sharp_ok") and node_info.get("markdown_it_ok"))
+                if proc.returncode != 0 or not ok_now:
+                    self._send_json({
+                        "ok": False,
+                        "error": (proc.stderr or proc.stdout or "npm install failed").strip()[-800:],
+                        **node_info,
+                    }, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                self._send_json({"ok": True, "skill_dir": str(SKILL_DIR), **node_info})
+                return
+
             if path == "/api/knowledge-bases/upload":
                 fname = str(body.get("filename") or "")
                 b64 = str(body.get("content_base64") or "")

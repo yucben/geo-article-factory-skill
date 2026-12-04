@@ -1097,6 +1097,85 @@ input:focus, select:focus, textarea:focus {
   flex: 1;
 }
 
+/* Visual Theme Picker Cards */
+.theme-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.theme-card:hover {
+  border-color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+.theme-card.active {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(42, 44, 33, 0.14);
+  background: #FAF8F3;
+}
+.theme-card strong {
+  font-size: 13px;
+}
+.theme-preview {
+  width: 100%;
+  height: 44px;
+  border-radius: 7px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+.tp-title { display: block; width: 68%; height: 6px; border-radius: 3px; }
+.tp-line { display: block; width: 90%; height: 4px; border-radius: 2px; opacity: 0.45; }
+.tp-cta { display: block; width: 34%; height: 8px; border-radius: 4px; }
+
+/* Plain-language Redline Quick Chips */
+.redline-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-btn {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.chip-btn:hover {
+  border-color: var(--accent-primary);
+  background: #EFECE0;
+}
+.chip-btn.selected {
+  border-color: rgba(27, 107, 63, 0.45);
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+
+@media (max-width: 640px) {
+  .theme-picker-grid { grid-template-columns: 1fr; }
+}
+
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }

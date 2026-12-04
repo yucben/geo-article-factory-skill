@@ -71,16 +71,19 @@
 | **Tier C** | 宿主单模型，但本机装有 `codex`/`claude` 等 CLI 或其他厂商 API | 生成 `blind-prompt.md` → 调用外部模型 CLI/API 盲评 → `--mode ingest` 汇总 |
 | **Tier D** | 纯单模型环境（无任何自动异厂商调用能力） | 生成 `blind-prompt.md` 交由用户复制到其他模型盲评后贴回 `--mode ingest`（或经用户明确同意后显式标记 `single_vendor_fallback`） |
 
-### 方式二：手动克隆安装
+### 方式二：全新电脑 / 手动安装
 
-需要 **Python 3.9+** 和 **Node.js 18+**：
+本工具只需要 **Python 3.9+** 和 **Node.js 18+ LTS**（如果全新电脑都没装，先分别从 [python.org](https://www.python.org/downloads/) 和 [nodejs.org](https://nodejs.org/) 下载默认安装包，Windows 也可直接运行 `winget install Python.Python.3.12 OpenJS.NodeJS.LTS`）：
 
 ```bash
 git clone https://github.com/yucben/geo-article-factory-skill.git
 cd geo-article-factory-skill
-npm install
+# 在 skill 目录内安装 sharp 与 markdown-it（独立自带 package.json，复制到任意工作区都能直接运行）
+cd skills/geo-article-factory && npm install && cd ../..
 python3 -m unittest discover -s tests -v
 ```
+
+> 启动本地工作台后，如果忘记跑 `npm install`，点击左上角 **「部分依赖未装 · 点此查看」→「一键自动安装」** 即可在浏览器里自动装好 `sharp` 和 `markdown-it`，无需手动敲命令。
 
 将 `skills/geo-article-factory` 复制或软链接到你的工作区 `.agents/skills/geo-article-factory`（或 WorkBuddy 指定的 Skills 目录）。
 

@@ -191,7 +191,8 @@ async function uploadKbFile(file, targetInputSel, targetSelectSel) {
 
 function renderEnvModal() {
   const h = state.health || {};
-  const nodeOk = Boolean(h.node_available && h.sharp_ok && h.markdown_it_ok);
+  const nodeBinOk = Boolean(h.node_available);
+  const nodeOk = Boolean(nodeBinOk && h.sharp_ok && h.markdown_it_ok);
   const installTarget = h.skill_dir || h.workspace || '.';
   const installCmd = `npm install --prefix "${installTarget}" sharp markdown-it`;
   const row = (label, ok, hint, extraHtml = '') => `
@@ -199,19 +200,44 @@ function renderEnvModal() {
       <div style="min-width:0;flex:1"><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p>${extraHtml}</div>
       <span class="badge ${ok ? 'ok' : 'warn'}">${ok ? '正常' : '缺失'}</span>
     </div>`;
-  const nodeExtra = nodeOk ? '' : `
-    <div class="env-cmd-box">
-      <code>${esc(installCmd)}</code>
-      <button type="button" class="btn btn-secondary btn-sm" id="btnCopyNodeCmd">复制安装命令</button>
-    </div>`;
+  let nodeHint = 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪';
+  let nodeExtra = '';
+  if (!nodeBinOk) {
+    nodeHint = '本机尚未安装 Node.js：请先访问 nodejs.org 安装 LTS 版本（Windows 可在终端运行 winget install OpenJS.NodeJS.LTS，macOS 运行 brew install node），装完重启工作台即可。';
+  } else if (!nodeOk) {
+    nodeHint = '本机已有 Node.js，只差安装 sharp 与 markdown-it 两个打包依赖：';
+    nodeExtra = `
+      <div class="env-cmd-box">
+        <button type="button" class="btn btn-primary btn-sm" id="btnAutoInstallNode">一键自动安装</button>
+        <code>${esc(installCmd)}</code>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCopyNodeCmd">复制</button>
+      </div>`;
+  }
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
-    row('Node.js + sharp + markdown-it', nodeOk, nodeOk ? 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪' : '用于 WebP 压缩、SVG 栅格化与 HTML 编译；运行下方命令安装后重启工作台即可：', nodeExtra),
-    row('check-defensive-copy CLI', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；缺失可安装 github.com/yucben/anti-defensive-copy-skill'),
+    row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
+    row('check-defensive-copy CLI（可选）', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；未装也不影响编辑与打包 HTML，需要时可安装 github.com/yucben/anti-defensive-copy-skill'),
   ].join('');
   const copyBtn = $('#btnCopyNodeCmd');
   if (copyBtn) copyBtn.addEventListener('click', () => copyText(installCmd, '已复制 Node 依赖安装命令'));
+  const autoBtn = $('#btnAutoInstallNode');
+  if (autoBtn) {
+    autoBtn.addEventListener('click', async () => {
+      autoBtn.disabled = true;
+      autoBtn.textContent = '正在安装（约 5–20 秒）…';
+      try {
+        await api('/api/env/install-node-deps', { method: 'POST', body: '{}' });
+        await loadHealth();
+        renderEnvModal();
+        toast('Node 依赖 sharp 与 markdown-it 安装成功！');
+      } catch (e) {
+        autoBtn.disabled = false;
+        autoBtn.textContent = '一键自动安装';
+        toast(e.message, true);
+      }
+    });
+  }
   $('#modalEnv').hidden = false;
 }
 
@@ -976,8 +1002,45 @@ function bindEvents() {
   });
 
   // Modal: New Site Profile
+  const syncRedlineChipStates = () => {
+    const lines = new Set($('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+    $$('#redlineChips .chip-btn').forEach((btn) => {
+      btn.classList.toggle('selected', lines.has(btn.dataset.redline));
+    });
+  };
+  $$('#themePickerGrid .theme-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      $$('#themePickerGrid .theme-card').forEach((c) => {
+        const active = c === card;
+        c.classList.toggle('active', active);
+        c.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      $('#profTheme').value = card.dataset.theme;
+    });
+  });
+  $$('#redlineChips .chip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rule = btn.dataset.redline;
+      const lines = $('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const idx = lines.indexOf(rule);
+      if (idx >= 0) lines.splice(idx, 1);
+      else lines.push(rule);
+      $('#profRedlines').value = lines.join('\n');
+      syncRedlineChipStates();
+    });
+  });
+  $('#profRedlines').addEventListener('input', syncRedlineChipStates);
+
   $('#btnNewProfile').addEventListener('click', () => {
     $('#formNewProfile').reset();
+    $('#profTheme').value = 'warm-editorial';
+    $$('#themePickerGrid .theme-card').forEach((c) => {
+      const active = c.dataset.theme === 'warm-editorial';
+      c.classList.toggle('active', active);
+      c.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    syncRedlineChipStates();
+    renderKbSelects();
     $('#modalProfile').hidden = false;
   });
   $('#formNewProfile').addEventListener('submit', async (e) => {
