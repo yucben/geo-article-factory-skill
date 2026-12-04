@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Portable multi-vendor blind GEO review helper & convergence evaluator.
+
+Modes:
+  - prompt-only : Build blind-prompt.md (author & prior scores hidden) for WorkBuddy / any external model.
+  - ingest      : Parse one or more saved reviewer output files (fenced JSON) and evaluate 85 / round-3 80 rules.
+  - herdr-orch  : Dispatch cross-vendor reviewers via herdr-orch's run_cross_vendor_review.py if installed.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
+
+DEFAULT_PANEL_BY_AUTHOR_VENDOR = {
+    "google": ["gpt-6.2-sol", "claude-opus-5-5-medium"],
+    "openai": ["claude-opus-5-5-medium", "gemini-4-neon-high"],
+    "anthropic": ["gpt-6.2-sol", "gemini-4-neon-high"],
+}
+
+
+def detect_vendor(model: str) -> str:
+    low = model.lower()
+    if "gemini" in low:
+        return "google"
+    if "gpt" in low or "codex" in low or "o3" in low or "o4" in low:
+        return "openai"
+    if "claude" in low or "opus" in low or "sonnet" in low:
+        return "anthropic"
+    return "unknown"
+
+
+def extract_json_block(text: str) -> dict | None:
+    blocks = re.findall(r"```json\s*(\{.*?\})\s*```", text, flags=re.S)
+    for candidate in reversed(blocks):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict) and "total_score" in obj:
+                return obj
+        except json.JSONDecodeError:
+            continue
+    matches = list(re.finditer(r"\{[^{}]*\"total_score\"[\s\S]*?\}", text))
+    for m in reversed(matches):
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict) and "total_score" in obj:
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path) -> str:
+    rubric = RUBRIC_PATH.read_text(encoding="utf-8")
+    fact_sheet = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
+    draft = draft_path.read_text(encoding="utf-8")
+    title = state["titles"].get(lang) or state["titles"].get("zh", "")
+    return f"""You are an independent, blind GEO & editorial judge.
+Do NOT edit any files. Return your critique and finish with the exact fenced ```json block specified in the rubric.
+
+## Target Assignment
+- Target Site: {state['site']}
+- Language: {lang}
+- Article Title: {title}
+- Publish Date: {state['publish_date']}
+- Core GEO Purpose (AI Citation Positioning + Conversion Intent):
+{state['purpose']}
+
+## Anti-Conservatism Rule (Important)
+Do NOT deduct points because the draft states verified facts directly without blanket disclaimers.
+Only flag genuine factual mismatches against the Fact Sheet below or real regulatory overreach (e.g., medical/hair-regrowth claims, fabricated numbers, guaranteed approval).
+
+## Rubric
+{rubric}
+
+## Locked Fact Sheet (Source of Truth)
+{fact_sheet}
+
+## Draft Under Review ({draft_path.name})
+{draft}
+"""
+
+
+def evaluate_results(results: list[dict], state: dict, lang: str, round_num: int, author_model: str) -> dict:
+    valid_scores: list[float] = []
+    factual_scores: list[float] = []
+    all_p0: list[dict] = []
+    all_p1: list[dict] = []
+
+    for r in results:
+        p = r.get("parsed")
+        if p and isinstance(p.get("total_score"), (int, float)):
+            valid_scores.append(float(p["total_score"]))
+            sub = p.get("scores") or {}
+            if isinstance(sub.get("factual_fidelity"), (int, float)):
+                factual_scores.append(float(sub["factual_fidelity"]))
+            for item in (p.get("p0_blockers") or []):
+                if isinstance(item, str) and item.strip():
+                    all_p0.append({"reviewer": r["reviewer_model"], "item": item.strip()})
+            for item in (p.get("p1_improvements") or []):
+                if isinstance(item, str) and item.strip():
+                    all_p1.append({"reviewer": r["reviewer_model"], "item": item.strip()})
+
+    policy = state.get("scoring_policy") or {}
+    target = float(policy.get("target_score", 85.0))
+    fallback = float(policy.get("fallback_score_after_round_3", 80.0))
+    max_rounds = int(policy.get("max_rounds", 3))
+    fact_floor = float(policy.get("factual_fidelity_floor", 22.0))
+
+    mean_score = round(sum(valid_scores) / len(valid_scores), 2) if valid_scores else None
+    min_fact = min(factual_scores) if factual_scores else None
+
+    if not valid_scores:
+        decision = "review_failed_no_valid_json"
+    elif all_p0 or (min_fact is not None and min_fact < fact_floor):
+        decision = "revise_p0_or_fact_floor" if round_num < max_rounds else "escalate_to_human"
+    elif mean_score >= target:
+        decision = "pass_target_85"
+    elif round_num >= max_rounds:
+        decision = "pass_fallback_80" if mean_score >= fallback else "escalate_to_human"
+    else:
+        decision = "revise_for_next_round"
+
+    return {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "lang": lang,
+        "round": round_num,
+        "author_model": author_model,
+        "valid_reviewer_count": len(valid_scores),
+        "mean_score": mean_score,
+        "min_factual_fidelity": min_fact,
+        "decision": decision,
+        "p0_blockers": all_p0,
+        "p1_improvements": all_p1,
+        "results": results,
+    }
+
+
+def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
+    (round_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    history_path = article_dir / "reviews" / "score-history.json"
+    history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
+    history.append({
+        "timestamp": summary["timestamp"],
+        "lang": summary["lang"],
+        "round": summary["round"],
+        "mean_score": summary["mean_score"],
+        "min_factual_fidelity": summary["min_factual_fidelity"],
+        "valid_reviewer_count": summary["valid_reviewer_count"],
+        "decision": summary["decision"],
+    })
+    history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def run_herdr_reviewer(
+    cross_vendor_script: Path,
+    reviewer_model: str,
+    author_model: str,
+    article_dir: Path,
+    prompt_file: Path,
+    report_out: Path,
+    decisions_tsv: Path,
+    timeout_sec: int,
+) -> dict:
+    cmd = [
+        sys.executable,
+        str(cross_vendor_script),
+        "--author-model", author_model,
+        "--reviewer-model", reviewer_model,
+        "--cwd", str(article_dir),
+        "--prompt-file", str(prompt_file),
+        "--report-out", str(report_out),
+        "--decisions", str(decisions_tsv),
+        "--exec",
+        "--timeout", str(timeout_sec),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_sec + 30)
+        rc, out, err = proc.returncode, proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired:
+        rc, out, err = 124, "", f"Hard timeout after {timeout_sec + 30}s"
+    raw = report_out.read_text(encoding="utf-8", errors="replace") if report_out.exists() else ""
+    parsed = extract_json_block(raw) if raw else None
+    return {
+        "reviewer_model": reviewer_model,
+        "returncode": rc,
+        "report_path": str(report_out),
+        "stdout_tail": out[-600:] if out else "",
+        "stderr_tail": err[-600:] if err else "",
+        "parsed": parsed,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Blind multi-vendor GEO review prompt generator & score evaluator.")
+    parser.add_argument("--article-dir", required=True)
+    parser.add_argument("--lang", default="zh", choices=["zh", "en"])
+    parser.add_argument("--round", required=True, type=int, help="Review round number (1, 2, 3)")
+    parser.add_argument("--mode", default="prompt-only", choices=["prompt-only", "ingest", "herdr-orch"])
+    parser.add_argument("--author-model", default="unknown-author")
+    parser.add_argument("--reviewers", nargs="*", default=None, help="Explicit cross-vendor reviewer models (herdr-orch mode)")
+    parser.add_argument("--report", nargs="*", default=[], help="Saved reviewer output file(s) to parse (ingest mode)")
+    parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
+    parser.add_argument("--timeout", type=int, default=240)
+    args = parser.parse_args()
+
+    article_dir = Path(args.article_dir).expanduser().resolve()
+    state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+    draft_path = article_dir / f"draft.{args.lang}.md"
+    if not draft_path.is_file():
+        print(f"ERROR: Draft not found: {draft_path}", file=sys.stderr)
+        return 2
+
+    round_dir = article_dir / "reviews" / f"{args.lang}-round-{args.round}"
+    round_dir.mkdir(parents=True, exist_ok=True)
+    prompt_file = round_dir / "blind-prompt.md"
+
+    if args.mode == "prompt-only":
+        prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+        print(json.dumps({
+            "mode": "prompt-only",
+            "prompt_file": str(prompt_file),
+            "next_step": "Send prompt_file to 2 cross-vendor models, save responses as .txt, then run --mode ingest --report <f1> <f2>.",
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.mode == "ingest":
+        if not args.report:
+            print("ERROR: --mode ingest requires at least one --report <file>.", file=sys.stderr)
+            return 2
+        results = []
+        for rep_str in args.report:
+            rp = Path(rep_str).expanduser().resolve()
+            raw = rp.read_text(encoding="utf-8", errors="replace")
+            results.append({
+                "reviewer_model": rp.stem,
+                "returncode": 0,
+                "report_path": str(rp),
+                "parsed": extract_json_block(raw),
+            })
+        summary = evaluate_results(results, state, args.lang, args.round, args.author_model)
+        save_summary(article_dir, round_dir, summary)
+        print(json.dumps({
+            "lang": args.lang,
+            "round": args.round,
+            "valid_reviewer_count": summary["valid_reviewer_count"],
+            "mean_score": summary["mean_score"],
+            "min_factual_fidelity": summary["min_factual_fidelity"],
+            "decision": summary["decision"],
+            "p0_count": len(summary["p0_blockers"]),
+            "p1_count": len(summary["p1_improvements"]),
+            "summary_path": str(round_dir / "summary.json"),
+        }, ensure_ascii=False, indent=2))
+        return 0 if summary["valid_reviewer_count"] > 0 else 1
+
+    # herdr-orch mode
+    candidate_script = Path(args.herdr_script) if args.herdr_script else Path.home() / ".agents/skills/herdr-orch/scripts/run_cross_vendor_review.py"
+    if not candidate_script.is_file():
+        print(f"ERROR: herdr-orch script not found at {candidate_script}. Use --mode prompt-only + --mode ingest instead.", file=sys.stderr)
+        return 2
+
+    author_vendor = detect_vendor(args.author_model)
+    reviewers = args.reviewers or DEFAULT_PANEL_BY_AUTHOR_VENDOR.get(author_vendor, ["gpt-6.2-sol", "claude-opus-5-5-medium"])
+    for r in reviewers:
+        if author_vendor != "unknown" and detect_vendor(r) == author_vendor:
+            print(f"ERROR: Reviewer '{r}' shares vendor '{author_vendor}' with author '{args.author_model}'.", file=sys.stderr)
+            return 2
+
+    prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+    decisions_tsv = article_dir / "reviews" / "decisions.tsv"
+    results = []
+    with ThreadPoolExecutor(max_workers=len(reviewers)) as ex:
+        futs = {}
+        for idx, rev in enumerate(reviewers, 1):
+            rep = round_dir / f"reviewer-{idx}-{rev}.txt"
+            futs[ex.submit(run_herdr_reviewer, candidate_script, rev, args.author_model, article_dir, prompt_file, rep, decisions_tsv, args.timeout)] = rev
+        for fut in as_completed(futs):
+            results.append(fut.result())
+
+    summary = evaluate_results(results, state, args.lang, args.round, args.author_model)
+    save_summary(article_dir, round_dir, summary)
+    print(json.dumps({
+        "lang": args.lang,
+        "round": args.round,
+        "valid_reviewer_count": summary["valid_reviewer_count"],
+        "mean_score": summary["mean_score"],
+        "min_factual_fidelity": summary["min_factual_fidelity"],
+        "decision": summary["decision"],
+        "p0_count": len(summary["p0_blockers"]),
+        "p1_count": len(summary["p1_improvements"]),
+        "summary_path": str(round_dir / "summary.json"),
+    }, ensure_ascii=False, indent=2))
+    return 0 if summary["valid_reviewer_count"] > 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

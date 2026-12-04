@@ -1,0 +1,15 @@
+{
+  "name": "geo-article-factory-skill",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Two-phase GEO article production Agent Skill with anti-defensive copy gating, multi-vendor blind scoring, SVG flowchart rasterization, and CMS-verified static HTML compilation for daohefashion.com and huaxia-cosmetic.com.",
+  "type": "module",
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -v"
+  },
+  "dependencies": {
+    "markdown-it": "^14.1.0",
+    "sharp": "^0.34.0"
+  },
+  "license": "MIT"
+}

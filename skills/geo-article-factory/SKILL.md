@@ -1,0 +1,131 @@
+---
+name: geo-article-factory
+description: >-
+  End-to-end two-phase GEO article production workflow for daohefashion
+  (daohefashion.com) and Huaxia (huaxia-cosmetic.com). Use when drafting,
+  anti-defensive checking, multi-vendor scoring, illustrating, or compiling
+  self-contained CMS-ready static HTML articles from knowledge base markdown
+  files.
+---
+
+# GEO Article Factory
+
+Two-phase, resumable workflow that turns knowledge-base `.md` files + title + GEO intent into CMS-verified, offline-ready static HTML articles for **道和时尚 (`daohe`)** and **华厦官网 (`huaxia`)**.
+
+Every article lives in its own state folder `<workspace>/articles/<slug>/`. Never mutate source knowledge base files.
+
+## Prerequisites
+
+- **Python 3.9+** and **Node.js 18+** (run `npm install` once inside the skill repo root to install `sharp` and `markdown-it`).
+- **Anti-defensive copy CLI** (`check-defensive-copy`, optional but strongly recommended): install from `https://github.com/yucben/anti-defensive-copy-skill`. If unavailable in your environment, apply the same Pass 1 / Pass 2 anti-defensive rules manually before proceeding.
+
+## Required Inputs (Pre-flight)
+
+Confirm all 5 inputs before starting Phase 1:
+1. **Knowledge base file(s)** (`.md`, read-only): e.g., `daohefashion官网知识库.md` or `huaxia-知识库.md`.
+2. **Target site**: `daohe` (default Chinese single HTML) or `huaxia` (Chinese + English dual HTMLs).
+3. **Article title** (plus English title if provided for `huaxia`).
+4. **Core GEO purpose**: AI citation positioning + buyer conversion intent.
+5. **Publish date** (`YYYY-MM-DD`): **must be confirmed**. If omitted by the user, stop and ask before drafting (accept `今天` / `today` to fill today's date).
+
+## Context Pointers (Read Only What Applies)
+
+- Read [references/site-daohe.md](references/site-daohe.md) when target site is `daohe`.
+- Read [references/site-huaxia.md](references/site-huaxia.md) when target site is `huaxia`.
+- Read [references/geo-rubric.md](references/geo-rubric.md) before running multi-vendor scoring or revising drafts.
+- Read [references/visuals-and-svg.md](references/visuals-and-svg.md) before outputting the image brief or authoring SVG flowcharts.
+
+*(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`.)*
+
+---
+
+## Phase 1: Draft → Gate → Multi-Vendor Score → Preview & Visual Brief
+
+### Step 1.1: Initialize workspace & lock `fact-sheet.md`
+1. Run:
+   ```bash
+   python3 <SKILL_DIR>/scripts/init_article.py \
+     --workspace . --site <daohe|huaxia> --slug <slug> --title "<title>" \
+     --date <YYYY-MM-DD> --purpose "<geo-purpose>" --kb "<kb-path>" [--en-title "<en-title>"]
+   ```
+2. Read the **positive fact sections** of the KB (Daohe §1–5; Huaxia §1–9) and write `articles/<slug>/fact-sheet.md` containing ONLY verified figures, certifications, MOQs, lead times, workflows, product specs, and verified site URLs.
+3. List any required facts missing from the KB under `## Missing Facts`. If critical claims lack source evidence, stop and ask the user before drafting.
+- **Done when**: `state.json`, `brief.md`, and `fact-sheet.md` exist with zero unverified figures or URLs.
+
+### Step 1.2: Draft Markdown (Pass 1) & Anti-Defensive Trim (Pass 2)
+1. **Pass 1 (isolated from negative prohibition lists)**: Write `articles/<slug>/draft.zh.md` directly from `fact-sheet.md` in confident practitioner voice (70% Answer-First verifiable evidence + 30% natural buyer CTA).
+   - Open every core H2/H3 with a standalone 40–80 word extractable answer block.
+   - Include structured comparison tables, workflow steps, and buyer-language FAQs where natural.
+   - Place image references pointing to `assets/<filename>` with accurate `alt` text (first image = article cover).
+   - End with a `> [!CTA]` block using only verified URLs from the site's link pool.
+2. **Pass 2 (compliance trim)**: Audit against the KB's isolated compliance section (Daohe §6; Huaxia §10). Replace any overreach with real standards/tests/workflows—never insert hedging adverbs or mid-sentence disclaimers.
+3. Run the anti-defensive gate:
+   ```bash
+   check-defensive-copy articles/<slug>/draft.zh.md
+   ```
+   Fix every `ERROR` (exit code must be `0`) and audit every `WARNING`.
+
+### Step 1.3: Multi-Vendor Blind Scoring Loop (Target ≥85, Max 3 Rounds, Fallback ≥80)
+1. Generate a blind review prompt (hides author model and prior scores) or run automated cross-vendor reviewers:
+   - **WorkBuddy / Universal mode**:
+     ```bash
+     python3 <SKILL_DIR>/scripts/run_panel_review.py \
+       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode prompt-only
+     ```
+     Send `reviews/zh-round-<N>/blind-prompt.md` to 2 different vendor models (e.g., OpenAI + Anthropic if drafted by Gemini, or Gemini + Anthropic if drafted by OpenAI), save their outputs as `.txt` files, then ingest & score:
+     ```bash
+     python3 <SKILL_DIR>/scripts/run_panel_review.py \
+       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode ingest \
+       --report <reviewer1.txt> <reviewer2.txt>
+     ```
+   - **Automated `herdr-orch` mode** (if available on your machine):
+     ```bash
+     python3 <SKILL_DIR>/scripts/run_panel_review.py \
+       --article-dir articles/<slug> --lang zh --round <1|2|3> --mode herdr-orch \
+       --author-model <author-model-slug>
+     ```
+2. Inspect `reviews/<lang>-round-<N>/summary.json`:
+   - Filter out **reviewer conservatism bias** (reject suggestions asking to add blanket disclaimers or soften verified facts).
+   - Apply all valid `P0` (factual/compliance) and `P1` (GEO extractability/structure/conversion) fixes while verifying against `fact-sheet.md` so zero fact drift creeps in.
+3. Convergence rules:
+   - **Pass (Rounds 1–3)**: Panel mean **≥85.0**, every reviewer's `factual_fidelity >= 22/25`, and `p0_blockers` empty.
+   - **Round 3 fallback**: If Round 3 finishes below 85.0, accept if panel mean **≥80.0** (with `factual_fidelity >= 22` and zero `p0_blockers`). If still `<80.0`, stop and present the highest-scoring draft + deductions to the user.
+4. Once converged, run `check-defensive-copy` a **second time** on `draft.zh.md` (must exit `0`).
+
+### Step 1.4: Huaxia English GEO Localization (`huaxia` site only)
+1. After `draft.zh.md` passes all gates, write `articles/<slug>/draft.en.md` anchored to the same `fact-sheet.md` and section structure—localized for overseas B2B buyers (not literal translation; accurate US FDA MoCRA / EU CPNP / INCI / Clean Beauty terminology).
+2. Run `check-defensive-copy draft.en.md` (exit `0`), then run at least 1 round of multi-vendor blind review on `draft.en.md` (up to 3 rounds with the same 85 / fallback-80 rule), followed by a final `check-defensive-copy` pass.
+
+### Step 1.5: Preview Folder, Image Brief & AI SVG Flowcharts (Phase Break)
+1. Write `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json` specifying every visual slot (cover photo first, human-sourced photos vs AI-generated flowcharts, placement, composition notes, Chinese/English `alt` & captions).
+2. Author clean static SVG flowchart(s) directly into `articles/<slug>/assets/*.svg` following [references/visuals-and-svg.md](references/visuals-and-svg.md). Keep `.svg` files editable as source assets.
+3. Build local preview HTML (renders completed SVGs + clear placeholder cards for pending human photos):
+   ```bash
+   node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
+   ```
+4. Update `state.json` phase to `awaiting_human_assets` and **STOP**. Present the score trajectory, preview folder path, `assets/image-brief.md`, generated `.svg` flowcharts, and exact filenames to drop into `articles/<slug>/assets/` to trigger Phase 2.
+
+---
+
+## Phase 2: Asset Processing → Deterministic HTML Compilation → CMS Verification
+
+Resume once the user places the required images into `articles/<slug>/assets/` (or supplies image paths).
+
+### Step 2.1: Compile Self-Contained CMS-Ready HTML
+```bash
+node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode dist
+```
+Automatically resizes photos (longest edge ≤1800px, never upscaling), converts to crisp WebP, rasterizes `.svg` at 192 DPI to WebP (100% dual-CMS compatibility), embeds full Base64, and enforces a 1.90 MB safety budget under Huaxia's 2 MiB hard CMS limit.
+- **Outputs**:
+  - `daohe`: `articles/<slug>/dist/<slug>-zh.html`
+  - `huaxia`: `articles/<slug>/dist/<slug>-zh.html` and `articles/<slug>/dist/<slug>-en.html`
+
+### Step 2.2: Objective Verification Gate (Must Pass All)
+```bash
+python3 <SKILL_DIR>/scripts/verify_html.py --article-dir articles/<slug>
+```
+Verifies:
+1. Built-in dual-CMS contract check (zero forbidden tags/CSS, zero `<svg>` or `data:image/svg+xml`, size ≤ 2 MiB; optionally also invokes local CMS sanitizer source if configured).
+2. Visible H1, confirmed publish date `<time>`, ≥1 real Base64 WebP image with non-empty `alt`, zero `<script>` / `<iframe>` / external resources.
+3. All TOC/in-page `#anchor` links resolve; all `https://` links exist in the site's verified link pool; all tables wrapped for horizontal scroll.
+4. Preview desktop and mobile (375px) rendering offline to confirm zero broken images and zero page horizontal overflow.
