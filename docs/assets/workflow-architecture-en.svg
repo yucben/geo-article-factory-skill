@@ -7,7 +7,7 @@
   <text x="48" y="58" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#9A7D00">GEO ARTICLE FACTORY · END-TO-END WORKFLOW ARCHITECTURE</text>
   <text x="48" y="90" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif" font-size="23" font-weight="700" fill="#1F221A">Two-Phase Human-in-the-Loop GEO Article Production</text>
   <rect x="896" y="48" width="256" height="34" rx="17" fill="#F4F1E8" stroke="#D9D4C5" stroke-width="1.2"/>
-  <text x="1024" y="70" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#2A2C21">WorkBuddy · Cindy · AGY · Codex</text>
+  <text x="1024" y="70" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#2A2C21">WorkBuddy · Claude · Codex</text>
   <line x1="48" y1="108" x2="1152" y2="108" stroke="#EAE6DA" stroke-width="1.5"/>
 
   <!-- ==================== PHASE 1 BAND ==================== -->
@@ -21,8 +21,8 @@
   <rect x="64" y="180" width="244" height="34" rx="10" fill="#EFECE0"/>
   <rect x="64" y="204" width="244" height="10" fill="#EFECE0"/>
   <text x="78" y="202" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F221A">1. Lock Fact Sheet</text>
-  <text x="78" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Inputs: KB .md + Title</text>
-  <text x="78" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">  + GEO intent + pub date</text>
+  <text x="78" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Inputs: Profile + KB .md</text>
+  <text x="78" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">  + Title + GEO intent + date</text>
   <text x="78" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Run init_article.py</text>
   <text x="78" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Extract fact-sheet.md</text>
   <rect x="78" y="311" width="216" height="20" rx="5" fill="#EAF6EE"/>
@@ -54,7 +54,7 @@
   <text x="626" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• 4-tier host adapter (A/B/C/D)</text>
   <text x="626" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Max 3 rounds: ≥85 (R3 ≥80)</text>
   <text x="626" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Filter conservatism bias</text>
-  <text x="626" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Gate #2 + Huaxia EN localize</text>
+  <text x="626" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Gate #2 + Bilingual localize</text>
   <rect x="626" y="311" width="228" height="20" rx="5" fill="#FDF4E3"/>
   <text x="740" y="325" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="700" fill="#9A5B06">Factual Floor ≥22/25 · 0 P0 Blockers</text>
 
@@ -82,8 +82,8 @@
   <text x="70" y="443" font-family="DejaVu Sans, Arial, sans-serif" font-size="11.5" fill="#DCD9C7">Human-Agent handoff hub: Host/Origin/CSRF guards + SHA-256 optimistic lock (409 conflict guard) + atomic writes</text>
 
   <rect x="70" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
-  <text x="194" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">1. Title Bank &amp; Kickoff</text>
-  <text x="194" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#CFCBB8">Import .xlsx/.csv · Copy agent brief</text>
+  <text x="194" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">1. Profiles &amp; .md Picker</text>
+  <text x="194" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#CFCBB8">+Site · Pick .md · Import .xlsx</text>
 
   <rect x="338" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
   <text x="462" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">2. Edit &amp; Review Scores</text>
@@ -126,12 +126,12 @@
   <line x1="766" y1="665" x2="790" y2="665" stroke="#1B6B3F" stroke-width="2.5"/>
   <polygon points="796,665 786,659 786,671" fill="#1B6B3F"/>
 
-  <!-- Dual Site Outputs -->
+  <!-- Plug-and-Play Site Profile Outputs -->
   <rect x="796" y="610" width="340" height="50" rx="9" fill="#F6F5EC" stroke="#C5A500" stroke-width="1.6"/>
-  <text x="812" y="631" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2A2C21">Huaxia · huaxia-cosmetic.com</text>
-  <text x="812" y="649" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#555847">dist/&lt;slug&gt;-zh.html + -en.html (.hx-article)</text>
+  <text x="812" y="631" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2A2C21">Plug-and-Play · profiles/&lt;site-id&gt;/</text>
+  <text x="812" y="649" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#555847">Theme tokens · Link allowlist · Redlines</text>
 
   <rect x="796" y="670" width="340" height="50" rx="9" fill="#FDF9F3" stroke="#84592E" stroke-width="1.6"/>
-  <text x="812" y="691" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#332D29">Daohe Fashion · daohefashion.com</text>
-  <text x="812" y="709" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#6B5E53">dist/&lt;slug&gt;-zh.html (.daohe-article)</text>
+  <text x="812" y="691" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#332D29">Single-File Base64 WebP HTML</text>
+  <text x="812" y="709" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#6B5E53">dist/&lt;slug&gt;-zh.html (+ -en.html if bilingual)</text>
 </svg>

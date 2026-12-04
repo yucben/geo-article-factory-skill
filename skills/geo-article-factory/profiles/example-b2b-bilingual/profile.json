@@ -1,0 +1,64 @@
+{
+  "id": "example-b2b-bilingual",
+  "name": "Apex Precision Systems (B2B Example)",
+  "site_url": "https://apex-precision.example/",
+  "languages": ["zh", "en"],
+  "authors": {
+    "zh": "艾派克精密制造（Apex Precision）",
+    "en": "Apex Precision Systems Ltd."
+  },
+  "default_kickers": {
+    "zh": "B2B 供应链实务指南",
+    "en": "B2B Manufacturing Sourcing Guide"
+  },
+  "default_kb": "",
+  "output_format": "self_contained_html",
+  "verified_links": [
+    "https://apex-precision.example/",
+    "https://apex-precision.example/capabilities/",
+    "https://apex-precision.example/quality/",
+    "https://apex-precision.example/contact/"
+  ],
+  "allow_any_links": false,
+  "compliance_redlines": [
+    "Never guarantee zero defects or automatic destination customs clearance.",
+    "Only cite ISO/UL certifications and tolerance specs explicitly recorded in fact-sheet.md."
+  ],
+  "terminology_locks": [
+    "ISO 9001:2015 certified facility",
+    "CNC precision tolerance ±0.01 mm"
+  ],
+  "scoring_policy": {
+    "target_score": 85.0,
+    "fallback_score_after_round_3": 80.0,
+    "max_rounds": 3,
+    "factual_fidelity_floor": 22.0
+  },
+  "theme": {
+    "container_class": "apex-article",
+    "max_width_px": 880,
+    "bg": "#F6F5EC",
+    "surface": "#FFFFFF",
+    "tint": "#EFECE0",
+    "ink": "#2A2C21",
+    "muted": "#555847",
+    "border": "rgba(42, 44, 33, 0.16)",
+    "accent": "#C5A500",
+    "cta_bg": "#2A2C21",
+    "cta_ink": "#F6F5EC",
+    "cta_btn_bg": "#C5A500",
+    "cta_btn_ink": "#1C1E15",
+    "fonts_by_lang": {
+      "zh": "\"Source Sans 3\", \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+      "en": "\"Source Sans 3\", \"Segoe UI\", Arial, sans-serif"
+    }
+  },
+  "cms_constraints": {
+    "max_html_bytes": 2097152,
+    "safe_budget_bytes": 1900000,
+    "forbid_inline_svg": true,
+    "rasterize_svg_to_webp": true,
+    "max_image_edge": 1800,
+    "require_cover_image": true
+  }
+}

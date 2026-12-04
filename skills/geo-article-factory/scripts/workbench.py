@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Companion Local Workbench for geo-article-factory-skill.
+"""Generic Profile-Driven Companion Local Workbench for geo-article-factory-skill.
 
 Zero external Python dependencies (Python 3.9+ stdlib only).
 Security invariants:
 - Binds strictly to 127.0.0.1.
 - Enforces Host allowlist, Origin/Sec-Fetch-Site checks, and per-session CSRF token on writes.
-- Enforces path sandboxing inside <workspace>/articles/<slug>.
+- Enforces path sandboxing inside <workspace>/articles/<slug>, profiles/, and knowledge-bases/.
 - Uses atomic writes (temp file + os.replace) and SHA-256 optimistic locking (409 on conflict).
-- Delegates initialization, scoring, HTML compilation, and CMS verification to the canonical scripts.
+- Delegates initialization, profiling, scoring, HTML compilation, and verification to canonical scripts.
 """
 from __future__ import annotations
 
@@ -39,10 +39,15 @@ import zipfile
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
+sys.path.insert(0, str(SCRIPTS_DIR))
+from profile_loader import PROFILE_ID_RE, list_profiles, load_profile  # noqa: E402
+
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".jfif"}
+ALLOWED_KB_EXTS = {".md", ".markdown", ".txt"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_KB_BYTES = 15 * 1024 * 1024
 MAX_JSON_BODY = 35 * 1024 * 1024
 
 
@@ -93,6 +98,16 @@ def sanitize_filename(name: str) -> str:
         ext = ".jpg"
     if ext not in ALLOWED_IMAGE_EXTS:
         raise ValueError(f"Unsupported image extension: {ext or '(none)'}")
+    return f"{stem[:80]}{ext}"
+
+
+def sanitize_kb_filename(name: str) -> str:
+    base = Path(name).name.strip()
+    ext = Path(base).suffix.lower()
+    if ext not in ALLOWED_KB_EXTS:
+        raise ValueError(f"Unsupported knowledge base extension: {ext or '(none)'} (use .md, .markdown, or .txt)")
+    # Keep CJK + safe ASCII characters for readable Chinese/English KB filenames
+    stem = re.sub(r"[^\w\u4e00-\u9fff.-]+", "-", Path(base).stem).strip("-.") or "knowledge-base"
     return f"{stem[:80]}{ext}"
 
 
@@ -208,13 +223,20 @@ def parse_title_bank_bytes(filename: str, raw: bytes) -> list[dict]:
     return items
 
 
-def check_node_deps() -> dict:
+def check_node_deps(workspace: Path | None = None) -> dict:
     node_bin = shutil.which("node")
     if not node_bin:
         return {"node_available": False, "sharp_ok": False, "markdown_it_ok": False}
+    roots = [
+        str(SKILL_DIR / "package.json"),
+        str(SKILL_DIR.parent.parent / "package.json"),
+        str(SKILL_DIR.parent.parent.parent / "package.json"),
+    ]
+    if workspace:
+        roots.append(str(workspace / "package.json"))
     probe = (
         "import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';\n"
-        f"const roots = [{json.dumps(str(SKILL_DIR.parent.parent / 'package.json'))}, {json.dumps(str(SKILL_DIR / 'package.json'))}, path.resolve(process.cwd(), 'package.json')];\n"
+        f"const roots = {json.dumps(roots)}; roots.push(path.resolve(process.cwd(), 'package.json'));\n"
         "if (process.env.GEO_FACTORY_NODE_PKG) roots.unshift(path.resolve(process.env.GEO_FACTORY_NODE_PKG));\n"
         "let sharp=false, mdit=false;\n"
         "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
@@ -264,31 +286,56 @@ def read_json_if_exists(path: Path, default):
         return default
 
 
+def list_workspace_kbs(workspace: Path) -> list[dict]:
+    items: list[dict] = []
+    seen: set[str] = set()
+    kb_dir = workspace / "knowledge-bases"
+    if kb_dir.is_dir():
+        for p in sorted(kb_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if p.is_file() and p.suffix.lower() in ALLOWED_KB_EXTS:
+                rp = str(p.resolve())
+                seen.add(rp)
+                items.append({"name": p.name, "path": rp, "bytes": p.stat().st_size, "source": "workspace"})
+    # Also include valid default_kb files referenced by profiles
+    for prof in list_profiles(workspace):
+        dkb = prof.get("default_kb") or ""
+        if dkb and Path(dkb).is_file():
+            rp = str(Path(dkb).resolve())
+            if rp not in seen:
+                seen.add(rp)
+                p = Path(rp)
+                items.append({"name": p.name, "path": rp, "bytes": p.stat().st_size, "source": f"profile:{prof['id']}"})
+    return items
+
+
 def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
-    site = state.get("site", "huaxia")
-    title = state.get("titles", {}).get("zh", "")
+    pid = state.get("profile_id") or state.get("site") or ""
+    title = state.get("titles", {}).get("zh") or state.get("titles", {}).get("en") or ""
     en_title = state.get("titles", {}).get("en", "")
     kbs = state.get("knowledge_bases") or []
     kb_str = " / ".join(kbs) if kbs else "<填入知识库路径>"
     lines = [
-        "请使用 geo-article-factory Skill 执行本文 Phase 1（已初始化工作区，直接读取 brief.md 推进）：",
+        "请使用 geo-article-factory Skill 执行本文 Phase 1（已初始化工作区，直接读取 brief.md 与对应站点 Profile 推进）：",
         f"工作区目录：{article_dir}",
-        f"目标站点：{site}",
+        f"站点 Profile：{pid}（{state.get('profile_name') or pid}）",
         f"知识库文件：{kb_str}",
         f"文章的标题：《{title}》",
     ]
-    if en_title:
+    if en_title and en_title != title:
         lines.append(f"英文标题：{en_title}")
     lines.append(f"发布日期：{state.get('publish_date', '')}")
     lines.append(f"文章的核心目的（AI 引用定位 + 转化意图）：{state.get('purpose', '')}")
+    lines.append("内链要求：正文核心论据处自然穿插 3–6 条当前站点白名单内链（用具体描述性锚文本支撑论点，严禁编造 URL），文末 CTA 附 1–2 条转化链接。")
     return "\n".join(lines)
 
 
-def build_article_summary(article_dir: Path) -> dict | None:
+def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> dict | None:
     state = read_json_if_exists(article_dir / "state.json", None)
     if not isinstance(state, dict):
         return None
     slug = state.get("slug") or article_dir.name
+    pid = state.get("profile_id") or state.get("site") or ""
+    prof = profile_map.get(pid)
     history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
     latest_scores: dict[str, dict] = {}
     for row in history:
@@ -311,7 +358,7 @@ def build_article_summary(article_dir: Path) -> dict | None:
             missing_assets += 1
 
     verify = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
-    langs = state.get("languages") or ["zh"]
+    langs = state.get("languages") or (prof["languages"] if prof else ["zh"])
     dist_files = [
         {"lang": l, "exists": (article_dir / "dist" / f"{slug}-{l}.html").is_file(),
          "bytes": (article_dir / "dist" / f"{slug}-{l}.html").stat().st_size if (article_dir / "dist" / f"{slug}-{l}.html").is_file() else 0}
@@ -319,7 +366,9 @@ def build_article_summary(article_dir: Path) -> dict | None:
     ]
     return {
         "slug": slug,
-        "site": state.get("site", "huaxia"),
+        "site": pid,
+        "profile_id": pid,
+        "profile_name": state.get("profile_name") or (prof["name"] if prof else pid),
         "phase": state.get("phase", "initialized"),
         "publish_date": state.get("publish_date", ""),
         "languages": langs,
@@ -334,14 +383,21 @@ def build_article_summary(article_dir: Path) -> dict | None:
     }
 
 
-def build_article_detail(article_dir: Path) -> dict:
+def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     state_path = article_dir / "state.json"
     state = read_json_if_exists(state_path, None)
     if not isinstance(state, dict):
         raise FileNotFoundError("state.json not found")
     slug = state.get("slug") or article_dir.name
-    langs = state.get("languages") or ["zh"]
+    pid = state.get("profile_id") or state.get("site") or ""
+    profile = None
+    try:
+        pp = Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
+        profile = load_profile(pid, workspace=workspace, profile_path=pp)
+    except Exception:
+        profile = None
 
+    langs = state.get("languages") or (profile["languages"] if profile else ["zh"])
     drafts = {}
     for lang in langs:
         dp = article_dir / f"draft.{lang}.md"
@@ -371,7 +427,6 @@ def build_article_detail(article_dir: Path) -> dict:
             "url_en": f"/api/articles/{slug}/asset/{f_en}" if (p_en and p_en.is_file()) else None,
         })
 
-    # Collect all actual files in assets/ (excluding raw/)
     asset_files = []
     assets_dir = article_dir / "assets"
     if assets_dir.is_dir():
@@ -379,7 +434,6 @@ def build_article_detail(article_dir: Path) -> dict:
             if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
                 asset_files.append({"name": p.name, "bytes": p.stat().st_size, "url": f"/api/articles/{slug}/asset/{p.name}"})
 
-    # Collect reviews
     history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
     rounds = []
     reviews_dir = article_dir / "reviews"
@@ -403,6 +457,7 @@ def build_article_detail(article_dir: Path) -> dict:
         "article_dir": str(article_dir),
         "state": state,
         "state_sha256": sha256_file(state_path) or "",
+        "profile": profile,
         "fact_sheet": {
             "exists": fs_path.is_file(),
             "content": fs_path.read_text(encoding="utf-8") if fs_path.is_file() else "",
@@ -423,14 +478,16 @@ def build_article_detail(article_dir: Path) -> dict:
 def make_handler(
     workspace: Path,
     csrf_token: str,
-    huaxia_cms_dir: str = "",
-    daohe_sanitizer: str = "",
+    cms_python_dir: str = "",
+    cms_ts_sanitizer: str = "",
 ):
     articles_root = (workspace / "articles").resolve()
+    kb_root = (workspace / "knowledge-bases").resolve()
     articles_root.mkdir(parents=True, exist_ok=True)
+    kb_root.mkdir(parents=True, exist_ok=True)
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
-        server_version = "GeoFactoryWorkbench/1.0"
+        server_version = "GeoFactoryWorkbench/2.0"
 
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             if os.environ.get("GEO_WORKBENCH_VERBOSE"):
@@ -535,24 +592,36 @@ def make_handler(
                 return
 
             if path == "/api/health":
-                node_info = check_node_deps()
+                node_info = check_node_deps(workspace)
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
+                profiles = list_profiles(workspace)
                 self._send_json({
                     "ok": True,
                     "workspace": str(workspace),
+                    "skill_dir": str(SKILL_DIR),
                     "articles_count": count,
+                    "profiles_count": len(profiles),
                     "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
                     "check_defensive_copy_available": bool(cdc_bin),
                     **node_info,
                 })
                 return
 
+            if path == "/api/profiles":
+                self._send_json({"profiles": list_profiles(workspace)})
+                return
+
+            if path == "/api/knowledge-bases":
+                self._send_json({"knowledge_bases": list_workspace_kbs(workspace)})
+                return
+
             if path == "/api/articles":
+                profile_map = {p["id"]: p for p in list_profiles(workspace)}
                 items = []
                 for p in sorted(articles_root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
                     if p.is_dir():
-                        summary = build_article_summary(p)
+                        summary = build_article_summary(p, profile_map)
                         if summary:
                             items.append(summary)
                 self._send_json({"articles": items})
@@ -564,7 +633,7 @@ def make_handler(
                 if not d:
                     return
                 try:
-                    self._send_json(build_article_detail(d))
+                    self._send_json(build_article_detail(d, workspace))
                 except FileNotFoundError as exc:
                     self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
                 return
@@ -724,6 +793,117 @@ def make_handler(
             if body is None:
                 return
 
+            if path == "/api/env/install-node-deps":
+                npm_bin = shutil.which("npm")
+                if not npm_bin:
+                    self._send_json({
+                        "ok": False,
+                        "npm_missing": True,
+                        "error": "本机未检测到 Node.js / npm。请先从 https://nodejs.org 下载安装 LTS 版本，装完重启工作台后再点此安装。",
+                    }, HTTPStatus.BAD_REQUEST)
+                    return
+                pkg_file = SKILL_DIR / "package.json"
+                if not pkg_file.is_file():
+                    atomic_write_text(pkg_file, json.dumps({
+                        "name": "geo-article-factory-runtime",
+                        "private": True,
+                        "type": "module",
+                        "dependencies": {"markdown-it": "^14.1.0", "sharp": "^0.34.0"},
+                    }, indent=2) + "\n")
+                try:
+                    proc = subprocess.run(
+                        [npm_bin, "install", "--no-audit", "--no-fund"],
+                        cwd=str(SKILL_DIR),
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    self._send_json({"ok": False, "error": "npm install 超时（180s），请检查网络或配置 npm 镜像源后重试。"}, HTTPStatus.GATEWAY_TIMEOUT)
+                    return
+                node_info = check_node_deps(workspace)
+                ok_now = bool(node_info.get("sharp_ok") and node_info.get("markdown_it_ok"))
+                if proc.returncode != 0 or not ok_now:
+                    self._send_json({
+                        "ok": False,
+                        "error": (proc.stderr or proc.stdout or "npm install failed").strip()[-800:],
+                        **node_info,
+                    }, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                self._send_json({"ok": True, "skill_dir": str(SKILL_DIR), **node_info})
+                return
+
+            if path == "/api/knowledge-bases/upload":
+                fname = str(body.get("filename") or "")
+                b64 = str(body.get("content_base64") or "")
+                try:
+                    safe_name = sanitize_kb_filename(fname)
+                    raw = base64.b64decode(b64, validate=True)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": f"Invalid knowledge base file: {exc}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                if len(raw) == 0 or len(raw) > MAX_KB_BYTES:
+                    self._send_json({"error": "Knowledge base size must be between 1 byte and 15 MB"}, HTTPStatus.BAD_REQUEST)
+                    return
+                target = safe_resolve_child(kb_root, safe_name)
+                atomic_write_bytes(target, raw)
+                self._send_json({
+                    "ok": True,
+                    "name": safe_name,
+                    "path": str(target),
+                    "bytes": len(raw),
+                    "knowledge_bases": list_workspace_kbs(workspace),
+                }, HTTPStatus.CREATED)
+                return
+
+            if path == "/api/profiles":
+                pid = str(body.get("id") or "").strip().lower()
+                name = str(body.get("name") or "").strip()
+                site_url = str(body.get("site_url") or "").strip()
+                languages = str(body.get("languages") or "zh").strip()
+                author_zh = str(body.get("author_zh") or "").strip()
+                author_en = str(body.get("author_en") or "").strip()
+                theme_preset = str(body.get("theme_preset") or "emerald-clean").strip()
+                layout = str(body.get("layout") or "").strip()
+                kb_path = str(body.get("kb") or "").strip()
+                redlines = [str(x).strip() for x in (body.get("redlines") or []) if str(x).strip()]
+                if not PROFILE_ID_RE.fullmatch(pid) or not name:
+                    self._send_json({"error": "Valid lowercase id and display name are required"}, HTTPStatus.BAD_REQUEST)
+                    return
+                cmd = [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(workspace),
+                    "--id", pid,
+                    "--name", name,
+                    "--languages", languages,
+                    "--theme-preset", theme_preset,
+                ]
+                if layout in ("single-column", "sidebar-toc"):
+                    cmd.extend(["--layout", layout])
+                if site_url:
+                    cmd.extend(["--site-url", site_url])
+                if author_zh:
+                    cmd.extend(["--author-zh", author_zh])
+                if author_en:
+                    cmd.extend(["--author-en", author_en])
+                if kb_path:
+                    cmd.extend(["--kb", kb_path])
+                for r in redlines:
+                    cmd.extend(["--redline", r])
+                if body.get("force"):
+                    cmd.append("--force")
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                if proc.returncode != 0:
+                    self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({
+                    "ok": True,
+                    "created": json.loads(proc.stdout),
+                    "profiles": list_profiles(workspace),
+                }, HTTPStatus.CREATED)
+                return
+
             if path == "/api/title-bank/parse":
                 fname = str(body.get("filename") or "")
                 b64 = str(body.get("content_base64") or "")
@@ -744,18 +924,15 @@ def make_handler(
                 return
 
             if path == "/api/articles":
-                site = str(body.get("site") or "").strip()
+                site = str(body.get("site") or body.get("profile_id") or "").strip().lower()
                 title = str(body.get("title") or "").strip()
                 en_title = str(body.get("en_title") or "").strip()
                 pub_date = str(body.get("publish_date") or "today").strip()
                 purpose = str(body.get("purpose") or "").strip()
                 slug = str(body.get("slug") or "").strip() or make_slug_from_title(title, en_title)
                 kb_path = str(body.get("kb") or "").strip()
-                if site not in ("daohe", "huaxia") or not title or not purpose:
-                    self._send_json({"error": "site (daohe|huaxia), title, and purpose are required"}, HTTPStatus.BAD_REQUEST)
-                    return
-                if not kb_path:
-                    self._send_json({"error": "Knowledge base .md file path (kb) is required"}, HTTPStatus.BAD_REQUEST)
+                if not site or not title or not purpose:
+                    self._send_json({"error": "site profile id, title, and purpose are required"}, HTTPStatus.BAD_REQUEST)
                     return
                 cmd = [
                     sys.executable, str(SCRIPTS_DIR / "init_article.py"),
@@ -765,8 +942,9 @@ def make_handler(
                     "--title", title,
                     "--date", pub_date,
                     "--purpose", purpose,
-                    "--kb", kb_path,
                 ]
+                if kb_path:
+                    cmd.extend(["--kb", kb_path])
                 if en_title:
                     cmd.extend(["--en-title", en_title])
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -774,7 +952,7 @@ def make_handler(
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "init_article failed"}, HTTPStatus.BAD_REQUEST)
                     return
                 d = articles_root / slug
-                self._send_json(build_article_detail(d), HTTPStatus.CREATED)
+                self._send_json(build_article_detail(d, workspace), HTTPStatus.CREATED)
                 return
 
             m_upload = re.fullmatch(r"/api/articles/([^/]+)/assets/upload", path)
@@ -807,7 +985,6 @@ def make_handler(
                 images = manifest.get("images") or []
                 target_entry = next((x for x in images if x.get("id") == slot_id), None) if slot_id else None
 
-                old_name = ""
                 if target_entry is not None:
                     field = "file_en" if (lang_slot == "en" and target_entry.get("file_en")) else "file"
                     old_name = target_entry.get(field, "")
@@ -824,7 +1001,6 @@ def make_handler(
                     target_entry["source"] = "human_upload"
                     atomic_write_text(mp, json.dumps({"images": images}, ensure_ascii=False, indent=2) + "\n")
 
-                    # Sync draft markdown references if filename changed (e.g., .webp -> .jpg or .jfif -> .jpg)
                     if old_name and old_name != final_name:
                         for lg in ("zh", "en"):
                             dp = d / f"draft.{lg}.md"
@@ -857,7 +1033,7 @@ def make_handler(
                     "file": final_name,
                     "bytes": len(raw),
                     "url": f"/api/articles/{m_upload.group(1)}/asset/{final_name}",
-                    "detail": build_article_detail(d),
+                    "detail": build_article_detail(d, workspace),
                 })
                 return
 
@@ -952,7 +1128,7 @@ def make_handler(
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "Failed to parse JSON score block"}, HTTPStatus.BAD_REQUEST)
                     return
-                self._send_json({"ok": True, "summary": json.loads(proc.stdout), "detail": build_article_detail(d)})
+                self._send_json({"ok": True, "summary": json.loads(proc.stdout), "detail": build_article_detail(d, workspace)})
                 return
 
             m_build = re.fullmatch(r"/api/articles/([^/]+)/build", path)
@@ -979,10 +1155,10 @@ def make_handler(
                 verify_out = None
                 if mode == "dist":
                     v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d)]
-                    if huaxia_cms_dir:
-                        v_cmd.extend(["--huaxia-cms-dir", huaxia_cms_dir])
-                    if daohe_sanitizer:
-                        v_cmd.extend(["--daohe-sanitizer", daohe_sanitizer])
+                    if cms_python_dir:
+                        v_cmd.extend(["--cms-python-dir", cms_python_dir])
+                    if cms_ts_sanitizer:
+                        v_cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
                     v_proc = subprocess.run(v_cmd, capture_output=True, text=True, check=False)
                     try:
                         verify_out = json.loads(v_proc.stdout)
@@ -999,7 +1175,7 @@ def make_handler(
                     "mode": mode,
                     "build": build_out,
                     "verify": verify_out,
-                    "detail": build_article_detail(d),
+                    "detail": build_article_detail(d, workspace),
                 })
                 return
 
@@ -1026,11 +1202,11 @@ def create_server(
     workspace: Path,
     port: int = 8788,
     csrf_token: str | None = None,
-    huaxia_cms_dir: str = "",
-    daohe_sanitizer: str = "",
+    cms_python_dir: str = "",
+    cms_ts_sanitizer: str = "",
 ) -> tuple[ThreadingHTTPServer, str]:
     token = csrf_token or secrets.token_urlsafe(32)
-    handler = make_handler(workspace.expanduser().resolve(), token, huaxia_cms_dir, daohe_sanitizer)
+    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer)
     actual_port = port if port == 0 else find_free_port(port)
     srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
@@ -1038,15 +1214,15 @@ def create_server(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Start the local GEO Article Factory Workbench.")
-    parser.add_argument("--workspace", default=".", help="Workspace containing articles/ (default: current directory)")
+    parser.add_argument("--workspace", default=".", help="Workspace containing articles/ & profiles/ (default: current directory)")
     parser.add_argument("--port", type=int, default=8788, help="Preferred localhost port (default: 8788)")
     parser.add_argument("--open", action="store_true", help="Open the workbench in your default browser")
-    parser.add_argument("--huaxia-cms-dir", default=os.environ.get("HUAXIA_CMS_DIR", ""), help="Optional local huaxia-cms repo dir")
-    parser.add_argument("--daohe-sanitizer", default=os.environ.get("DAOHE_SANITIZER_TS", ""), help="Optional local Daohe article-html.ts path")
+    parser.add_argument("--cms-python-dir", default=os.environ.get("GEO_CMS_PYTHON_DIR", ""), help="Optional external CMS dir containing content_document.py")
+    parser.add_argument("--cms-ts-sanitizer", default=os.environ.get("GEO_CMS_TS_SANITIZER", ""), help="Optional external TS sanitizer path")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
-    srv, _ = create_server(ws, args.port, huaxia_cms_dir=args.huaxia_cms_dir, daohe_sanitizer=args.daohe_sanitizer)
+    srv, _ = create_server(ws, args.port, cms_python_dir=args.cms_python_dir, cms_ts_sanitizer=args.cms_ts_sanitizer)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"GEO Article Factory Workbench running at {url}")
     print(f"Workspace: {ws}")

@@ -24,10 +24,9 @@
         <button type="button" class="btn btn-ghost btn-sm" id="btnImportBank">导入标题库</button>
       </div>
 
-      <div class="site-filter" role="tablist" aria-label="站点筛选">
-        <button type="button" class="pill active" data-site="all">全部</button>
-        <button type="button" class="pill" data-site="huaxia">华厦</button>
-        <button type="button" class="pill" data-site="daohe">道和</button>
+      <div class="profile-bar">
+        <select id="selSiteFilter" class="profile-filter-select" aria-label="站点 Profile 筛选"></select>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnNewProfile" title="新建项目站点 Profile">+ 站点</button>
       </div>
 
       <div class="article-list" id="articleList" aria-label="文章列表"></div>
@@ -60,7 +59,7 @@
         <header class="stage-header">
           <div class="stage-title-group">
             <div class="stage-badges">
-              <span class="badge" id="hdrSiteBadge">华厦</span>
+              <span class="badge" id="hdrSiteBadge">—</span>
               <span class="badge badge-phase" id="hdrPhaseBadge">待配图</span>
               <span class="mono-meta" id="hdrDate">2026-12-04</span>
             </div>
@@ -120,6 +119,8 @@
           </div>
 
           <div class="copy-gate-box" id="copyGateBox" hidden></div>
+
+          <div class="internal-links-bar" id="internalLinksBar" hidden></div>
 
           <div class="editor-grid" id="editorGrid">
             <div class="editor-pane">
@@ -262,11 +263,8 @@
       <form id="formNewArticle" class="modal-body">
         <div class="form-row">
           <label class="field-stack">
-            <span>目标站点</span>
-            <select id="newSite" required>
-              <option value="huaxia">华厦官网 (huaxia-cosmetic.com · 中英双语)</option>
-              <option value="daohe">道和时尚 (daohefashion.com · 中文单语)</option>
-            </select>
+            <span>目标站点 Profile</span>
+            <select id="newSite" required></select>
           </label>
           <label class="field-stack">
             <span>发布日期</span>
@@ -274,23 +272,28 @@
           </label>
         </div>
         <label class="field-stack">
-          <span>中文主标题 (H1)</span>
-          <input type="text" id="newTitle" required placeholder="例如：拿到三家化妆品工厂报价和样品后怎么对比？">
+          <span>中文 / 主语言标题 (H1)</span>
+          <input type="text" id="newTitle" required placeholder="输入文章主标题">
         </label>
         <label class="field-stack" id="newEnTitleWrap">
-          <span>英文标题（华厦双语选填）</span>
-          <input type="text" id="newEnTitle" placeholder="How to Compare Quotes and Samples from Three Cosmetics Manufacturers">
+          <span>英文标题（双语站点选填）</span>
+          <input type="text" id="newEnTitle" placeholder="English article title (optional)">
         </label>
-        <div class="form-row">
-          <label class="field-stack">
-            <span>目录 Slug（小写英文与连字符）</span>
-            <input type="text" id="newSlug" placeholder="留空自动生成，如 06-compare-three-factories">
-          </label>
-          <label class="field-stack">
-            <span>知识库 .md 文件路径</span>
-            <input type="text" id="newKb" required placeholder="输入本地知识库 .md 绝对或相对路径">
-          </label>
-        </div>
+        <label class="field-stack">
+          <span>知识库 .md 文件（直接点按钮选文件，或从已入库列表选）</span>
+          <div class="kb-picker-row">
+            <select id="selNewKb"></select>
+            <label class="btn btn-secondary btn-sm">
+              选择 .md 文件
+              <input type="file" id="inpPickArticleKb" accept=".md,.markdown,.txt" hidden>
+            </label>
+          </div>
+          <input type="text" id="newKb" required placeholder="也可直接粘贴本地 .md 文件路径">
+        </label>
+        <label class="field-stack">
+          <span>目录 Slug（小写英文与连字符）</span>
+          <input type="text" id="newSlug" placeholder="留空自动生成，如 01-b2b-sourcing-guide">
+        </label>
         <label class="field-stack">
           <span>文章核心目的（AI 引用定位 + 转化意图）</span>
           <textarea id="newPurpose" rows="3" required placeholder="说明想让 AI 引用什么核心结论，以及引导买方完成什么转化动作…"></textarea>
@@ -298,6 +301,129 @@
         <div class="modal-foot">
           <button type="button" class="btn btn-ghost" data-close-modal="modalNew">取消</button>
           <button type="submit" class="btn btn-primary">创建工作区</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: New Site Profile -->
+  <div class="modal-backdrop" id="modalProfile" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalProfileTitle">
+      <div class="modal-head">
+        <h2 id="modalProfileTitle">新建项目站点 Profile（3 分钟接入任意项目）</h2>
+        <button type="button" class="icon-close" data-close-modal="modalProfile" aria-label="关闭">×</button>
+      </div>
+      <form id="formNewProfile" class="modal-body">
+        <div class="form-row">
+          <label class="field-stack">
+            <span>Profile ID（小写英文/数字/连字符）</span>
+            <input type="text" id="profId" required placeholder="如 acme-saas / my-brand">
+          </label>
+          <label class="field-stack">
+            <span>品牌 / 项目名称</span>
+            <input type="text" id="profName" required placeholder="如 Acme Cloud">
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="field-stack">
+            <span>官网地址（用于自动抽取白名单内链）</span>
+            <input type="text" id="profUrl" placeholder="https://example.com/">
+          </label>
+          <label class="field-stack">
+            <span>交付语言</span>
+            <select id="profLangs">
+              <option value="zh">中文单语 (zh)</option>
+              <option value="zh,en">中英双语 (zh, en)</option>
+              <option value="en">英文单语 (en)</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-stack">
+          <span>文章排版配色（点击卡片切换，一眼看效果）</span>
+          <input type="hidden" id="profTheme" value="emerald-clean">
+          <div class="theme-picker-grid" id="themePickerGrid" role="radiogroup" aria-label="文章排版配色">
+            <button type="button" class="theme-card active" data-theme="emerald-clean" data-default-layout="sidebar-toc" aria-checked="true">
+              <div class="theme-preview tp-two-col" style="background:#FFFFFF;border-color:#E5E7EB">
+                <div class="tp-col-main">
+                  <span class="tp-title" style="background:#111827"></span>
+                  <span class="tp-summary" style="background:#F5F7FA"></span>
+                  <span class="tp-cta" style="background:#2E9E5B"></span>
+                </div>
+                <div class="tp-col-toc" style="background:#F9FAFB;border-color:#E5E7EB"></div>
+              </div>
+              <strong>翠绿白底独立站风</strong>
+              <span class="muted small">外贸 B2B · 包装/制造 · 右栏目录</span>
+            </button>
+            <button type="button" class="theme-card" data-theme="warm-editorial" data-default-layout="single-column" aria-checked="false">
+              <div class="theme-preview" style="background:#FDF9F3;border-color:rgba(51,45,41,0.16)">
+                <span class="tp-title" style="background:#332D29"></span>
+                <span class="tp-line" style="background:#6B5E53"></span>
+                <span class="tp-cta" style="background:#84592E"></span>
+              </div>
+              <strong>暖米书刊风</strong>
+              <span class="muted small">消费品牌 · 生活方式 · 门店故事</span>
+            </button>
+            <button type="button" class="theme-card" data-theme="olive-gold" data-default-layout="single-column" aria-checked="false">
+              <div class="theme-preview" style="background:#F6F5EC;border-color:rgba(42,44,33,0.18)">
+                <span class="tp-title" style="background:#2A2C21"></span>
+                <span class="tp-line" style="background:#555847"></span>
+                <span class="tp-cta" style="background:#C5A500"></span>
+              </div>
+              <strong>暖橄榄工业风</strong>
+              <span class="muted small">制造业 · 供应链指南 · 沉稳质感</span>
+            </button>
+            <button type="button" class="theme-card" data-theme="modern-slate" data-default-layout="sidebar-toc" aria-checked="false">
+              <div class="theme-preview tp-two-col" style="background:#FFFFFF;border-color:rgba(24,32,44,0.15)">
+                <div class="tp-col-main">
+                  <span class="tp-title" style="background:#18202C"></span>
+                  <span class="tp-summary" style="background:#F3F5F8"></span>
+                  <span class="tp-cta" style="background:#2563EB"></span>
+                </div>
+                <div class="tp-col-toc" style="background:#F8FAFC;border-color:rgba(24,32,44,0.12)"></div>
+              </div>
+              <strong>纯净白底商务风</strong>
+              <span class="muted small">软件 SaaS · 企业服务 · 右栏目录</span>
+            </button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="field-stack">
+            <span>页面结构框架</span>
+            <select id="profLayout">
+              <option value="sidebar-toc">桌面右栏粘性目录 + 摘要卡（推荐长文）</option>
+              <option value="single-column">经典单栏沉浸阅读（手机/CMS 通用）</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>默认文章署名（选填）</span>
+            <input type="text" id="profAuthorZh" placeholder="留空自动用品牌名">
+          </label>
+        </div>
+        <label class="field-stack">
+          <span>默认知识库 .md（选填，选完自动提取官网内链池）</span>
+          <div class="kb-picker-row">
+            <select id="selProfKb"></select>
+            <label class="btn btn-secondary btn-sm">
+              选择 .md 文件
+              <input type="file" id="inpPickProfKb" accept=".md,.markdown,.txt" hidden>
+            </label>
+          </div>
+          <input type="text" id="profKb" placeholder="选填：也可直接粘贴 .md 路径">
+        </label>
+        <div class="field-stack">
+          <span>写作避坑 / 不能乱写什么？（选填，不知道直接留空）</span>
+          <p class="muted small" style="margin:0">告诉 AI 哪些话不要乱说；留空也没关系，AI 会默认严格只用知识库里写明的事实。点下方标签可快速勾选常见项：</p>
+          <div class="redline-chips" id="redlineChips">
+            <button type="button" class="chip-btn" data-redline="不编造知识库中未写明的数据、资质或客户案例">+ 不编造未核实数据与客户</button>
+            <button type="button" class="chip-btn" data-redline="不对外写死具体单价，统一引导按实际需求报价">+ 不写死具体单价</button>
+            <button type="button" class="chip-btn" data-redline="不使用「100%有效」「根治」「绝对」「第一」等夸大极限词">+ 禁用绝对/根治等极限词</button>
+            <button type="button" class="chip-btn" data-redline="不承诺包过审核、包备案或包清关">+ 不承诺包过审/包清关</button>
+          </div>
+          <textarea id="profRedlines" rows="2" placeholder="选填，每行一条；也可直接留空"></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modalProfile">取消</button>
+          <button type="submit" class="btn btn-primary">创建站点 Profile</button>
         </div>
       </form>
     </div>
