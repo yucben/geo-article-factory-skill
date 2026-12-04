@@ -10,6 +10,8 @@
 
 ## What It Automates
 
+![GEO Article Factory Two-Phase Human-in-the-Loop Workflow](docs/assets/workflow-architecture-en.svg)
+
 ### Phase 1: Fact Lock → Anti-Defensive Gate → Multi-Vendor Blind Scoring → Preview & Visual Brief
 1. **Locked Fact Sheet (`fact-sheet.md`)**: Extracts only verified figures, certifications, MOQs, lead times, and allowlisted site URLs before drafting.
 2. **Two-Pass Drafting + Anti-Defensive Check**: Writes Answer-First practitioner copy isolated from negative prohibition lists, then runs `check-defensive-copy` (paired with [anti-defensive-copy-skill](https://github.com/yucben/anti-defensive-copy-skill)) to `0 ERROR`.

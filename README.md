@@ -10,7 +10,9 @@
 
 ## 核心工作流（两阶段可暂停续跑）
 
-本 Skill 专为**道和时尚 (`daohefashion.com`)** 与**华厦官网 (`huaxia-cosmetic.com`)** 的 GEO 文章批量生产设计，把创意写作、跨模型盲评与确定性前端打包解耦为两个清晰阶段：
+![GEO 文章两阶段人机协同生产全流程](docs/assets/workflow-architecture-zh.svg)
+
+本 Skill 专为**道和时尚 (`daohefashion.com`)** 与**华厦官网 (`huaxia-cosmetic.com`)** 的 GEO 文章批量生产设计，把创意写作、跨模型盲评、伴生编辑台与确定性前端打包解耦为清晰的人机闭环：
 
 ### Phase 1：起草 → 防防御门禁 → 跨厂商盲评收敛 → 本地预览 & 配图准备
 

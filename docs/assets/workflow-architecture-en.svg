@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780">
+  <!-- Canvas Background -->
+  <rect width="1200" height="780" rx="18" fill="#FAF8F3"/>
+  <rect x="20" y="20" width="1160" height="740" rx="14" fill="#FFFFFF" stroke="#E4E0D4" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <text x="48" y="58" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#9A7D00">GEO ARTICLE FACTORY · END-TO-END WORKFLOW ARCHITECTURE</text>
+  <text x="48" y="90" font-family="DejaVu Sans, Segoe UI, Arial, sans-serif" font-size="23" font-weight="700" fill="#1F221A">Two-Phase Human-in-the-Loop GEO Article Production</text>
+  <rect x="896" y="48" width="256" height="34" rx="17" fill="#F4F1E8" stroke="#D9D4C5" stroke-width="1.2"/>
+  <text x="1024" y="70" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#2A2C21">WorkBuddy · Cindy · AGY · Codex</text>
+  <line x1="48" y1="108" x2="1152" y2="108" stroke="#EAE6DA" stroke-width="1.5"/>
+
+  <!-- ==================== PHASE 1 BAND ==================== -->
+  <rect x="48" y="126" width="1104" height="232" rx="12" fill="#FAF8F3" stroke="#E2DDD0" stroke-width="1.5"/>
+  <rect x="64" y="140" width="316" height="26" rx="13" fill="#2A2C21"/>
+  <text x="222" y="157" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#C5A500">PHASE 1 · Agent Drafting &amp; Quality Loop</text>
+  <text x="396" y="157" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#5B5F52">Resumable per-article state folder under articles/&lt;slug&gt;/</text>
+
+  <!-- Step 1.1 -->
+  <rect x="64" y="180" width="244" height="160" rx="10" fill="#FFFFFF" stroke="#D8D3C4" stroke-width="1.4"/>
+  <rect x="64" y="180" width="244" height="34" rx="10" fill="#EFECE0"/>
+  <rect x="64" y="204" width="244" height="10" fill="#EFECE0"/>
+  <text x="78" y="202" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F221A">1. Lock Fact Sheet</text>
+  <text x="78" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Inputs: KB .md + Title</text>
+  <text x="78" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">  + GEO intent + pub date</text>
+  <text x="78" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Run init_article.py</text>
+  <text x="78" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Extract fact-sheet.md</text>
+  <rect x="78" y="311" width="216" height="20" rx="5" fill="#EAF6EE"/>
+  <text x="186" y="325" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="700" fill="#1B6B3F">Zero Hallucination · Verify Gaps</text>
+
+  <line x1="312" y1="260" x2="332" y2="260" stroke="#C5A500" stroke-width="2.5"/>
+  <polygon points="338,260 328,254 328,266" fill="#C5A500"/>
+
+  <!-- Step 1.2 -->
+  <rect x="338" y="180" width="244" height="160" rx="10" fill="#FFFFFF" stroke="#D8D3C4" stroke-width="1.4"/>
+  <rect x="338" y="180" width="244" height="34" rx="10" fill="#EFECE0"/>
+  <rect x="338" y="204" width="244" height="10" fill="#EFECE0"/>
+  <text x="352" y="202" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F221A">2. Two-Pass Draft &amp; Gate #1</text>
+  <text x="352" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Pass 1: Isolated from redlines,</text>
+  <text x="352" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">  Answer-First practitioner voice</text>
+  <text x="352" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Pass 2: Minimal compliance trim</text>
+  <text x="352" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Run check-defensive-copy</text>
+  <rect x="352" y="311" width="216" height="20" rx="5" fill="#EAF6EE"/>
+  <text x="460" y="325" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="700" fill="#1B6B3F">Anti-Defensive Gate: 0 ERROR</text>
+
+  <line x1="586" y1="260" x2="606" y2="260" stroke="#C5A500" stroke-width="2.5"/>
+  <polygon points="612,260 602,254 602,266" fill="#C5A500"/>
+
+  <!-- Step 1.3 -->
+  <rect x="612" y="180" width="256" height="160" rx="10" fill="#FFFFFF" stroke="#C5A500" stroke-width="1.8"/>
+  <rect x="612" y="180" width="256" height="34" rx="10" fill="#2A2C21"/>
+  <rect x="612" y="204" width="256" height="10" fill="#2A2C21"/>
+  <text x="626" y="202" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="700" fill="#C5A500">3. Cross-Vendor Blind Review</text>
+  <text x="626" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• 4-tier host adapter (A/B/C/D)</text>
+  <text x="626" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Max 3 rounds: ≥85 (R3 ≥80)</text>
+  <text x="626" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Filter conservatism bias</text>
+  <text x="626" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Gate #2 + Huaxia EN localize</text>
+  <rect x="626" y="311" width="228" height="20" rx="5" fill="#FDF4E3"/>
+  <text x="740" y="325" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="700" fill="#9A5B06">Factual Floor ≥22/25 · 0 P0 Blockers</text>
+
+  <line x1="872" y1="260" x2="892" y2="260" stroke="#C5A500" stroke-width="2.5"/>
+  <polygon points="898,260 888,254 888,266" fill="#C5A500"/>
+
+  <!-- Step 1.4 -->
+  <rect x="898" y="180" width="238" height="160" rx="10" fill="#FFFFFF" stroke="#D8D3C4" stroke-width="1.4"/>
+  <rect x="898" y="180" width="238" height="34" rx="10" fill="#EFECE0"/>
+  <rect x="898" y="204" width="238" height="10" fill="#EFECE0"/>
+  <text x="912" y="202" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F221A">4. Preview &amp; Visual Break</text>
+  <text x="912" y="233" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Write assets/image-brief.md</text>
+  <text x="912" y="254" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Author static .svg diagrams</text>
+  <text x="912" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Build preview/ placeholders</text>
+  <text x="912" y="296" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Pause for human photography</text>
+  <rect x="912" y="311" width="210" height="20" rx="5" fill="#F4E6D6"/>
+  <text x="1017" y="325" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="700" fill="#84592E">Phase Break · Awaiting Assets</text>
+
+  <line x1="600" y1="358" x2="600" y2="386" stroke="#2A2C21" stroke-width="2.5"/>
+  <polygon points="600,392 593,381 607,381" fill="#2A2C21"/>
+
+  <!-- ==================== WORKBENCH HUB BAND ==================== -->
+  <rect x="48" y="394" width="1104" height="128" rx="12" fill="#2A2C21"/>
+  <text x="70" y="422" font-family="DejaVu Sans, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#C5A500">Companion Local Workbench · workbench.py (Python 3 Stdlib + Zero-Build UI · 127.0.0.1 Sandboxed)</text>
+  <text x="70" y="443" font-family="DejaVu Sans, Arial, sans-serif" font-size="11.5" fill="#DCD9C7">Human-Agent handoff hub: Host/Origin/CSRF guards + SHA-256 optimistic lock (409 conflict guard) + atomic writes</text>
+
+  <rect x="70" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
+  <text x="194" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">1. Title Bank &amp; Kickoff</text>
+  <text x="194" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#CFCBB8">Import .xlsx/.csv · Copy agent brief</text>
+
+  <rect x="338" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
+  <text x="462" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">2. Edit &amp; Review Scores</text>
+  <text x="462" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#CFCBB8">Side-by-side facts · 4-dim score bars</text>
+
+  <rect x="606" y="458" width="248" height="46" rx="8" fill="#393C2F" stroke="#C5A500" stroke-width="1.4"/>
+  <text x="730" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#C5A500">3. Drag-and-Drop Assets</text>
+  <text x="730" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#FAF8F3">Auto-backup raw + sync bilingual refs</text>
+
+  <rect x="874" y="458" width="256" height="46" rx="8" fill="#393C2F" stroke="#5A5D4B" stroke-width="1"/>
+  <text x="1002" y="478" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="700" fill="#FAF8F3">4. Preview &amp; Export</text>
+  <text x="1002" y="495" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#CFCBB8">Desktop / 375px iframe · Copy/Download</text>
+
+  <line x1="600" y1="522" x2="600" y2="550" stroke="#2A2C21" stroke-width="2.5"/>
+  <polygon points="600,556 593,545 607,545" fill="#2A2C21"/>
+
+  <!-- ==================== PHASE 2 BAND ==================== -->
+  <rect x="48" y="558" width="1104" height="178" rx="12" fill="#FAF8F3" stroke="#E2DDD0" stroke-width="1.5"/>
+  <rect x="64" y="572" width="336" height="26" rx="13" fill="#1B6B3F"/>
+  <text x="232" y="589" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">PHASE 2 · Deterministic Build &amp; CMS Verify</text>
+  <text x="416" y="589" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#5B5F52">Zero scripts · Zero remote fetches · Offline-ready</text>
+
+  <!-- Step 2.1 -->
+  <rect x="64" y="610" width="332" height="110" rx="10" fill="#FFFFFF" stroke="#D8D3C4" stroke-width="1.4"/>
+  <text x="80" y="634" font-family="DejaVu Sans, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F221A">5. Deterministic Builder · build_html.mjs</text>
+  <text x="80" y="657" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Compress photos ≤1800px WebP (no upscaling)</text>
+  <text x="80" y="678" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Rasterize SVGs at 192 DPI to WebP + Base64</text>
+  <text x="80" y="699" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• 1.90 MB budget guard + TOC + scrollable tables</text>
+
+  <line x1="400" y1="665" x2="424" y2="665" stroke="#1B6B3F" stroke-width="2.5"/>
+  <polygon points="430,665 420,659 420,671" fill="#1B6B3F"/>
+
+  <!-- Step 2.2 -->
+  <rect x="430" y="610" width="332" height="110" rx="10" fill="#FFFFFF" stroke="#D8D3C4" stroke-width="1.4"/>
+  <text x="446" y="634" font-family="DejaVu Sans, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F221A">6. CMS Contract Gate · verify_html.py</text>
+  <text x="446" y="657" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Check H1, date, Base64 WebP cover &amp; alt text</text>
+  <text x="446" y="678" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Block &lt;script&gt;/&lt;iframe&gt;/&lt;svg&gt;/remote/&gt;2 MiB</text>
+  <text x="446" y="699" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3D4035">• Verify all #anchors &amp; allowlisted site URLs</text>
+
+  <line x1="766" y1="665" x2="790" y2="665" stroke="#1B6B3F" stroke-width="2.5"/>
+  <polygon points="796,665 786,659 786,671" fill="#1B6B3F"/>
+
+  <!-- Dual Site Outputs -->
+  <rect x="796" y="610" width="340" height="50" rx="9" fill="#F6F5EC" stroke="#C5A500" stroke-width="1.6"/>
+  <text x="812" y="631" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2A2C21">Huaxia · huaxia-cosmetic.com</text>
+  <text x="812" y="649" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#555847">dist/&lt;slug&gt;-zh.html + -en.html (.hx-article)</text>
+
+  <rect x="796" y="670" width="340" height="50" rx="9" fill="#FDF9F3" stroke="#84592E" stroke-width="1.6"/>
+  <text x="812" y="691" font-family="DejaVu Sans, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#332D29">Daohe Fashion · daohefashion.com</text>
+  <text x="812" y="709" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#6B5E53">dist/&lt;slug&gt;-zh.html (.daohe-article)</text>
+</svg>
