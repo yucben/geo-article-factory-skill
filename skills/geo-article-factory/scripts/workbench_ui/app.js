@@ -800,18 +800,68 @@ function switchStep(step) {
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
 }
 
+function articlesSignature(list) {
+  return (list || []).map((a) => [
+    a.slug,
+    a.site || '',
+    a.phase || '',
+    a.revision || '',
+    a.titles?.zh || a.titles?.en || '',
+    a.latest_scores?.zh?.mean_score ?? a.latest_scores?.en?.mean_score ?? '',
+  ].join('|')).join('\n');
+}
+
 function startRevisionPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(async () => {
-    if (document.hidden || !state.activeSlug || !state.detail) return;
+    if (document.hidden) return;
     try {
       const data = await api('/api/articles');
-      const cur = (data.articles || []).find((a) => a.slug === state.activeSlug);
-      if (cur && cur.revision !== state.detail.revision) {
-        $('#syncBanner').hidden = false;
+      const fresh = data.articles || [];
+      if (articlesSignature(fresh) !== articlesSignature(state.articles)) {
+        state.articles = fresh;
+        renderArticleList();
+        if (fresh.length === 0) {
+          $('#emptyState').hidden = false;
+          $('#workspaceView').hidden = true;
+        } else {
+          $('#emptyState').hidden = true;
+          $('#workspaceView').hidden = false;
+          if (!state.activeSlug || !fresh.some((a) => a.slug === state.activeSlug)) {
+            await selectArticle(fresh[0].slug);
+            return;
+          }
+        }
+      }
+      if (state.activeSlug && state.detail) {
+        const cur = fresh.find((a) => a.slug === state.activeSlug);
+        if (cur && cur.revision !== state.detail.revision) {
+          $('#syncBanner').hidden = false;
+        }
       }
     } catch {}
   }, 4000);
+}
+
+async function exportHtmlFolder() {
+  const btn = $('#btnExportHtmlFolder');
+  if (!btn || btn.disabled) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '导出中…';
+  try {
+    const res = await api('/api/export-html-folder', {
+      method: 'POST',
+      body: JSON.stringify({ site: state.siteFilter || 'all' }),
+    });
+    const shown = res.display_path || res.folder;
+    toast(`已导出 ${res.count} 份正式 HTML → ${shown}`);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
 }
 
 /* Wire Events */
@@ -821,6 +871,7 @@ function bindEvents() {
     state.siteFilter = e.target.value;
     renderArticleList();
   });
+  $('#btnExportHtmlFolder')?.addEventListener('click', exportHtmlFolder);
 
   $$('.step-tab').forEach((t) => t.addEventListener('click', () => switchStep(t.dataset.step)));
 

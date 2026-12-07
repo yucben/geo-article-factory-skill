@@ -140,6 +140,16 @@ html, body {
   padding-right: 2px;
 }
 
+.sidebar-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.btn-block {
+  width: 100%;
+  justify-content: center;
+}
+
 .article-item {
   width: 100%;
   text-align: left;

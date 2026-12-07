@@ -32,7 +32,8 @@ class WorkbenchServerTest(unittest.TestCase):
         self.ws = Path(self.tmp.name)
         self.kb = self.ws / "kb.md"
         self.kb.write_text("# Test KB\nVerified facts.\n", encoding="utf-8")
-        self.srv, self.token = workbench.create_server(self.ws, port=0)
+        self.export_dir = self.ws / "exports"
+        self.srv, self.token = workbench.create_server(self.ws, port=0, export_dir=str(self.export_dir))
         self.port = self.srv.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
@@ -233,6 +234,23 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(b"data:image/webp;base64,", html_bytes)
         self.assertIn(b"sumu-article", html_bytes)
+
+        # 9. Export compiled formal HTML folder (HTML only, filtered by site)
+        code, bad_site = self._req("POST", "/api/export-html-folder", {"site": "../escape"})
+        self.assertEqual(code, 400)
+        self.assertIn("Invalid site filter", bad_site["error"])
+
+        code, exp = self._req("POST", "/api/export-html-folder", {"site": "example-brand-cn"})
+        self.assertEqual(code, 200)
+        self.assertTrue(exp["ok"])
+        self.assertEqual(exp["count"], 1)
+        out_folder = Path(exp["folder"])
+        self.assertTrue(out_folder.is_dir())
+        exported_files = sorted(p.name for p in out_folder.iterdir())
+        self.assertEqual(exported_files, ["2026-12-04_wb-e2e-sumu-zh.html"])
+
+        code, empty_exp = self._req("POST", "/api/export-html-folder", {"site": "nonexistent-site"})
+        self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":

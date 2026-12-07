@@ -475,11 +475,48 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     }
 
 
+def resolve_export_root(workspace: Path, explicit_export_dir: str = "") -> Path:
+    if explicit_export_dir.strip():
+        root = Path(explicit_export_dir.strip()).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    home_desktop = Path.home() / "Desktop"
+    if home_desktop.is_dir() and os.access(home_desktop, os.W_OK):
+        return home_desktop.resolve()
+    wsl_users = Path("/mnt/c/Users")
+    if wsl_users.is_dir():
+        env_user = os.environ.get("USER") or ""
+        if env_user:
+            cand = wsl_users / env_user / "Desktop"
+            if cand.is_dir() and os.access(cand, os.W_OK):
+                return cand.resolve()
+        skip = {"All Users", "Default", "Default User", "Public", "desktop.ini"}
+        cands = [
+            p / "Desktop"
+            for p in sorted(wsl_users.iterdir())
+            if p.is_dir() and p.name not in skip and (p / "Desktop").is_dir() and os.access(p / "Desktop", os.W_OK)
+        ]
+        if len(cands) == 1:
+            return cands[0].resolve()
+    fallback = (workspace / "exports").resolve()
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def format_display_path(path: Path) -> str:
+    s = str(path)
+    m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", s)
+    if m:
+        return f"{m.group(1).upper()}:\\{m.group(2).replace('/', '\\')}"
+    return s
+
+
 def make_handler(
     workspace: Path,
     csrf_token: str,
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
+    export_dir: str = "",
 ):
     articles_root = (workspace / "articles").resolve()
     kb_root = (workspace / "knowledge-bases").resolve()
@@ -1179,6 +1216,61 @@ def make_handler(
                 })
                 return
 
+            if path == "/api/export-html-folder":
+                site_filter = str(body.get("site") or "all").strip()
+                if site_filter != "all" and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", site_filter):
+                    self._send_json({"error": f"Invalid site filter: {site_filter}"}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                html_items: list[tuple[str, Path]] = []
+                for p in sorted(articles_root.iterdir()):
+                    if not p.is_dir() or not (p / "state.json").is_file():
+                        continue
+                    st = read_json_if_exists(p / "state.json", {})
+                    art_site = str(st.get("site") or st.get("profile_id") or "")
+                    if site_filter != "all" and art_site != site_filter:
+                        continue
+                    dist_dir = p / "dist"
+                    if not dist_dir.is_dir():
+                        continue
+                    pub_date = re.sub(r"[^0-9-]", "", str(st.get("publish_date") or ""))
+                    for hf in sorted(dist_dir.glob("*.html")):
+                        if hf.is_file():
+                            out_name = f"{pub_date}_{hf.name}" if pub_date else hf.name
+                            html_items.append((out_name, hf))
+
+                if not html_items:
+                    self._send_json(
+                        {"error": "当前筛选下暂无已编译的正式 HTML，请先在步骤 4 编译正式版。"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                export_root = resolve_export_root(workspace, export_dir)
+                ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                folder_name = f"geo-html-{site_filter}-{ts}"
+                dest_dir = safe_resolve_child(export_root, folder_name)
+                dest_dir.mkdir(parents=True, exist_ok=True)
+
+                copied: list[str] = []
+                for out_name, src_html in html_items:
+                    safe_out = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(out_name).name)
+                    if not safe_out.endswith(".html"):
+                        continue
+                    dst_html = safe_resolve_child(dest_dir, safe_out)
+                    shutil.copy2(src_html, dst_html)
+                    copied.append(safe_out)
+
+                self._send_json({
+                    "ok": True,
+                    "site": site_filter,
+                    "folder": str(dest_dir),
+                    "display_path": format_display_path(dest_dir),
+                    "count": len(copied),
+                    "files": copied,
+                })
+                return
+
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
     return WorkbenchHandler
@@ -1204,9 +1296,10 @@ def create_server(
     csrf_token: str | None = None,
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
+    export_dir: str = "",
 ) -> tuple[ThreadingHTTPServer, str]:
     token = csrf_token or secrets.token_urlsafe(32)
-    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer)
+    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir)
     actual_port = port if port == 0 else find_free_port(port)
     srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
@@ -1219,10 +1312,17 @@ def main() -> int:
     parser.add_argument("--open", action="store_true", help="Open the workbench in your default browser")
     parser.add_argument("--cms-python-dir", default=os.environ.get("GEO_CMS_PYTHON_DIR", ""), help="Optional external CMS dir containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default=os.environ.get("GEO_CMS_TS_SANITIZER", ""), help="Optional external TS sanitizer path")
+    parser.add_argument("--export-dir", default=os.environ.get("GEO_EXPORT_DIR", ""), help="Optional export root directory (defaults to Desktop or workspace/exports)")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
-    srv, _ = create_server(ws, args.port, cms_python_dir=args.cms_python_dir, cms_ts_sanitizer=args.cms_ts_sanitizer)
+    srv, _ = create_server(
+        ws,
+        args.port,
+        cms_python_dir=args.cms_python_dir,
+        cms_ts_sanitizer=args.cms_ts_sanitizer,
+        export_dir=args.export_dir,
+    )
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"GEO Article Factory Workbench running at {url}")
     print(f"Workspace: {ws}")
