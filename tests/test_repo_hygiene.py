@@ -186,7 +186,9 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertNotEqual(b_proc.returncode, 0)
-                self.assertIn(str(standalone.resolve()), b_proc.stderr)
+                m_prefix = re.search(r'npm --prefix "([^"]+)"', b_proc.stderr)
+                self.assertIsNotNone(m_prefix, f"Expected npm --prefix hint in stderr: {b_proc.stderr}")
+                self.assertEqual(Path(m_prefix.group(1)).resolve(), standalone.resolve())
                 self.assertNotIn("skill repo root", b_proc.stderr)
 
     def test_cp1252_console_utf8_resilience(self) -> None:
@@ -228,11 +230,15 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         for pf in py_files:
             src = pf.read_text(encoding="utf-8")
             tree = ast.parse(src, filename=str(pf))
+            # On Python < 3.12, ast.parse itself already rejects backslashes in f-string expressions.
+            # On Python >= 3.12 (PEP 701), check each FormattedValue expression span explicitly.
+            if sys.version_info < (3, 12):
+                continue
             for node in ast.walk(tree):
                 if isinstance(node, ast.JoinedStr):
                     for val in node.values:
                         if isinstance(val, ast.FormattedValue):
-                            seg = ast.get_source_segment(src, val) or ""
+                            seg = ast.get_source_segment(src, val.value) or ""
                             self.assertNotIn(
                                 "\\",
                                 seg,

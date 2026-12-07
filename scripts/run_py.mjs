@@ -14,8 +14,8 @@ if (!args.length) {
 const candidates =
   process.platform === 'win32'
     ? [
-        ['py', ['-3']],
         ['python', []],
+        ['py', ['-3']],
         ['python3', []],
       ]
     : [
