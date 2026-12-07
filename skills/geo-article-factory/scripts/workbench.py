@@ -44,12 +44,20 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
 from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
+from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
+
+configure_utf8_stdio()
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -251,7 +259,7 @@ def check_node_deps(workspace: Path | None = None) -> dict:
         "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
         "console.log(JSON.stringify({ node_available: true, sharp_ok: sharp, markdown_it_ok: mdit }));\n"
     )
-    proc = subprocess.run([node_bin, "--input-type=module", "-e", probe], capture_output=True, text=True, check=False)
+    proc = run_utf8([node_bin, "--input-type=module", "-e", probe], timeout=15)
     if proc.returncode != 0:
         return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
     try:
@@ -891,13 +899,10 @@ def make_handler(
                         "dependencies": {"markdown-it": "^14.1.0", "sharp": "^0.34.0"},
                     }, indent=2) + "\n")
                 try:
-                    proc = subprocess.run(
+                    proc = run_utf8(
                         [npm_bin, "install", "--no-audit", "--no-fund"],
-                        cwd=str(SKILL_DIR),
-                        capture_output=True,
-                        text=True,
+                        cwd=SKILL_DIR,
                         timeout=180,
-                        check=False,
                     )
                 except subprocess.TimeoutExpired:
                     self._send_json({"ok": False, "error": "npm install 超时（180s），请检查网络或配置 npm 镜像源后重试。"}, HTTPStatus.GATEWAY_TIMEOUT)
@@ -973,7 +978,7 @@ def make_handler(
                     cmd.extend(["--redline", r])
                 if body.get("force"):
                     cmd.append("--force")
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1027,7 +1032,7 @@ def make_handler(
                     cmd.extend(["--kb", kb_path])
                 if en_title:
                     cmd.extend(["--en-title", en_title])
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "init_article failed"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1139,7 +1144,7 @@ def make_handler(
                         "output": "",
                     })
                     return
-                proc = subprocess.run([cdc_bin, str(dp)], capture_output=True, text=True, check=False)
+                proc = run_utf8([cdc_bin, str(dp)])
                 out = (proc.stdout + "\n" + proc.stderr).strip()
                 self._send_json({
                     "available": True,
@@ -1156,10 +1161,9 @@ def make_handler(
                     return
                 lang = str(body.get("lang") or "zh")
                 rnd = int(body.get("round") or 1)
-                proc = subprocess.run(
+                proc = run_utf8(
                     [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
                      "--article-dir", str(d), "--lang", lang, "--round", str(rnd), "--mode", "prompt-only"],
-                    capture_output=True, text=True, check=False,
                 )
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
@@ -1204,7 +1208,7 @@ def make_handler(
                     "--article-dir", str(d), "--lang", lang, "--round", str(rnd),
                     "--mode", "ingest", "--review-mode", review_mode, "--report", *rep_paths,
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "Failed to parse JSON score block"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1224,9 +1228,8 @@ def make_handler(
                 if not node_bin:
                     self._send_json({"error": "Node.js not found in PATH"}, HTTPStatus.BAD_REQUEST)
                     return
-                b_proc = subprocess.run(
+                b_proc = run_utf8(
                     [node_bin, str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(d), "--mode", mode],
-                    capture_output=True, text=True, check=False,
                 )
                 if b_proc.returncode != 0:
                     self._send_json({"ok": False, "stage": "build", "error": b_proc.stderr.strip() or b_proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
@@ -1239,7 +1242,7 @@ def make_handler(
                         v_cmd.extend(["--cms-python-dir", cms_python_dir])
                     if cms_ts_sanitizer:
                         v_cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
-                    v_proc = subprocess.run(v_cmd, capture_output=True, text=True, check=False)
+                    v_proc = run_utf8(v_cmd)
                     try:
                         verify_out = json.loads(v_proc.stdout)
                     except json.JSONDecodeError:
@@ -1330,14 +1333,29 @@ def create_server(
 def _workspace_startup_lock(workspace: Path):
     lock_file = workspace / ".geo-workbench.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    with lock_file.open("a+", encoding="utf-8") as fh:
+    with lock_file.open("a+b") as fh:
+        locked_win = False
         if fcntl is not None:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            locked_win = True
         try:
             yield
         finally:
             if fcntl is not None:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            elif locked_win and msvcrt is not None:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 def open_browser_url(url: str) -> bool:
@@ -1436,8 +1454,8 @@ def ensure_running_workbench(
                 stdout=log_f,
                 stderr=log_f,
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                close_fds=True,
+                env=utf8_env(),
+                **detached_popen_kwargs(),
             )
 
         deadline = time.monotonic() + 8.0

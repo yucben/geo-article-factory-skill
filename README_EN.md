@@ -1,66 +1,88 @@
 # GEO Article Factory Skill
 
-**A generic, plug-and-play two-phase Agent Skill that turns any knowledge-base Markdown file into a self-contained Base64 WebP static GEO HTML article—driven by reusable Site Profiles with zero hardcoded business logic.**
+**A generic, plug-and-play two-phase GEO article production workflow, standalone Markdown + Images to Base64 HTML converter, local workbench, and host-agnostic CMS publisher skill—cross-platform (Linux / macOS / WSL / Windows) and compatible with Claude Code, Codex, Cursor, Antigravity, WorkBuddy, OpenClaw, and any Agent Skills host.**
 
-[中文说明](README.md) · [SKILL.md](skills/geo-article-factory/SKILL.md) · [Site Profiles Guide](skills/geo-article-factory/references/site-profiles.md) · [GEO Rubric](skills/geo-article-factory/references/geo-rubric.md)
+[中文说明](README.md) · [Core SKILL.md](skills/geo-article-factory/SKILL.md) · [Companion CMS Publisher](skills/geo-cms-publisher/SKILL.md) · [Install & Host Adaptation](skills/geo-article-factory/references/installation-and-hosts.md) · [Site Profiles Guide](skills/geo-article-factory/references/site-profiles.md) · [GEO Rubric](skills/geo-article-factory/references/geo-rubric.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
 
-## Plug-and-Play Site Profile Architecture
+## Core Capabilities
 
-Zero company-specific or industry-specific code lives in this repository. Onboard any website, SaaS product, manufacturer, or consumer brand in 3 minutes by adding `profiles/<site-id>/profile.json` (+ optional `editorial-guide.md`) inside your workspace:
+Zero company-specific, industry-specific, or single-vendor host logic lives in this repository. It ships **two focused skills**:
 
-- **Clean Open-Source / Private Separation**: The public repo ships two generic starter profiles (`example-b2b-bilingual` and `example-brand-cn`). Your real business profiles live in `<workspace>/profiles/<site-id>/` and automatically override or extend built-in profiles at runtime.
-- **3-Minute Onboarding (`init_profile.py` or Workbench `+ Site`)**: Point to a domain and a `.md` knowledge base; the generator automatically extracts primary-domain verified URLs into the link allowlist and writes a ready-to-run profile with your chosen theme preset (`warm-editorial`, `olive-gold`, `modern-slate`).
-- **Single-File Base64 WebP Static HTML**: Every build compiles into a self-contained `.html` file with WebP-compressed photography, 192-DPI rasterized SVG diagrams, scoped `--gf-*` CSS custom properties, and automatic size-budget protection—ready to paste or import into any CMS.
+1. **`skills/geo-article-factory`**:
+   - **Self-Contained Project Folders (Zero Symlinks)**: Each website lives under `<workspace>/profiles/<site-id>/` with `profile.json`, `editorial-guide.md`, `publish-guide.md`, `sitemap-links.json`, `knowledge-base/`, `assets/asset-library.json`, and `batches/`. Private machine paths live in `<workspace>/.geo-factory-local.json`.
+   - **Fast-Path Direct Converter (`convert_md_to_html.py`)**: Already have a finished `.md` file + local images? Compile directly to a verified Base64 WebP static HTML file with zero `state.json` or project setup.
+   - **Two-Phase GEO Engine + Zero-404 Batch Interlinking**: Sitemap sync (`sync_sitemap.py`), cluster planning (`init_batch.py` with `same_day_mesh` vs `staggered_dag`), deterministic pre-review lint (`pre_review_lint.py`), multi-vendor blind scoring with SHA-256 anti-stale locks (`run_panel_review.py`), deterministic asset CLI (`asset_tool.mjs`), Base64 WebP HTML build (`build_html.mjs`), contract gate (`verify_html.py`), publish bundler (`export_publish_bundle.py`), and on-demand live audit (`audit_site_links.py`).
+   - **One-Command Environment Probe (`doctor.py`)**: Detects OS/WSL, Python/Node versions, `sharp` + `markdown-it` readiness, `check-defensive-copy`, multi-vendor review tier, and available browser drivers—plus `--install-deps --write-local` for zero-guesswork setup.
+2. **`skills/geo-cms-publisher`**:
+   - Reads verified `<bundle-dir>/publish-manifest.json` + `.html` files and uploads/publishes verbatim `title`, `slug`, `publish_date`, and `lang` into any CMS backend.
+   - Host-agnostic browser driver selection: Playwright MCP, Chrome DevTools MCP, host built-in browser, `ego-browser`, or guided manual fallback. Never hardcodes credentials and never blocks on immediate live HTTP polling.
 
 ---
 
-## What It Automates
+## Workflow Overview
 
 ![GEO Article Factory Two-Phase Human-in-the-Loop Workflow](docs/assets/workflow-architecture-en.svg)
 
-### Phase 1: Fact Lock → Anti-Defensive Gate → Multi-Vendor Blind Scoring → Preview & Visual Brief
-1. **Locked Fact Sheet (`fact-sheet.md`)**: Extracts only verified figures, certifications, specs, timelines, and allowlisted site URLs before drafting.
-2. **Two-Pass Drafting + Anti-Defensive Check**: Writes Answer-First practitioner copy isolated from negative prohibition lists, then runs `check-defensive-copy` (paired with [anti-defensive-copy-skill](https://github.com/yucben/anti-defensive-copy-skill)) to `0 ERROR`.
-3. **Multi-Vendor Blind Review Loop**:
-   - Injects the active profile's compliance redlines and terminology locks into a neutral `blind-prompt.md` (author model and prior scores stripped) for independent scoring by ≥2 different vendor models (`factual_fidelity` 25 / `geo_extractability` 30 / `conversion_clarity` 25 / `operator_clarity` 20).
-   - Iterates up to 3 rounds targeting **≥85.0** (falls back to **≥80.0** after round 3, always requiring `factual_fidelity >= 22/25` and zero `p0_blockers`), followed by a second anti-defensive check.
-   - For bilingual profiles (`languages: ["zh", "en"]`), localizes `draft.en.md` from the finalized Chinese draft + shared `fact-sheet.md` and verifies it independently.
-4. **Human Asset Breakpoint**: Outputs `assets/image-brief.md`, editable static `.svg` flowcharts, and a local `preview/index.html` with explicit placeholders for human-supplied photography.
+### Fast-Path: Existing Markdown + Local Images → Static Base64 HTML
 
-### Phase 2: Deterministic WebP/SVG Compilation → Contract Verification
-5. **Deterministic HTML Builder (`build_html.mjs`)**: Compresses photos (longest edge ≤1800px, never upscaling) to WebP, rasterizes `.svg` flowcharts at 192 DPI to WebP (preventing CMS `<svg>` rejections and silent SVG attribute stripping), embeds full Base64 data URIs, scopes CSS under the profile's `container_class`, wraps tables for horizontal scroll, and enforces configurable size budgets (default 1.90 MB safe / 2 MiB hard cap).
-6. **Objective Contract Verifier (`verify_html.py`)**: Validates H1, publish date `<time>`, Base64 WebP images with `alt`, resolved `#anchor` links, profile allowlisted URLs, zero `<script>`/`<iframe>`/`<svg>`/external fetches, and size caps offline—with optional hooks (`--cms-python-dir` / `--cms-ts-sanitizer`) for local CMS sanitizers.
+```bash
+python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
+  --md path/to/article.md \
+  --images-dir path/to/images \
+  --theme emerald-clean \
+  --out dist/article.html
+```
+
+*(On native Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
+
+### Two-Phase Production Flow
+- **Phase 1**: Auto-open workbench (`workbench.py --ensure-running --open`) → refresh `sitemap-links.json` (`sync_sitemap.py`) → initialize single/batch workspace (`init_article.py` / `init_batch.py`) & verbatim `fact-sheet.md` → two-pass draft → deterministic lint (`pre_review_lint.py`) → multi-vendor blind review loop (`≥85.0` target, `≥80.0` round-3 fallback, SHA-256 anti-stale lock) → visual ingest (`asset_tool.mjs`) & local `preview/index.html` breakpoint.
+- **Phase 2**: Deterministic Base64 WebP HTML build (`build_html.mjs`, 192-DPI SVG rasterization, scoped `--gf-*` CSS, automatic byte-budget guard) → hard contract verification (`verify_html.py --require-review-gate`) → clean bundle export (`export_publish_bundle.py`) → optional CMS publishing via `geo-cms-publisher` and on-demand `audit_site_links.py`.
 
 ---
 
-## Quick Setup & Automatic Host Adaptation (WorkBuddy / Any Agent)
+## Quick Installation (3 Official Paths)
 
-Paste the prompt below directly to your agent (WorkBuddy, Cursor, Claude Code, Codex, or Antigravity). It will read **First-Time Installation & Host Adaptation** inside [SKILL.md](skills/geo-article-factory/SKILL.md), install dependencies, probe available cross-vendor review paths (Tier A `herdr-orch` → Tier B host multi-model subagents → Tier C local external CLI/API → Tier D human relay / explicit `single_vendor_fallback`), save `.geo-factory-local.json`, and run the test suite:
+Prerequisites: **Python 3.9+** and **Node.js 18+ LTS** (Node.js 22.6+ if using optional `--cms-ts-sanitizer` TypeScript hooks).
 
-```text
-Install and adapt this GEO article production skill for my workspace: https://github.com/yucben/geo-article-factory-skill
-Also install the companion anti-defensive-copy CLI: https://github.com/yucben/anti-defensive-copy-skill
-
-Follow the "First-Time Installation & Host Adaptation" section in skills/geo-article-factory/SKILL.md:
-1. Clone the repo, run `npm install`, and register `skills/geo-article-factory` in this workspace's skills directory.
-2. Probe which multi-vendor review path works in my current host (host multi-model subagents, local external model CLIs/APIs, or prompt-only human relay), save the chosen tier to `.geo-factory-local.json`, and never assume unavailable orchestrators.
-3. Run `python3 -m unittest discover -s tests -v` and report the active review tier and article input format.
-```
-
-Manual setup (**Python 3.9+** and **Node.js 18+**):
+### Option 1: Universal CLI (`npx skills` — Claude Code, Cursor, Codex, Antigravity, OpenCode, etc.)
 
 ```bash
-git clone https://github.com/yucben/geo-article-factory-skill.git
-cd geo-article-factory-skill
-npm install
-python3 -m unittest discover -s tests -v
+npx skills add yucben/geo-article-factory-skill
+python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 ```
 
-Onboard a new site in one command:
+### Option 2: Claude Code Plugin Marketplace
+
+```text
+/plugin marketplace add yucben/geo-article-factory-skill
+/plugin install geo-article-factory@geo-article-factory-marketplace
+```
+
+Then run `doctor.py --workspace . --install-deps --write-local` once to install `sharp` and `markdown-it` inside the skill folder.
+
+### Option 3: Copy-Paste Prompt (WorkBuddy / Cindy / Fresh Machine)
+
+See [prompts/install-and-adapt-prompt-en.txt](prompts/install-and-adapt-prompt-en.txt) (or [prompts/install-and-adapt-prompt-zh.txt](prompts/install-and-adapt-prompt-zh.txt)):
+
+```text
+Please install and adapt this generic GEO Article Factory skill repo for my current environment:
+https://github.com/yucben/geo-article-factory-skill
+(Optional recommended companion CLI: https://github.com/yucben/anti-defensive-copy-skill)
+
+Follow skills/geo-article-factory/references/installation-and-hosts.md:
+1. Install both skills/geo-article-factory and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
+2. Run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` (use `python` or `py -3` on Windows if needed) to verify Python/Node, install sharp + markdown-it inside the skill folder, detect multi-vendor review & browser publishing capabilities, and initialize `.geo-factory-local.json`.
+3. Report the detected review tier, whether `check-defensive-copy` is installed, how to convert Markdown + images directly to HTML (`convert_md_to_html.py`), how to onboard my first site profile (`init_profile.py`), and launch the local workbench.
+```
+
+---
+
+## Onboard a Project & Launch Workbench
 
 ```bash
 python3 skills/geo-article-factory/scripts/init_profile.py \
@@ -71,19 +93,17 @@ python3 skills/geo-article-factory/scripts/init_profile.py \
   --languages zh,en \
   --theme-preset modern-slate \
   --kb path/to/my-brand-kb.md
-```
 
-## Companion Local Workbench UI
-
-Launch the zero-extra-dependency local editorial workbench (Python 3 stdlib backend + build-free modern UI, strictly bound to `127.0.0.1` with Host/Origin/CSRF guards and SHA-256 optimistic locking):
-
-```bash
-python3 skills/geo-article-factory/scripts/workbench.py --workspace . --open
-# or
+python3 skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-running --open
+# Or from a cloned repo root:
 npm run workbench
 ```
 
-Includes dynamic Site Profile creation (`+ Site`), native `.md` knowledge base file picker (uploads into `<workspace>/knowledge-bases/` and auto-selects), `.xlsx`/`.csv` title-bank import, side-by-side `fact-sheet.md` editing, `check-defensive-copy` triggers, 4-dimension review progress bars + manual blind-review relay drawer, drag-and-drop asset slots (with backups in `assets/raw/`), desktop & 375px mobile sandboxed `<iframe>` preview, and one-click HTML copy/download.
+## Run Tests
+
+```bash
+npm test
+```
 
 ## License
 

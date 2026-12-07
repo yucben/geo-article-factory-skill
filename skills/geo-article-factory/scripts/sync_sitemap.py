@@ -23,6 +23,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from net_safety import safe_urlopen, validate_http_url  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
+
+configure_utf8_stdio()
 
 ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|ico|pdf|xml|zip|css|js|woff2?)$", re.I)
 DEFAULT_ARTICLE_SLUG_RE = re.compile(r"/(?:guides|news|blog|articles)/([a-z0-9][a-z0-9-]{1,120})/?$", re.I)

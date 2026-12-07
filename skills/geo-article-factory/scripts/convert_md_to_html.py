@@ -26,6 +26,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from init_profile import THEME_PRESETS  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks, validate_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
+
+configure_utf8_stdio()
 from verify_html import audit_file  # noqa: E402
 
 MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
@@ -209,7 +212,7 @@ def main() -> int:
         }
         (art_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        proc = subprocess.run(
+        proc = run_utf8(
             [
                 node_bin,
                 str(SCRIPTS_DIR / "build_html.mjs"),
@@ -218,9 +221,6 @@ def main() -> int:
                 "--lang", lang,
                 "--profile-path", str(ephemeral_profile),
             ],
-            capture_output=True,
-            text=True,
-            check=False,
         )
         if proc.returncode != 0:
             print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)

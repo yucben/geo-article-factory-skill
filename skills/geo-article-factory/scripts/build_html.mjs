@@ -33,8 +33,9 @@ function loadLocalDeps() {
     if (sharp && MarkdownIt) break;
   }
   if (!sharp || !MarkdownIt) {
+    const skillDir = path.resolve(__dirname, '..');
     throw new Error(
-      'Missing Node dependencies "sharp" and/or "markdown-it". Run `npm install` in the skill repo root (or set GEO_FACTORY_NODE_PKG).'
+      `Missing Node dependencies "sharp" and/or "markdown-it". Install them inside the skill directory:\n  npm --prefix "${skillDir}" install --no-audit --no-fund\n(Or set GEO_FACTORY_NODE_PKG to a package.json containing sharp and markdown-it.)`
     );
   }
   return { sharp, MarkdownIt };

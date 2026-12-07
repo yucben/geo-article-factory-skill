@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Cross-agent packaging, cross-OS UTF-8 resilience, clean-room install, and doc/CI hygiene tests."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILLS_ROOT = REPO_ROOT / "skills"
+GEO_SKILL = SKILLS_ROOT / "geo-article-factory"
+SCRIPTS = GEO_SKILL / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from runtime_env import detached_popen_kwargs  # noqa: E402
+import verify_html  # noqa: E402
+
+
+class RepoHygieneAndCompatTests(unittest.TestCase):
+    def test_agentskills_frontmatter_contract(self) -> None:
+        skill_files = sorted(SKILLS_ROOT.glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(skill_files), 2)
+        for sf in skill_files:
+            txt = sf.read_text(encoding="utf-8")
+            m = re.match(r"^---\n(.*?)\n---\n", txt, re.S)
+            self.assertIsNotNone(m, f"Missing YAML frontmatter in {sf}")
+            fm = m.group(1)
+
+            name_m = re.search(r"^name:\s*(.+)$", fm, re.M)
+            self.assertIsNotNone(name_m, f"Missing name in {sf}")
+            name = name_m.group(1).strip()
+            self.assertEqual(name, sf.parent.name, f"name must match folder name in {sf}")
+            self.assertRegex(name, r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+
+            desc_m = re.search(r"^description:\s*(.+?)(?=\n[a-zA-Z0-9_-]+:|\Z)", fm, re.M | re.S)
+            self.assertIsNotNone(desc_m, f"Missing description in {sf}")
+            desc_val = re.sub(r"\s+", " ", desc_m.group(1).lstrip(">|- ")).strip()
+            self.assertGreater(len(desc_val), 20)
+            self.assertLessEqual(len(desc_val), 1024)
+
+            compat_m = re.search(r"^compatibility:\s*(.+?)(?=\n[a-zA-Z0-9_-]+:|\Z)", fm, re.M | re.S)
+            self.assertIsNotNone(compat_m, f"Missing compatibility field in {sf}")
+            compat_val = re.sub(r"\s+", " ", compat_m.group(1).lstrip(">|- ")).strip()
+            self.assertGreater(len(compat_val), 10)
+            self.assertLessEqual(len(compat_val), 500)
+
+        # geo-cms-publisher must remain host-agnostic in its discovery description
+        pub_txt = (SKILLS_ROOT / "geo-cms-publisher" / "SKILL.md").read_text(encoding="utf-8")
+        pub_fm = re.match(r"^---\n(.*?)\n---\n", pub_txt, re.S).group(1)
+        self.assertIn("Host-agnostic", pub_fm)
+
+    def test_claude_plugin_manifests_valid(self) -> None:
+        plugin_path = REPO_ROOT / ".claude-plugin" / "plugin.json"
+        market_path = REPO_ROOT / ".claude-plugin" / "marketplace.json"
+        self.assertTrue(plugin_path.is_file())
+        self.assertTrue(market_path.is_file())
+
+        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+        self.assertEqual(plugin.get("name"), "geo-article-factory")
+        skills_rel = plugin.get("skills", "")
+        self.assertTrue((REPO_ROOT / skills_rel).is_dir())
+
+        market = json.loads(market_path.read_text(encoding="utf-8"))
+        self.assertTrue(market.get("plugins"))
+        self.assertEqual(market["plugins"][0].get("name"), "geo-article-factory")
+
+    def test_docs_links_and_prompts_not_stale(self) -> None:
+        docs = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "README_EN.md",
+            REPO_ROOT / "prompts" / "install-and-adapt-prompt-zh.txt",
+            REPO_ROOT / "prompts" / "install-and-adapt-prompt-en.txt",
+            GEO_SKILL / "SKILL.md",
+            GEO_SKILL / "references" / "installation-and-hosts.md",
+            GEO_SKILL / "references" / "site-profiles.md",
+            GEO_SKILL / "references" / "geo-rubric.md",
+            GEO_SKILL / "references" / "visuals-and-svg.md",
+            SKILLS_ROOT / "geo-cms-publisher" / "SKILL.md",
+        ]
+        skill_md = (GEO_SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for f in docs:
+            self.assertTrue(f.is_file(), f"Missing doc {f}")
+            txt = f.read_text(encoding="utf-8")
+            # No stale pointer to removed SKILL.md section
+            if "First-Time Installation & Host Adaptation" in txt:
+                self.assertIn("First-Time Installation & Host Adaptation", skill_md, f"Stale section pointer in {f}")
+            # Verify all relative markdown links resolve to real files
+            for m in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", txt):
+                target = m.group(1).strip()
+                if target.startswith(("http://", "https://", "#", "mailto:")):
+                    continue
+                resolved = (f.parent / target.split("#")[0]).resolve()
+                self.assertTrue(resolved.exists(), f"Broken link {target!r} in {f}")
+
+        # Install prompts must point to installation-and-hosts.md and forbid symlinks
+        for pf in [
+            REPO_ROOT / "prompts" / "install-and-adapt-prompt-zh.txt",
+            REPO_ROOT / "prompts" / "install-and-adapt-prompt-en.txt",
+        ]:
+            ptxt = pf.read_text(encoding="utf-8")
+            self.assertIn("references/installation-and-hosts.md", ptxt)
+            self.assertIn("doctor.py", ptxt)
+
+    def test_ci_matrix_and_package_scripts_cross_os(self) -> None:
+        ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for runner in ("ubuntu-latest", "macos-latest", "windows-latest"):
+            self.assertIn(runner, ci_txt)
+        # Dynamic py_compile glob covers all scripts automatically
+        self.assertIn("glob('*.py')", ci_txt)
+        self.assertIn("scripts/*.mjs", ci_txt)
+
+        pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        for name, cmd in (pkg.get("scripts") or {}).items():
+            self.assertNotIn("python3", cmd, f"package.json script {name!r} should use cross-OS run_py.mjs, not hardcoded python3")
+
+    def test_doctor_and_cleanroom_standalone_skill_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            standalone = root / "isolated_skills" / "geo-article-factory"
+            shutil.copytree(
+                GEO_SKILL,
+                standalone,
+                ignore=shutil.ignore_patterns("node_modules", "__pycache__"),
+            )
+            ws = root / "workspace"
+            ws.mkdir()
+
+            # 1. doctor.py reports missing sharp/markdown-it cleanly with exact skill_dir install command
+            proc = subprocess.run(
+                [sys.executable, str(standalone / "scripts" / "doctor.py"), "--workspace", str(ws), "--write-local"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            data = json.loads(proc.stdout)
+            self.assertEqual(Path(data["skill_dir"]).resolve(), standalone.resolve())
+            self.assertFalse(data["node"]["sharp_ok"])
+            self.assertIn(str(standalone.resolve()), data["node"]["install_cmd"])
+            self.assertTrue((ws / ".geo-factory-local.json").is_file())
+
+            # 2. build_html.mjs missing-dep error must point to the standalone skill dir, never "skill repo root"
+            node_bin = shutil.which("node")
+            if node_bin:
+                b_proc = subprocess.run(
+                    [node_bin, str(standalone / "scripts" / "build_html.mjs"), "--article-dir", str(ws)],
+                    cwd=str(ws),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertNotEqual(b_proc.returncode, 0)
+                self.assertIn(str(standalone.resolve()), b_proc.stderr)
+                self.assertNotIn("skill repo root", b_proc.stderr)
+
+    def test_cp1252_console_utf8_resilience(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "中文工作区"
+            ws.mkdir()
+            kb = ws / "知识库.md"
+            kb.write_text("# 品牌知识库\n\n官网：https://example.com/guide/\n", encoding="utf-8")
+
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "cp1252"
+            env["PYTHONUTF8"] = "0"
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "cn-brand",
+                    "--name", "中文品牌•旗舰",
+                    "--site-url", "https://example.com/",
+                    "--languages", "zh",
+                    "--kb", str(kb),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"init_profile crashed under cp1252: {proc.stderr}")
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["profile_id"], "cn-brand")
+
+    def test_ts_cms_hook_node_version_guard_and_detached_kwargs(self) -> None:
+        kwargs = detached_popen_kwargs()
+        if os.name == "nt":
+            self.assertIn("creationflags", kwargs)
+            self.assertNotIn("start_new_session", kwargs)
+        else:
+            self.assertTrue(kwargs.get("start_new_session"))
+
+        # Simulate Node 20.11.0 (< 22.6) when invoking TS sanitizer hook
+        orig_parse = verify_html.parse_node_version
+        orig_which = verify_html.shutil.which
+        try:
+            verify_html.shutil.which = lambda _: "/usr/bin/node"  # type: ignore[assignment]
+            verify_html.parse_node_version = lambda _=None: ((20, 11, 0), "20.11.0")  # type: ignore[assignment]
+            res = verify_html.run_ts_cms_hook(Path("/tmp/a.html"), Path("/tmp/s.ts"))
+            self.assertFalse(res["valid"])
+            self.assertIn("22.6+", res["error"])
+        finally:
+            verify_html.parse_node_version = orig_parse
+            verify_html.shutil.which = orig_which
+
+
+if __name__ == "__main__":
+    unittest.main()

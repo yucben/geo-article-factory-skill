@@ -1,0 +1,13 @@
+{
+  "name": "geo-article-factory-marketplace",
+  "owner": {
+    "name": "yucben"
+  },
+  "plugins": [
+    {
+      "name": "geo-article-factory",
+      "source": "./",
+      "description": "Generic profile-driven GEO article production engine, standalone Markdown + Images to Base64 HTML converter, and host-agnostic CMS publisher skill."
+    }
+  ]
+}

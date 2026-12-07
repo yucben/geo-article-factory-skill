@@ -33,7 +33,10 @@ function loadSharp() {
       return createRequire(pkg)('sharp');
     } catch {}
   }
-  throw new Error('Missing Node dependency "sharp". Run `npm install` inside the geo-article-factory skill directory.');
+  const skillDir = path.resolve(__dirname, '..');
+  throw new Error(
+    `Missing Node dependency "sharp". Install it inside the skill directory:\n  npm --prefix "${skillDir}" install --no-audit --no-fund`
+  );
 }
 
 function parseFlags(argv) {

@@ -19,6 +19,9 @@ import xml.etree.ElementTree as ET
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from profile_loader import PROFILE_ID_RE, save_site_local_hooks, validate_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
+
+configure_utf8_stdio()
 
 ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|ico|pdf|xml|zip|css|js|woff2?)$", re.I)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif"}
