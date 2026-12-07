@@ -138,6 +138,7 @@ function renderProfileSelectors() {
     ...state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`),
   ].join('');
   filterSel.value = state.profiles.some((p) => p.id === prevFilter) ? prevFilter : 'all';
+  renderSiteKbMeta();
 
   const newSiteSel = $('#newSite');
   const prevSite = newSiteSel.value;
@@ -150,6 +151,28 @@ function renderProfileSelectors() {
     newSiteSel.value = prevSite;
   }
   syncNewModalByProfile();
+}
+
+function renderSiteKbMeta() {
+  const el = $('#profileKbMeta');
+  if (!el) return;
+  if (!state.siteFilter || state.siteFilter === 'all') {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  const prof = profileById(state.siteFilter);
+  const info = prof?.default_kb_info;
+  if (!info || !info.name) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.hidden = false;
+  el.title = info.path || '';
+  el.textContent = info.exists
+    ? `知识库：${info.name}（更新 ${info.mtime}）`
+    : `知识库：${info.name}（未找到）`;
 }
 
 function renderKbSelects() {
@@ -869,6 +892,7 @@ function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
   $('#selSiteFilter').addEventListener('change', (e) => {
     state.siteFilter = e.target.value;
+    renderSiteKbMeta();
     renderArticleList();
   });
   $('#btnExportHtmlFolder')?.addEventListener('click', exportHtmlFolder);

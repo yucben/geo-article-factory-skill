@@ -256,6 +256,750 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             ).stdout)
             self.assertEqual(out3["decision"], "pass_fallback_80")
 
+    def test_pre_review_lint_terminology_svg_and_bilingual_urls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# DualTech KB\nhttps://dualtech.example/zh/about/\nhttps://dualtech.example/about/\n", encoding="utf-8")
+
+            p_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "dualtech",
+                    "--name", "DualTech",
+                    "--site-url", "https://dualtech.example/",
+                    "--languages", "zh,en",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            prof_path = Path(json.loads(p_init.stdout)["profile_path"])
+            prof = json.loads(prof_path.read_text(encoding="utf-8"))
+            prof["verified_links"] = [
+                "https://dualtech.example/zh/about/",
+                "https://dualtech.example/about/",
+                "https://partner.example/",
+            ]
+            prof["terminology_rules"] = [
+                {"pattern": r"年产(?![能])", "expect": "年产能", "langs": ["zh"], "note": "区分产能与实际产量"},
+                {"pattern": r"FDA\s+approved", "expect": "FDA facility registration", "langs": ["en"]},
+            ]
+            prof["lang_url_rules"] = {
+                "zh": {"require_path_prefix": "/zh/", "exempt_hosts": ["partner.example"]},
+                "en": {"forbid_path_prefix": "/zh/", "exempt_hosts": ["partner.example"]},
+            }
+            prof_path.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "dualtech",
+                    "--slug", "dualtech-lint-check",
+                    "--title", "双语门禁测试",
+                    "--en-title", "Bilingual Lint Check",
+                    "--date", "2026-12-07",
+                    "--purpose", "Verify pre-review lint",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            bad_svg_zh = SAMPLE_SVG.replace("Workflow Diagram", "工厂年产 500 万件流程")
+            bad_svg_en = SAMPLE_SVG.replace("Workflow Diagram", "FDA approved plant")
+            (art / "assets" / "flow-zh.svg").write_text(bad_svg_zh, encoding="utf-8")
+            (art / "assets" / "flow-en.svg").write_text(bad_svg_en, encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产实拍图"}]}),
+                encoding="utf-8",
+            )
+            cluster_file = ws / "cluster-links.json"
+            cluster_file.write_text(json.dumps({
+                "required_by_slug": {
+                    "dualtech-lint-check": {
+                        "zh": ["https://dualtech.example/zh/guides/sibling/"],
+                        "en": ["https://dualtech.example/guides/sibling/"],
+                    }
+                }
+            }), encoding="utf-8")
+
+            # Introduce terminology violations + bilingual URL leak + missing sibling link
+            (art / "draft.zh.md").write_text(
+                "# 双语门禁测试\n\n工厂年产 500 万件。见[英文页错链](https://dualtech.example/about/)与[合作站](https://partner.example/)。\n\n"
+                "![图](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            (art / "draft.en.md").write_text(
+                "# Bilingual Lint Check\n\nSee [Wrong ZH Link](https://dualtech.example/zh/about/).\n\n"
+                "![Diagram](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+
+            lint_bad = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"),
+                    "--article-dir", str(art),
+                    "--cluster-links", str(cluster_file),
+                    "--skip-defensive-copy",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            bad_out = json.loads(lint_bad.stdout)
+            self.assertFalse(bad_out["all_passed"])
+            zh_errs = "\n".join(bad_out["reports"][0]["errors"])
+            en_errs = "\n".join(bad_out["reports"][1]["errors"])
+            self.assertIn("draft.zh.md", zh_errs)
+            self.assertIn("svg:assets/flow-zh.svg", zh_errs)
+            self.assertIn("image-caption:flow", zh_errs)
+            self.assertIn("Bilingual URL isolation (zh)", zh_errs)
+            self.assertIn("Missing required cluster sibling link", zh_errs)
+            self.assertIn("svg:assets/flow-en.svg", en_errs)
+            self.assertIn("Bilingual URL isolation (en)", en_errs)
+
+            # Fix prose, SVG text, captions, and URLs -> pre_review_lint must pass
+            (art / "assets" / "flow-zh.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "工厂年产能 500 万件流程"), encoding="utf-8")
+            (art / "assets" / "flow-en.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "FDA facility registration"), encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产能示意图"}]}),
+                encoding="utf-8",
+            )
+            (art / "draft.zh.md").write_text(
+                "# 双语门禁测试\n\n工厂年产能 500 万件。见[关于](https://dualtech.example/zh/about/)、[兄弟篇](https://dualtech.example/zh/guides/sibling/)与[合作站](https://partner.example/)。\n\n"
+                "![图](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            (art / "draft.en.md").write_text(
+                "# Bilingual Lint Check\n\nSee [About](https://dualtech.example/about/), [Sibling](https://dualtech.example/guides/sibling/), and [Partner](https://partner.example/).\n\n"
+                "![Diagram](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            lint_ok = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"),
+                    "--article-dir", str(art),
+                    "--cluster-links", str(cluster_file),
+                    "--skip-defensive-copy",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(lint_ok.stdout)["all_passed"])
+
+    def test_anti_stale_review_gate_degraded_mode_and_local_cms_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# KB\nVerified facts.\n", encoding="utf-8")
+
+            # Mock local Python CMS hook configured solely in .geo-factory-local.json
+            mock_cms = ws / "mock-cms"
+            mock_cms.mkdir()
+            (mock_cms / "content_document.py").write_text(
+                "def inspect_document(html):\n    return {'valid': True, 'errors': [], 'warnings': []}\n"
+                "def render_document(html):\n    return html\n",
+                encoding="utf-8",
+            )
+            local_exports = ws / "local-exports"
+            (ws / ".geo-factory-local.json").write_text(
+                json.dumps({
+                    "export_dir": str(local_exports),
+                    "sites": {
+                        "example-brand-cn": {
+                            "cms_python_dir": str(mock_cms),
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "example-brand-cn",
+                    "--slug", "gate-guard-test",
+                    "--title", "防假绿门禁测试",
+                    "--date", "2026-12-07",
+                    "--purpose", "Verify review gate & anti-stale lock",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            svg_path = art / "assets" / "flow.svg"
+            svg_path.write_text(SAMPLE_SVG.replace("Workflow Diagram", "Unique SVG Step Label"), encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow.svg", "caption_zh": "图 1：唯一定位图注"}]}),
+                encoding="utf-8",
+            )
+            draft_path = art / "draft.zh.md"
+            draft_v1 = (
+                "# 防假绿门禁测试\n\n开篇结论。\n\n"
+                "![图](assets/flow.svg \"图 1：唯一定位图注\")\n\n"
+                "## 第一节\n\n内容一。\n\n## 第二节\n\n内容二。\n\n## 第三节\n\n内容三。\n\n"
+                "> [!CTA]\n> ### 咨询\n> 欢迎联系。\n> - [联系](https://sumu-living.example/contact)\n"
+            )
+            draft_path.write_text(draft_v1, encoding="utf-8")
+
+            # 1. prompt-only injects SVG text and caption into blind-prompt.md
+            rp = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "prompt-only"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            prompt_text = Path(rp["prompt_file"]).read_text(encoding="utf-8")
+            self.assertIn("Unique SVG Step Label", prompt_text)
+            self.assertIn("唯一定位图注", prompt_text)
+
+            # 2. Single-reviewer ingest degrades transparently & escalate_to_human blocks verify_html
+            rep_fail = ws / "r3-fail.txt"
+            rep_fail.write_text('```json\n{"total_score": 84, "scores": {"factual_fidelity": 21}, "p0_blockers": ["Unverified spec"], "p1_improvements": []}\n```', encoding="utf-8")
+            ing_fail = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "ingest", "--report", str(rep_fail)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_fail["decision"], "escalate_to_human")
+            self.assertEqual(ing_fail["review_mode"], "single_cross_vendor_degraded")
+
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            v_blocked = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_blocked.returncode, 0)
+            self.assertIn("escalate_to_human", v_blocked.stdout)
+
+            # 3. Passing review unblocks verify_html, auto-loads local CMS hook, and advances state phase -> completed
+            rep_ok_a = ws / "r4-a.txt"
+            rep_ok_b = ws / "r4-b.txt"
+            rep_ok_a.write_text('```json\n{"total_score": 87, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            rep_ok_b.write_text('```json\n{"total_score": 88, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            ing_ok = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "4", "--mode", "ingest", "--report", str(rep_ok_a), str(rep_ok_b)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_ok["decision"], "pass_target_85")
+            self.assertEqual(ing_ok["review_mode"], "multi_vendor")
+
+            v_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--require-review-gate"],
+                capture_output=True, text=True, check=True,
+            )
+            ok_rep = json.loads(v_ok.stdout)
+            self.assertTrue(ok_rep["all_passed"])
+            self.assertEqual(ok_rep["reports"][0]["cms_check"]["cms"], "external-python-content_document")
+            self.assertEqual(json.loads((art / "state.json").read_text(encoding="utf-8"))["phase"], "completed")
+
+            # 4. Editing draft after passing review MUST trigger STALE_DRAFT_AFTER_REVIEW
+            draft_path.write_text(draft_v1 + "\n偷偷改了一句未复核。\n", encoding="utf-8")
+            v_stale_draft = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_stale_draft.returncode, 0)
+            self.assertIn("STALE_DRAFT_AFTER_REVIEW", v_stale_draft.stdout)
+
+            # 5. Restoring draft and editing SVG MUST trigger STALE_SVG_AFTER_REVIEW
+            draft_path.write_text(draft_v1, encoding="utf-8")
+            svg_path.write_text(SAMPLE_SVG.replace("Workflow Diagram", "Modified SVG Unreviewed"), encoding="utf-8")
+            v_stale_svg = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_stale_svg.returncode, 0)
+            self.assertIn("STALE_SVG_AFTER_REVIEW", v_stale_svg.stdout)
+
+            # 6. Explicit --skip-review-gate escape hatch still works
+            v_skip = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--skip-review-gate"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(v_skip.stdout)["all_passed"])
+
+    def test_project_folder_onboarding_sync_sitemap_and_asset_tool(self) -> None:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import profile_loader  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ext_kb = ws / "external-kb.md"
+            ext_kb.write_text("# NovaLab KB\nhttps://novalab.example/about/\n", encoding="utf-8")
+            ext_photos = ws / "raw-photos"
+            ext_photos.mkdir()
+            # Generate a valid tiny PNG via asset_tool rasterize-svg first
+            tmp_svg = ws / "seed.svg"
+            tmp_svg.write_text(SAMPLE_SVG, encoding="utf-8")
+            subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "rasterize-svg", "--input", str(tmp_svg), "--output", str(ext_photos / "real-lab.png")],
+                check=True, capture_output=True,
+            )
+            (ext_photos / "fake-ai-render.png").write_bytes((ext_photos / "real-lab.png").read_bytes())
+
+            p_out = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "novalab",
+                    "--name", "NovaLab",
+                    "--site-url", "https://novalab.example/",
+                    "--languages", "zh,en",
+                    "--kb", str(ext_kb),
+                    "--assets-dir", str(ext_photos),
+                    "--article-url-zh", "https://novalab.example/zh/guides/{slug}/",
+                    "--article-url-en", "https://novalab.example/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            pdir = Path(p_out["profile_dir"])
+            copied_kb = Path(p_out["default_kb"])
+            self.assertTrue(copied_kb.is_file())
+            self.assertFalse(copied_kb.is_symlink())
+            self.assertEqual(copied_kb.parent, pdir / "knowledge-base")
+            self.assertTrue((pdir / "publish-guide.md").is_file())
+            self.assertTrue((pdir / "assets" / "real-lab.png").is_file())
+            self.assertFalse((pdir / "assets" / "real-lab.png").is_symlink())
+
+            # Block fake-ai-render.png in asset-library.json
+            subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "library-block", "--profile-dir", str(pdir), "--file", "fake-ai-render.png"],
+                check=True, capture_output=True,
+            )
+
+            # Sync local sitemap.xml -> separate sitemap-links.json (does NOT mutate profile.json)
+            prof_before = (pdir / "profile.json").read_text(encoding="utf-8")
+            sm_file = ws / "sitemap.xml"
+            sm_file.write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                '  <url><loc>https://novalab.example/products/</loc></url>\n'
+                '  <url><loc>https://novalab.example/guides/existing-guide/</loc></url>\n'
+                '  <url><loc>https://novalab.example/zh/guides/existing-guide/</loc></url>\n'
+                '</urlset>\n',
+                encoding="utf-8",
+            )
+            sm_res = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "sync_sitemap.py"), "--workspace", str(ws), "--site", "novalab", "--sitemap-file", str(sm_file)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(sm_res["published_slugs"], ["existing-guide"])
+            self.assertEqual((pdir / "profile.json").read_text(encoding="utf-8"), prof_before)
+            loaded = profile_loader.load_profile("novalab", workspace=ws)
+            self.assertIn("https://novalab.example/products/", loaded["verified_links"])
+            self.assertIn("https://novalab.example/about/", loaded["verified_links"])
+
+            # Initialize article and verify asset_tool ingest blocks blacklisted image and succeeds on real image
+            a_out = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws), "--site", "novalab", "--slug", "asset-check",
+                    "--title", "素材测试", "--en-title", "Asset Check", "--date", "2026-12-08", "--purpose", "Test assets",
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            art = Path(a_out["article_dir"])
+
+            blocked_run = subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest", "--article-dir", str(art), "--input", str(ext_photos / "fake-ai-render.png"), "--slot", "cover"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(blocked_run.returncode, 0)
+            self.assertIn("blocked_files", blocked_run.stderr)
+
+            ok_run = subprocess.run(
+                [
+                    "node", str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest",
+                    "--article-dir", str(art), "--input", str(pdir / "assets" / "real-lab.png"),
+                    "--slot", "cover", "--source", "real_photo", "--alt-zh", "实验室实拍",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            ing_info = json.loads(ok_run.stdout)
+            self.assertTrue(Path(ing_info["file"]).is_file())
+            self.assertTrue(Path(ing_info["raw_backup"]).is_file())
+            mf = json.loads((art / "assets" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(mf["images"][0]["file"], "cover.webp")
+            self.assertEqual(mf["images"][0]["source"], "real_photo")
+
+    def test_init_batch_staggered_dag_same_day_mesh_and_publish_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# BatchCo KB\nhttps://batchco.example/zh/about/\nhttps://batchco.example/about/\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws), "--id", "batchco", "--name", "BatchCo",
+                    "--site-url", "https://batchco.example/", "--languages", "zh",
+                    "--kb", str(kb), "--article-url-zh", "https://batchco.example/zh/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+
+            # 1. Staggered dates -> auto selects staggered_dag (forbids Day 1 linking to Day 2)
+            spec1 = ws / "staggered.json"
+            spec1.write_text(json.dumps([
+                {"slug": "day-one", "title": "第一天文章", "date": "2026-12-08", "purpose": "Day 1"},
+                {"slug": "day-two", "title": "第二天文章", "date": "2026-12-09", "purpose": "Day 2"},
+            ]), encoding="utf-8")
+            b1 = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "batchco", "--spec", str(spec1)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(b1["link_mode"], "staggered_dag")
+
+            art1 = ws / "articles" / "day-one"
+            art2 = ws / "articles" / "day-two"
+            # Day 1 accidentally links to future Day 2 -> pre_review_lint MUST fail
+            (art1 / "draft.zh.md").write_text("# 第一天文章\n\n误链未来[第二天](https://batchco.example/zh/guides/day-two/)。\n", encoding="utf-8")
+            l1_bad = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art1), "--skip-defensive-copy"], capture_output=True, text=True)
+            self.assertNotEqual(l1_bad.returncode, 0)
+
+            # Day 2 links back to Day 1 + live site page -> pre_review_lint MUST pass
+            (art2 / "draft.zh.md").write_text(
+                "# 第二天文章\n\n参考[关于页](https://batchco.example/zh/about/)和[第一天](https://batchco.example/zh/guides/day-one/)。\n",
+                encoding="utf-8",
+            )
+            l2_ok = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art2), "--skip-defensive-copy"], capture_output=True, text=True, check=True)
+            self.assertTrue(json.loads(l2_ok.stdout)["all_passed"])
+
+            # 2. Same day -> auto selects same_day_mesh (mutual links allowed)
+            spec2 = ws / "sameday.json"
+            spec2.write_text(json.dumps([
+                {"slug": "mesh-a", "title": "同日甲", "date": "2026-12-10", "purpose": "Mesh A"},
+                {"slug": "mesh-b", "title": "同日乙", "date": "2026-12-10", "purpose": "Mesh B"},
+            ]), encoding="utf-8")
+            b2 = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "batchco", "--spec", str(spec2)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(b2["link_mode"], "same_day_mesh")
+
+            art_a = ws / "articles" / "mesh-a"
+            (art_a / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            (art_a / "draft.zh.md").write_text(
+                "# 同日甲\n\n![图](assets/fig.svg)\n\n## 一\n\n见[同日乙](https://batchco.example/zh/guides/mesh-b/)。\n\n## 二\n\n内容。\n\n## 三\n\n内容。\n",
+                encoding="utf-8",
+            )
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art_a), "--skip-defensive-copy"], check=True, capture_output=True)
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art_a), "--mode", "dist"], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art_a)], check=True, capture_output=True)
+
+            # 3. Export bundle creates clean HTML + publish-manifest.json with exact expected_url
+            out_dir = ws / "bundle-out"
+            exp = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws), "--site", "batchco", "--slugs", "mesh-a", "--out-dir", str(out_dir)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            manifest = json.loads(Path(exp["manifest_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(manifest["articles"][0]["slug"], "mesh-a")
+            self.assertEqual(manifest["articles"][0]["expected_url"], "https://batchco.example/zh/guides/mesh-a/")
+
+    def test_audit_site_links_internal_error_vs_external_warning(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        routes: dict[str, tuple[int, str, bytes]] = {}
+
+        class MockSite(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_HEAD(self):
+                code, ctype, _ = routes.get(self.path, (404, "text/plain", b"not found"))
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.end_headers()
+
+            def do_GET(self):
+                code, ctype, body = routes.get(self.path, (404, "text/plain", b"not found"))
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockSite)
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            routes["/about/"] = (200, "text/html", b"<html><body><h1>About</h1></body></html>")
+            routes["/img/ok.webp"] = (200, "image/webp", b"RIFFWEBP")
+            routes["/guides/good/"] = (
+                200,
+                "text/html",
+                (
+                    f'<html><body><h2 id="sec-1">S1</h2>'
+                    f'<a href="#sec-1">jump</a>'
+                    f'<a href="{base}/about/">about</a>'
+                    f'<a href="http://external.invalid/dead">ext</a>'
+                    f'<img src="{base}/img/ok.webp" alt="ok">'
+                    f'</body></html>'
+                ).encode("utf-8"),
+            )
+            routes["/guides/bad/"] = (
+                200,
+                "text/html",
+                (
+                    f'<html><body><a href="#missing-id">bad</a>'
+                    f'<a href="{base}/missing-internal/">broken</a>'
+                    f'</body></html>'
+                ).encode("utf-8"),
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                kb = ws / "kb.md"
+                kb.write_text("# LocalSite\n", encoding="utf-8")
+                subprocess.run(
+                    [
+                        sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                        "--workspace", str(ws), "--id", "localsite", "--name", "LocalSite",
+                        "--site-url", f"{base}/", "--languages", "en", "--kb", str(kb),
+                    ],
+                    capture_output=True, text=True, check=True,
+                )
+
+                # Good page: broken 3rd-party external link is WARNING only (all_passed=True)
+                ok_manifest = ws / "good-manifest.json"
+                ok_manifest.write_text(json.dumps({"articles": [{"expected_url": f"{base}/guides/good/", "lang": "en"}]}), encoding="utf-8")
+                r_good = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "audit_site_links.py"), "--workspace", str(ws), "--site", "localsite", "--manifest", str(ok_manifest), "--allow-private-network", "--timeout", "3"],
+                    capture_output=True, text=True, check=True,
+                )
+                good_rep = json.loads(r_good.stdout)
+                self.assertTrue(good_rep["all_passed"])
+                self.assertEqual(good_rep["error_count"], 0)
+                self.assertEqual(good_rep["warning_count"], 1)
+
+                # Bad page: broken internal link + broken #anchor -> ERROR (exit 1)
+                bad_manifest = ws / "bad-manifest.json"
+                bad_manifest.write_text(json.dumps({"articles": [{"expected_url": f"{base}/guides/bad/", "lang": "en"}]}), encoding="utf-8")
+                r_bad = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "audit_site_links.py"), "--workspace", str(ws), "--site", "localsite", "--manifest", str(bad_manifest), "--allow-private-network", "--timeout", "3"],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(r_bad.returncode, 0)
+                bad_rep = json.loads(r_bad.stdout)
+                self.assertFalse(bad_rep["all_passed"])
+                err_types = {e["type"] for e in bad_rep["errors"]}
+                self.assertIn("broken_anchor", err_types)
+                self.assertIn("broken_internal_link", err_types)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=3)
+
+    def test_convert_md_to_html_direct_standalone_and_profile_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            img_dir = ws / "配图文件夹"
+            img_dir.mkdir()
+            svg_file = img_dir / "流程图.svg"
+            svg_file.write_text(SAMPLE_SVG, encoding="utf-8")
+            png_file = img_dir / "封面实拍.png"
+            subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "rasterize-svg", "--input", str(svg_file), "--output", str(png_file)],
+                check=True, capture_output=True,
+            )
+
+            # 1. Zero-profile standalone mode (no state.json, no profile.json, Chinese filenames, external --images-dir)
+            raw_md = ws / "standalone-guide.md"
+            raw_md.write_text(
+                "# 零配置直出静态 HTML 测试\n\n"
+                "> [!SUMMARY]\n> 不依赖 state.json，直接把 Markdown 和图片编成离线 Base64 WebP HTML。\n\n"
+                "![封面图](封面实拍.png \"图 1：实拍封面\")\n\n"
+                "## 第一节\n\n| 指标 | 数值 |\n| :--- | :--- |\n| 格式 | Base64 WebP |\n\n"
+                "![流程图](流程图.svg \"图 2：SVG 栅格化\")\n\n"
+                "## 第二节\n\n更多说明见[示例站](https://example.org/docs)。\n\n"
+                "## 第三节\n\n> [!CTA]\n> ### 立即导入\n> - [查看文档](https://example.org/docs)\n",
+                encoding="utf-8",
+            )
+            out_standalone = ws / "out-standalone.html"
+            res1 = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"),
+                    "--md", str(raw_md),
+                    "--images-dir", str(img_dir),
+                    "--theme", "emerald-clean",
+                    "--date", "2026-12-07",
+                    "--out", str(out_standalone),
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertTrue(res1["passed"])
+            self.assertEqual(res1["lang"], "zh")
+            self.assertEqual(res1["image_count"], 2)
+            self.assertEqual(res1["table_count"], 1)
+            self.assertEqual(res1["anchor_count"], 3)
+            html1 = out_standalone.read_text(encoding="utf-8")
+            self.assertIn("geo-direct-article", html1)
+            self.assertIn("data:image/webp;base64,", html1)
+            self.assertNotIn("<svg", html1.lower())
+
+            # 2. Site Profile mode (--site reuses profile container_class + .geo-factory-local.json CMS hook)
+            mock_cms = ws / "mock-cms"
+            mock_cms.mkdir()
+            (mock_cms / "content_document.py").write_text(
+                "def inspect_document(html):\n    return {'valid': True, 'errors': [], 'warnings': []}\n"
+                "def render_document(html):\n    return html\n",
+                encoding="utf-8",
+            )
+            (ws / ".geo-factory-local.json").write_text(
+                json.dumps({"sites": {"example-brand-cn": {"cms_python_dir": str(mock_cms)}}}),
+                encoding="utf-8",
+            )
+            out_profile = ws / "out-profile.html"
+            res2 = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"),
+                    "--md", str(raw_md),
+                    "--images-dir", str(img_dir),
+                    "--site", "example-brand-cn",
+                    "--workspace", str(ws),
+                    "--allow-any-links",
+                    "--date", "2026-12-07",
+                    "--out", str(out_profile),
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertTrue(res2["passed"])
+            self.assertEqual(res2["cms_check"]["cms"], "external-python-content_document")
+            self.assertIn("sumu-article", out_profile.read_text(encoding="utf-8"))
+
+            # 3. Standard Markdown paths with spaces (%20 and <angle brackets>)
+            space_png = img_dir / "cover photo.png"
+            space_svg = img_dir / "my flow diagram.svg"
+            space_png.write_bytes(png_file.read_bytes())
+            space_svg.write_text(SAMPLE_SVG, encoding="utf-8")
+            space_md = ws / "space-guide.md"
+            space_md.write_text(
+                "# Space Path Test\n\n"
+                "![cover](cover%20photo.png \"Cover\")\n\n"
+                "## Section 1\n\n![flow](<my flow diagram.svg> \"Diagram\")\n\n"
+                "## Section 2\n\nBody.\n\n## Section 3\n\nDone.\n",
+                encoding="utf-8",
+            )
+            out_space = ws / "out-space.html"
+            res3 = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"),
+                    "--md", str(space_md), "--images-dir", str(img_dir),
+                    "--date", "2026-12-07", "--out", str(out_space),
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertTrue(res3["passed"])
+            self.assertEqual(res3["image_count"], 2)
+
+    def test_cross_vendor_security_and_staleness_regressions(self) -> None:
+        """Regression suite for all P1/P2 findings from cross-vendor review."""
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import profile_loader  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# SecCo KB\nhttps://secco.example/zh/about/\n", encoding="utf-8")
+            p_out = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws), "--id", "secco", "--name", "SecCo",
+                    "--site-url", "https://secco.example/", "--languages", "zh",
+                    "--kb", str(kb), "--allow-any-links",
+                    "--article-url-zh", "https://secco.example/zh/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            pdir = Path(p_out["profile_dir"])
+            # P2-2: profile.json stores relative default_kb and survives moving the folder
+            raw_prof = json.loads((pdir / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(raw_prof["default_kb"], "knowledge-base/kb.md")
+            loaded_prof = profile_loader.load_profile("secco", workspace=ws)
+            self.assertTrue(Path(loaded_prof["default_kb"]).is_file())
+
+            # P1-5: batch_id traversal rejected
+            spec = ws / "batch.json"
+            spec.write_text(json.dumps([
+                {"slug": "d1", "title": "第一天", "date": "2026-12-08", "purpose": "D1"},
+                {"slug": "d2", "title": "第二天", "date": "2026-12-09", "purpose": "D2"},
+            ]), encoding="utf-8")
+            bad_batch = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "secco", "--spec", str(spec), "--batch-id", "../../escape"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_batch.returncode, 0)
+
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "secco", "--spec", str(spec), "--batch-id", "wk1"],
+                capture_output=True, text=True, check=True,
+            )
+            art1 = ws / "articles" / "d1"
+
+            # P1-6: asset_tool.mjs out-name traversal rejected
+            seed_svg = ws / "s.svg"
+            seed_svg.write_text(SAMPLE_SVG, encoding="utf-8")
+            seed_png = ws / "s.png"
+            subprocess.run(["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "rasterize-svg", "--input", str(seed_svg), "--output", str(seed_png)], check=True, capture_output=True)
+            bad_asset = subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest", "--article-dir", str(art1), "--input", str(seed_png), "--slot", "cover", "--out-name", "../../../escape.webp"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_asset.returncode, 0)
+
+            # P1-4: relative future sibling link blocked EVEN when allow_any_links=True
+            (art1 / "draft.zh.md").write_text("# 第一天\n\n[误链明天](/zh/guides/d2/)\n", encoding="utf-8")
+            lint_rel = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art1), "--skip-defensive-copy"], capture_output=True, text=True)
+            self.assertNotEqual(lint_rel.returncode, 0)
+            self.assertIn("Forbidden future-dated sibling URL", lint_rel.stdout)
+
+            # P1-1: prompt-to-ingest drift rejected
+            (art1 / "assets" / "cover.webp").write_bytes(seed_png.read_bytes())
+            clean_md = "# 第一天\n\n![图](assets/cover.webp)\n\n## 一\n\n正文。\n\n## 二\n\n正文。\n\n## 三\n\n正文。\n"
+            (art1 / "draft.zh.md").write_text(clean_md, encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "1", "--mode", "prompt-only"], check=True, capture_output=True)
+            (art1 / "draft.zh.md").write_text(clean_md + "\n偷改一句\n", encoding="utf-8")
+            rep_ok = ws / "ok.txt"
+            rep_ok.write_text('```json\n{"total_score": 88, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            drift_ing = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(rep_ok), str(rep_ok)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(drift_ing.returncode, 0)
+            self.assertIn("INGEST_INPUT_DRIFT", drift_ing.stderr)
+
+            # P1-2: fresh prompt+ingest with empty SVG baseline, then manifest-only edit & new SVG addition must fail verify_html
+            (art1 / "draft.zh.md").write_text(clean_md, encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "2", "--mode", "prompt-only"], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "2", "--mode", "ingest", "--report", str(rep_ok), str(rep_ok)], check=True, capture_output=True)
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art1), "--mode", "dist"], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], check=True, capture_output=True)
+
+            # Modify manifest.json caption only -> STALE_MANIFEST_AFTER_REVIEW + export_publish_bundle blocks export!
+            (art1 / "assets" / "manifest.json").write_text(json.dumps({"images": [{"id": "cover", "file": "cover.webp", "caption_zh": "未审新图注"}]}), encoding="utf-8")
+            v_mf = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], capture_output=True, text=True)
+            self.assertNotEqual(v_mf.returncode, 0)
+            self.assertIn("STALE_MANIFEST_AFTER_REVIEW", v_mf.stdout)
+            exp_bad = subprocess.run([sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws), "--site", "secco", "--out-dir", str(ws / "exp")], capture_output=True, text=True)
+            self.assertNotEqual(exp_bad.returncode, 0)
+
+            # Empty-to-nonempty SVG addition -> STALE_SVG_AFTER_REVIEW
+            (art1 / "assets" / "new.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            (art1 / "assets" / "manifest.json").write_text(json.dumps({"images": [{"id": "s", "file": "new.svg"}]}), encoding="utf-8")
+            v_svg_add = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], capture_output=True, text=True)
+            self.assertNotEqual(v_svg_add.returncode, 0)
+            self.assertIn("STALE_SVG_AFTER_REVIEW", v_svg_add.stdout)
+
+            # P1-7 & P1-8: SSRF child sitemap blocked AND preserves previous cache
+            good_sm = ws / "good-sm.xml"
+            good_sm.write_text('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://secco.example/zh/existing/</loc></url></urlset>', encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "sync_sitemap.py"), "--workspace", str(ws), "--site", "secco", "--sitemap-file", str(good_sm)], check=True, capture_output=True)
+            cache_before = (pdir / "sitemap-links.json").read_text(encoding="utf-8")
+
+            ssrf_sm = ws / "ssrf-sm.xml"
+            ssrf_sm.write_text('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>http://169.254.169.254/internal.xml</loc></sitemap></sitemapindex>', encoding="utf-8")
+            ssrf_run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "sync_sitemap.py"), "--workspace", str(ws), "--site", "secco", "--sitemap-file", str(ssrf_sm)], capture_output=True, text=True)
+            self.assertNotEqual(ssrf_run.returncode, 0)
+            self.assertEqual((pdir / "sitemap-links.json").read_text(encoding="utf-8"), cache_before)
+
+            # P2-1: built-in profile reads workspace sitemap-links.json overlay
+            bi_sm = ws / "bi-sm.xml"
+            bi_sm.write_text('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://sumu-living.example/guides/overlay-test/</loc></url></urlset>', encoding="utf-8")
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "sync_sitemap.py"), "--workspace", str(ws), "--site", "example-brand-cn", "--sitemap-file", str(bi_sm)], check=True, capture_output=True)
+            bi_prof = profile_loader.load_profile("example-brand-cn", workspace=ws)
+            self.assertIn("https://sumu-living.example/guides/overlay-test/", bi_prof["verified_links"])
+
 
 if __name__ == "__main__":
     unittest.main()

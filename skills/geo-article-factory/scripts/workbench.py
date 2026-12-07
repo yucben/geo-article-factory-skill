@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 from datetime import datetime
 import hashlib
@@ -31,16 +32,24 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, unquote, urlparse
+import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
-from profile_loader import PROFILE_ID_RE, list_profiles, load_profile  # noqa: E402
+from export_publish_bundle import export_bundle  # noqa: E402
+from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -296,7 +305,7 @@ def list_workspace_kbs(workspace: Path) -> list[dict]:
                 rp = str(p.resolve())
                 seen.add(rp)
                 items.append({"name": p.name, "path": rp, "bytes": p.stat().st_size, "source": "workspace"})
-    # Also include valid default_kb files referenced by profiles
+    # Also include valid default_kb files and project knowledge-base/ folders referenced by profiles
     for prof in list_profiles(workspace):
         dkb = prof.get("default_kb") or ""
         if dkb and Path(dkb).is_file():
@@ -305,7 +314,33 @@ def list_workspace_kbs(workspace: Path) -> list[dict]:
                 seen.add(rp)
                 p = Path(rp)
                 items.append({"name": p.name, "path": rp, "bytes": p.stat().st_size, "source": f"profile:{prof['id']}"})
+        p_kb_dir = prof.get("_meta", {}).get("kb_dir") or ""
+        if p_kb_dir and Path(p_kb_dir).is_dir():
+            for p in sorted(Path(p_kb_dir).iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                if p.is_file() and p.suffix.lower() in ALLOWED_KB_EXTS:
+                    rp = str(p.resolve())
+                    if rp not in seen:
+                        seen.add(rp)
+                        items.append({"name": p.name, "path": rp, "bytes": p.stat().st_size, "source": f"project:{prof['id']}"})
     return items
+
+
+def enrich_profiles_with_kb_info(profiles: list[dict]) -> list[dict]:
+    enriched: list[dict] = []
+    for prof in profiles:
+        copy_p = dict(prof)
+        dkb = str(prof.get("default_kb") or "").strip()
+        if dkb:
+            p = Path(dkb).expanduser()
+            if p.is_file():
+                mtime = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+                copy_p["default_kb_info"] = {"name": p.name, "path": str(p.resolve()), "mtime": mtime, "exists": True}
+            else:
+                copy_p["default_kb_info"] = {"name": p.name, "path": dkb, "mtime": "", "exists": False}
+        else:
+            copy_p["default_kb_info"] = None
+        enriched.append(copy_p)
+    return enriched
 
 
 def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
@@ -475,9 +510,14 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     }
 
 
-def resolve_export_root(workspace: Path, explicit_export_dir: str = "") -> Path:
+def resolve_export_root(workspace: Path, explicit_export_dir: str = "", site_id: str = "") -> Path:
     if explicit_export_dir.strip():
         root = Path(explicit_export_dir.strip()).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    local_export = resolve_site_local_hooks(workspace, site_id).get("export_dir", "")
+    if local_export:
+        root = Path(local_export).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
         return root
     home_desktop = Path.home() / "Desktop"
@@ -517,6 +557,7 @@ def make_handler(
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
     export_dir: str = "",
+    instance_id: str = "",
 ):
     articles_root = (workspace / "articles").resolve()
     kb_root = (workspace / "knowledge-bases").resolve()
@@ -636,6 +677,8 @@ def make_handler(
                 self._send_json({
                     "ok": True,
                     "workspace": str(workspace),
+                    "pid": os.getpid(),
+                    "instance_id": instance_id,
                     "skill_dir": str(SKILL_DIR),
                     "articles_count": count,
                     "profiles_count": len(profiles),
@@ -646,7 +689,7 @@ def make_handler(
                 return
 
             if path == "/api/profiles":
-                self._send_json({"profiles": list_profiles(workspace)})
+                self._send_json({"profiles": enrich_profiles_with_kb_info(list_profiles(workspace))})
                 return
 
             if path == "/api/knowledge-bases":
@@ -1222,52 +1265,27 @@ def make_handler(
                     self._send_json({"error": f"Invalid site filter: {site_filter}"}, HTTPStatus.BAD_REQUEST)
                     return
 
-                html_items: list[tuple[str, Path]] = []
-                for p in sorted(articles_root.iterdir()):
-                    if not p.is_dir() or not (p / "state.json").is_file():
-                        continue
-                    st = read_json_if_exists(p / "state.json", {})
-                    art_site = str(st.get("site") or st.get("profile_id") or "")
-                    if site_filter != "all" and art_site != site_filter:
-                        continue
-                    dist_dir = p / "dist"
-                    if not dist_dir.is_dir():
-                        continue
-                    pub_date = re.sub(r"[^0-9-]", "", str(st.get("publish_date") or ""))
-                    for hf in sorted(dist_dir.glob("*.html")):
-                        if hf.is_file():
-                            out_name = f"{pub_date}_{hf.name}" if pub_date else hf.name
-                            html_items.append((out_name, hf))
-
-                if not html_items:
+                export_root = resolve_export_root(workspace, export_dir, site_id="" if site_filter == "all" else site_filter)
+                ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                folder_name = f"geo-html-{site_filter}-{ts}"
+                dest_dir = safe_resolve_child(export_root, folder_name)
+                try:
+                    exported = export_bundle(workspace, dest_dir, site_filter=site_filter)
+                except ValueError:
                     self._send_json(
                         {"error": "当前筛选下暂无已编译的正式 HTML，请先在步骤 4 编译正式版。"},
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
 
-                export_root = resolve_export_root(workspace, export_dir)
-                ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-                folder_name = f"geo-html-{site_filter}-{ts}"
-                dest_dir = safe_resolve_child(export_root, folder_name)
-                dest_dir.mkdir(parents=True, exist_ok=True)
-
-                copied: list[str] = []
-                for out_name, src_html in html_items:
-                    safe_out = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(out_name).name)
-                    if not safe_out.endswith(".html"):
-                        continue
-                    dst_html = safe_resolve_child(dest_dir, safe_out)
-                    shutil.copy2(src_html, dst_html)
-                    copied.append(safe_out)
-
                 self._send_json({
                     "ok": True,
                     "site": site_filter,
-                    "folder": str(dest_dir),
+                    "folder": exported["folder"],
                     "display_path": format_display_path(dest_dir),
-                    "count": len(copied),
-                    "files": copied,
+                    "manifest_path": exported["manifest_path"],
+                    "count": exported["count"],
+                    "files": exported["files"],
                 })
                 return
 
@@ -1277,14 +1295,15 @@ def make_handler(
 
 
 def find_free_port(preferred: int) -> int:
-    for port in range(preferred, preferred + 30):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
+    if preferred > 0:
+        for port in range(preferred, preferred + 30):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
@@ -1297,12 +1316,156 @@ def create_server(
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
     export_dir: str = "",
+    instance_id: str = "",
 ) -> tuple[ThreadingHTTPServer, str]:
     token = csrf_token or secrets.token_urlsafe(32)
-    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir)
+    inst = instance_id or secrets.token_hex(8)
+    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir, inst)
     actual_port = port if port == 0 else find_free_port(port)
     srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
+
+
+@contextmanager
+def _workspace_startup_lock(workspace: Path):
+    lock_file = workspace / ".geo-workbench.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def open_browser_url(url: str) -> bool:
+    """Open URL in user's browser, with WSL Windows browser fallback."""
+    if shutil.which("wslview"):
+        try:
+            subprocess.Popen(["wslview", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            pass
+    try:
+        proc_ver = Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        proc_ver = ""
+    if ("microsoft" in proc_ver or "wsl" in proc_ver) and shutil.which("cmd.exe"):
+        try:
+            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            pass
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") -> dict | None:
+    lock_path = workspace / ".geo-workbench.json"
+    if not lock_path.is_file():
+        return None
+    try:
+        info = json.loads(lock_path.read_text(encoding="utf-8"))
+        port = int(info.get("port") or 0)
+        if port <= 0:
+            return None
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not data.get("ok"):
+            return None
+        if Path(str(data.get("workspace") or "")).resolve() != workspace.resolve():
+            return None
+        recorded_inst = str(info.get("instance_id") or "")
+        live_inst = str(data.get("instance_id") or "")
+        if expected_instance_id and live_inst != expected_instance_id:
+            return None
+        if recorded_inst and live_inst and recorded_inst != live_inst:
+            return None
+        return {
+            "pid": data.get("pid") or info.get("pid"),
+            "instance_id": live_inst or recorded_inst,
+            "port": port,
+            "url": f"http://127.0.0.1:{port}/",
+            "workspace": str(workspace),
+        }
+    except Exception:
+        return None
+
+
+def ensure_running_workbench(
+    workspace: Path,
+    port: int = 8788,
+    open_browser: bool = False,
+    cms_python_dir: str = "",
+    cms_ts_sanitizer: str = "",
+    export_dir: str = "",
+) -> dict:
+    """Idempotently reuse an existing workbench for this workspace or launch one detached in the background."""
+    ws = workspace.expanduser().resolve()
+    with _workspace_startup_lock(ws):
+        existing = _probe_running_workbench(ws)
+        if existing:
+            if open_browser:
+                open_browser_url(existing["url"])
+            return {"status": "already_running", **existing}
+
+        instance_id = secrets.token_hex(8)
+        log_path = ws / ".geo-workbench.log"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--workspace", str(ws),
+            "--port", str(port),
+            "--instance-id", instance_id,
+        ]
+        if cms_python_dir:
+            cmd.extend(["--cms-python-dir", cms_python_dir])
+        if cms_ts_sanitizer:
+            cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
+        if export_dir:
+            cmd.extend(["--export-dir", export_dir])
+
+        with log_path.open("ab") as log_f:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_f,
+                stderr=log_f,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+
+        deadline = time.monotonic() + 8.0
+        verified: dict | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            verified = _probe_running_workbench(ws, expected_instance_id=instance_id)
+            if verified:
+                break
+            time.sleep(0.15)
+
+        if not verified:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}")
+
+        if open_browser:
+            open_browser_url(verified["url"])
+        return {"status": "started", **verified}
 
 
 def main() -> int:
@@ -1310,34 +1473,66 @@ def main() -> int:
     parser.add_argument("--workspace", default=".", help="Workspace containing articles/ & profiles/ (default: current directory)")
     parser.add_argument("--port", type=int, default=8788, help="Preferred localhost port (default: 8788)")
     parser.add_argument("--open", action="store_true", help="Open the workbench in your default browser")
+    parser.add_argument("--ensure-running", action="store_true", help="Reuse running workbench for this workspace or launch detached in background")
+    parser.add_argument("--instance-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--cms-python-dir", default=os.environ.get("GEO_CMS_PYTHON_DIR", ""), help="Optional external CMS dir containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default=os.environ.get("GEO_CMS_TS_SANITIZER", ""), help="Optional external TS sanitizer path")
     parser.add_argument("--export-dir", default=os.environ.get("GEO_EXPORT_DIR", ""), help="Optional export root directory (defaults to Desktop or workspace/exports)")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
+    if args.ensure_running:
+        info = ensure_running_workbench(
+            ws,
+            port=args.port,
+            open_browser=args.open,
+            cms_python_dir=args.cms_python_dir,
+            cms_ts_sanitizer=args.cms_ts_sanitizer,
+            export_dir=args.export_dir,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0
+
+    instance_id = args.instance_id.strip() or secrets.token_hex(8)
     srv, _ = create_server(
         ws,
         args.port,
         cms_python_dir=args.cms_python_dir,
         cms_ts_sanitizer=args.cms_ts_sanitizer,
         export_dir=args.export_dir,
+        instance_id=instance_id,
     )
-    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    actual_port = srv.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+    lock_path = ws / ".geo-workbench.json"
+    try:
+        atomic_write_text(
+            lock_path,
+            json.dumps(
+                {"pid": os.getpid(), "instance_id": instance_id, "port": actual_port, "url": url, "workspace": str(ws)},
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+        )
+    except OSError:
+        pass
     print(f"GEO Article Factory Workbench running at {url}")
     print(f"Workspace: {ws}")
     print("Press Ctrl+C to stop.")
     if args.open:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
+        open_browser_url(url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
         srv.server_close()
+        try:
+            cur = read_json_if_exists(lock_path, {})
+            if isinstance(cur, dict) and cur.get("pid") == os.getpid():
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return 0
 
 

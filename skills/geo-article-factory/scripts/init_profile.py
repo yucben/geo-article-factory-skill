@@ -7,18 +7,21 @@ and/or a local sitemap.xml file.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from profile_loader import PROFILE_ID_RE, validate_profile  # noqa: E402
+from profile_loader import PROFILE_ID_RE, save_site_local_hooks, validate_profile  # noqa: E402
 
 ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|ico|pdf|xml|zip|css|js|woff2?)$", re.I)
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif"}
 
 THEME_PRESETS = {
     "emerald-clean": {
@@ -128,7 +131,13 @@ def main() -> int:
     parser.add_argument("--output-format", default="self_contained_html", choices=["self_contained_html"])
     parser.add_argument("--theme-preset", default="emerald-clean", choices=list(THEME_PRESETS.keys()))
     parser.add_argument("--layout", default="", choices=["", "single-column", "sidebar-toc"], help="Optional layout override")
-    parser.add_argument("--kb", default="", help="Optional knowledge base .md path (auto-extracts links)")
+    parser.add_argument("--kb", default="", help="Optional knowledge base .md path (copied into profiles/<id>/knowledge-base/ & auto-extracts links)")
+    parser.add_argument("--keep-external-kb", action="store_true", help="Reference external --kb path directly instead of copying into project folder")
+    parser.add_argument("--assets-dir", default="", help="Optional directory of vetted real photos to copy into profiles/<id>/assets/")
+    parser.add_argument("--cms-python-dir", default="", help="Optional local Python CMS dir to persist in .geo-factory-local.json")
+    parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer file to persist in .geo-factory-local.json")
+    parser.add_argument("--article-url-zh", default="", help="Optional Chinese article URL template (e.g. https://example.com/zh/guides/{slug}/)")
+    parser.add_argument("--article-url-en", default="", help="Optional English article URL template (e.g. https://example.com/guides/{slug}/)")
     parser.add_argument("--sitemap", default="", help="Optional local sitemap.xml path (auto-extracts links)")
     parser.add_argument("--link", action="append", default=[], help="Extra verified URL (repeatable)")
     parser.add_argument("--allow-any-links", action="store_true", help="Skip strict internal link allowlist check")
@@ -142,15 +151,83 @@ def main() -> int:
         print(f"ERROR: Invalid profile id '{pid}'", file=sys.stderr)
         return 2
     langs = [x.strip() for x in args.languages.split(",") if x.strip()]
+    ws = Path(args.workspace).expanduser().resolve()
+    profile_dir = ws / "profiles" / pid
+    pf = profile_dir / "profile.json"
+    if pf.exists() and not args.force:
+        print(f"ERROR: Profile already exists: {pf} (pass --force to overwrite)", file=sys.stderr)
+        return 1
+
+    # Self-contained project folder structure (no symlinks)
+    kb_dir = profile_dir / "knowledge-base"
+    assets_dir = profile_dir / "assets"
+    batches_dir = profile_dir / "batches"
+    for d in (profile_dir, kb_dir, assets_dir, batches_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
     links: list[str] = []
     if args.site_url.strip():
         links.append(args.site_url.strip())
-    if args.kb and Path(args.kb).is_file():
-        links.extend(extract_links_from_kb(Path(args.kb), args.site_url))
-    if args.sitemap and Path(args.sitemap).is_file():
-        links.extend(extract_links_from_sitemap(Path(args.sitemap)))
+
+    resolved_kb = ""
+    stored_kb = ""
+    if args.kb and Path(args.kb).expanduser().is_file():
+        src_kb = Path(args.kb).expanduser().resolve()
+        links.extend(extract_links_from_kb(src_kb, args.site_url))
+        if args.keep_external_kb:
+            resolved_kb = str(src_kb)
+            stored_kb = resolved_kb
+        else:
+            dst_kb = kb_dir / src_kb.name
+            if dst_kb.resolve() != src_kb:
+                shutil.copy2(src_kb, dst_kb)
+            resolved_kb = str(dst_kb.resolve())
+            stored_kb = f"knowledge-base/{src_kb.name}"
+
+    if args.sitemap and Path(args.sitemap).expanduser().is_file():
+        links.extend(extract_links_from_sitemap(Path(args.sitemap).expanduser()))
     links.extend(args.link)
     dedup_links = list(dict.fromkeys(u.strip() for u in links if u.strip()))
+
+    # Copy vetted photos into project's self-contained assets/ folder & initialize asset-library.json
+    lib_path = assets_dir / "asset-library.json"
+    lib_items: list[dict] = []
+    if args.assets_dir and Path(args.assets_dir).expanduser().is_dir():
+        src_assets = Path(args.assets_dir).expanduser().resolve()
+        for f in sorted(src_assets.iterdir()):
+            if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
+                dst_img = assets_dir / f.name
+                if dst_img.resolve() != f.resolve():
+                    shutil.copy2(f, dst_img)
+                lib_items.append({
+                    "file": f.name,
+                    "source": "real_photo",
+                    "tags": [],
+                    "notes": "",
+                    "added_at": datetime.now().isoformat(timespec="seconds"),
+                })
+    if not lib_path.exists() or args.force or lib_items:
+        existing_blocked: list[str] = []
+        if lib_path.is_file() and not args.force:
+            try:
+                old = json.loads(lib_path.read_text(encoding="utf-8"))
+                existing_blocked = list(old.get("blocked_files") or [])
+            except (OSError, json.JSONDecodeError):
+                pass
+        lib_path.write_text(
+            json.dumps({
+                "site_id": pid,
+                "blocked_files": existing_blocked,
+                "items": lib_items,
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    article_url_tpl: dict[str, str] = {}
+    if args.article_url_zh.strip():
+        article_url_tpl["zh"] = args.article_url_zh.strip()
+    if args.article_url_en.strip():
+        article_url_tpl["en"] = args.article_url_en.strip()
 
     preset = dict(THEME_PRESETS[args.theme_preset])
     if args.layout:
@@ -172,25 +249,28 @@ def main() -> int:
             **({"zh": f"{args.name.strip()} 专业指南"} if "zh" in langs else {}),
             **({"en": f"{args.name.strip()} Field Guide"} if "en" in langs else {}),
         },
-        "default_kb": str(Path(args.kb).expanduser().resolve()) if args.kb and Path(args.kb).is_file() else "",
+        "default_kb": stored_kb,
         "output_format": args.output_format,
         "verified_links": dedup_links,
         "allow_any_links": bool(args.allow_any_links or not dedup_links),
         "compliance_redlines": args.redline,
         "terminology_locks": args.term,
+        "article_url_template": article_url_tpl,
         "theme": {
             "container_class": f"{pid}-article",
             **preset,
         },
     })
 
-    profile_dir = Path(args.workspace).expanduser().resolve() / "profiles" / pid
-    pf = profile_dir / "profile.json"
-    if pf.exists() and not args.force:
-        print(f"ERROR: Profile already exists: {pf} (pass --force to overwrite)", file=sys.stderr)
-        return 1
-    profile_dir.mkdir(parents=True, exist_ok=True)
     pf.write_text(json.dumps(profile_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if args.cms_python_dir.strip() or args.cms_ts_sanitizer.strip():
+        save_site_local_hooks(
+            ws,
+            pid,
+            cms_python_dir=args.cms_python_dir,
+            cms_ts_sanitizer=args.cms_ts_sanitizer,
+        )
 
     guide_path = profile_dir / "editorial-guide.md"
     if not guide_path.exists() or args.force:
@@ -211,11 +291,37 @@ def main() -> int:
             encoding="utf-8",
         )
 
+    publish_guide_path = profile_dir / "publish-guide.md"
+    if not publish_guide_path.exists() or args.force:
+        publish_guide_path.write_text(
+            f"# CMS Publishing Guide: {args.name.strip()} (`{pid}`)\n\n"
+            "> Machine-local private guide for `geo-cms-publisher`. Never store passwords, cookies, or API tokens here.\n\n"
+            "## CMS Entry\n\n"
+            f"- **Site URL**: {args.site_url.strip() or '(fill in site URL)'}\n"
+            "- **Admin Panel URL**: `(fill in CMS admin URL)`\n"
+            "- **Auth Method**: Existing logged-in browser session (pause for human takeover on login/CAPTCHA).\n"
+            "- **Default Action**: `publish` (or `draft` if human review in CMS is required).\n\n"
+            "## Field Mapping (Always Match `publish-manifest.json` Verbatim)\n\n"
+            "- **Title**: `item.title`\n"
+            "- **Slug / URL Suffix**: `item.slug` (NEVER auto-generate or alter)\n"
+            "- **Publish Date**: `item.publish_date`\n"
+            "- **Language**: `item.lang`\n"
+            "- **HTML Content**: upload or paste full contents of `item.html_file`\n",
+            encoding="utf-8",
+        )
+
     print(json.dumps({
         "status": "ok",
         "profile_id": pid,
+        "profile_dir": str(profile_dir),
         "profile_path": str(pf),
         "editorial_guide": str(guide_path),
+        "publish_guide": str(publish_guide_path),
+        "kb_dir": str(kb_dir),
+        "default_kb": resolved_kb,
+        "assets_dir": str(assets_dir),
+        "asset_library": str(lib_path),
+        "imported_assets_count": len(lib_items),
         "extracted_links_count": len(dedup_links),
     }, ensure_ascii=False, indent=2))
     return 0

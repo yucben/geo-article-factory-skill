@@ -68,6 +68,23 @@ export function resolveProfile(state, articleDir, explicitProfilePath = '') {
   for (const cand of candidates) {
     if (fs.existsSync(cand)) {
       const raw = JSON.parse(fs.readFileSync(cand, 'utf8'));
+      const cacheCandidates = [path.join(path.dirname(cand), 'sitemap-links.json')];
+      if (pid) {
+        const wsOverlay = path.join(path.resolve(articleDir, '../..'), 'profiles', pid, 'sitemap-links.json');
+        if (!cacheCandidates.includes(wsOverlay)) cacheCandidates.push(wsOverlay);
+      }
+      const baseLinks = Array.isArray(raw.verified_links) ? raw.verified_links : [];
+      const merged = [...baseLinks];
+      for (const scPath of cacheCandidates) {
+        if (!fs.existsSync(scPath)) continue;
+        try {
+          const sc = JSON.parse(fs.readFileSync(scPath, 'utf8'));
+          if (sc && Array.isArray(sc.urls) && sc.urls.length) {
+            merged.push(...sc.urls.map((u) => String(u).trim()).filter(Boolean));
+          }
+        } catch {}
+      }
+      raw.verified_links = [...new Set(merged)];
       return normalizeProfile(raw);
     }
   }

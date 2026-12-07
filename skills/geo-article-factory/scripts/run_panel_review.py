@@ -22,6 +22,11 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import (  # noqa: E402
+    compute_review_fingerprints,
+    extract_svg_texts,
+    resolve_referenced_assets,
+)
 from profile_loader import load_profile  # noqa: E402
 
 DEFAULT_PANEL_BY_AUTHOR_VENDOR = {
@@ -96,6 +101,18 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                 parts.extend(f"- `{u}`" for u in vlinks)
             profile_rules = "\n".join(parts) + "\n"
 
+    visual_audit = ""
+    slots = resolve_referenced_assets(article_dir, lang, draft)
+    if slots:
+        vparts = ["\n## Referenced Visual Captions & SVG Diagram Text (Audit Against Fact Sheet Too)"]
+        for slot in slots:
+            vparts.append(f"- Slot `{slot['id']}` (`{slot['rel_path']}`): alt=\"{slot['alt']}\" | caption=\"{slot['caption']}\"")
+            if slot["is_svg"] and slot["full_path"].is_file():
+                svg_lines = extract_svg_texts(slot["full_path"])
+                if svg_lines:
+                    vparts.append(f"  - SVG text ({slot['rel_path']}): " + " | ".join(svg_lines))
+        visual_audit = "\n".join(vparts) + "\n"
+
     return f"""You are an independent, blind GEO & editorial judge.
 Do NOT edit any files. Return your critique and finish with the exact fenced ```json block specified in the rubric.
 
@@ -116,7 +133,7 @@ Only flag genuine factual mismatches against the Fact Sheet below or real regula
 
 ## Locked Fact Sheet (Source of Truth)
 {fact_sheet}
-
+{visual_audit}
 ## Draft Under Review ({draft_path.name})
 {draft}
 """
@@ -129,6 +146,7 @@ def evaluate_results(
     round_num: int,
     author_model: str,
     review_mode: str = "multi_vendor",
+    fingerprints: dict | None = None,
 ) -> dict:
     valid_scores: list[float] = []
     factual_scores: list[float] = []
@@ -158,6 +176,12 @@ def evaluate_results(
     mean_score = round(sum(valid_scores) / len(valid_scores), 2) if valid_scores else None
     min_fact = min(factual_scores) if factual_scores else None
 
+    effective_review_mode = review_mode
+    degraded_reason = ""
+    if review_mode == "multi_vendor" and len(valid_scores) == 1:
+        effective_review_mode = "single_cross_vendor_degraded"
+        degraded_reason = "only_one_valid_reviewer"
+
     if not valid_scores:
         decision = "review_failed_no_valid_json"
     elif all_p0 or (min_fact is not None and min_fact < fact_floor):
@@ -169,18 +193,25 @@ def evaluate_results(
     else:
         decision = "revise_for_next_round"
 
+    fp = fingerprints or {}
     return {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "lang": lang,
         "round": round_num,
         "author_model": author_model,
-        "review_mode": review_mode,
+        "review_mode": effective_review_mode,
+        "degraded_reason": degraded_reason,
+        "requested_reviewer_count": len(results),
         "valid_reviewer_count": len(valid_scores),
         "mean_score": mean_score,
         "min_factual_fidelity": min_fact,
         "decision": decision,
+        "p0_count": len(all_p0),
         "p0_blockers": all_p0,
         "p1_improvements": all_p1,
+        "draft_sha256": fp.get("draft_sha256"),
+        "svg_hashes": fp.get("svg_hashes") or {},
+        "manifest_sha256": fp.get("manifest_sha256"),
         "results": results,
     }
 
@@ -194,9 +225,15 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
         "lang": summary["lang"],
         "round": summary["round"],
         "review_mode": summary.get("review_mode", "multi_vendor"),
+        "degraded_reason": summary.get("degraded_reason", ""),
+        "requested_reviewer_count": summary.get("requested_reviewer_count", summary["valid_reviewer_count"]),
+        "valid_reviewer_count": summary["valid_reviewer_count"],
         "mean_score": summary["mean_score"],
         "min_factual_fidelity": summary["min_factual_fidelity"],
-        "valid_reviewer_count": summary["valid_reviewer_count"],
+        "p0_count": summary.get("p0_count", len(summary.get("p0_blockers") or [])),
+        "draft_sha256": summary.get("draft_sha256"),
+        "svg_hashes": summary.get("svg_hashes") or {},
+        "manifest_sha256": summary.get("manifest_sha256"),
         "decision": summary["decision"],
     })
     history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -211,6 +248,7 @@ def run_herdr_reviewer(
     report_out: Path,
     decisions_tsv: Path,
     timeout_sec: int,
+    fallback: bool = True,
 ) -> dict:
     cmd = [
         sys.executable,
@@ -224,6 +262,8 @@ def run_herdr_reviewer(
         "--exec",
         "--timeout", str(timeout_sec),
     ]
+    if fallback:
+        cmd.append("--fallback")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_sec + 30)
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
@@ -252,6 +292,7 @@ def main() -> int:
     parser.add_argument("--report", nargs="*", default=[], help="Saved reviewer output file(s) to parse (ingest mode)")
     parser.add_argument("--review-mode", default="multi_vendor", choices=["multi_vendor", "single_vendor_fallback"])
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
+    parser.add_argument("--fallback", action=argparse.BooleanOptionalAction, default=True, help="Pass --fallback to herdr-orch cross-vendor runner (default: enabled)")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
 
@@ -265,12 +306,16 @@ def main() -> int:
     round_dir = article_dir / "reviews" / f"{args.lang}-round-{args.round}"
     round_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = round_dir / "blind-prompt.md"
+    prompt_fp_file = round_dir / "prompt-fingerprints.json"
+    fingerprints = compute_review_fingerprints(article_dir, args.lang, draft_path)
 
     if args.mode == "prompt-only":
         prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+        prompt_fp_file.write_text(json.dumps(fingerprints, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
             "mode": "prompt-only",
             "prompt_file": str(prompt_file),
+            "draft_sha256": fingerprints["draft_sha256"],
             "next_step": "Send prompt_file to 2 cross-vendor models, save responses as .txt, then run --mode ingest --report <f1> <f2>.",
         }, ensure_ascii=False, indent=2))
         return 0
@@ -279,6 +324,23 @@ def main() -> int:
         if not args.report:
             print("ERROR: --mode ingest requires at least one --report <file>.", file=sys.stderr)
             return 2
+        if prompt_fp_file.is_file():
+            try:
+                expected_fp = json.loads(prompt_fp_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                expected_fp = None
+            if isinstance(expected_fp, dict):
+                if (
+                    expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
+                    or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
+                    or expected_fp.get("manifest_sha256") != fingerprints.get("manifest_sha256")
+                ):
+                    print(
+                        "ERROR: INGEST_INPUT_DRIFT — draft, SVG, or manifest changed after blind-prompt.md was generated. "
+                        "Re-run --mode prompt-only before ingesting reviewer reports.",
+                        file=sys.stderr,
+                    )
+                    return 2
         results = []
         for rep_str in args.report:
             rp = Path(rep_str).expanduser().resolve()
@@ -289,17 +351,28 @@ def main() -> int:
                 "report_path": str(rp),
                 "parsed": extract_json_block(raw),
             })
-        summary = evaluate_results(results, state, args.lang, args.round, args.author_model, review_mode=args.review_mode)
+        summary = evaluate_results(
+            results,
+            state,
+            args.lang,
+            args.round,
+            args.author_model,
+            review_mode=args.review_mode,
+            fingerprints=fingerprints,
+        )
         save_summary(article_dir, round_dir, summary)
         print(json.dumps({
             "lang": args.lang,
             "round": args.round,
+            "review_mode": summary["review_mode"],
+            "degraded_reason": summary["degraded_reason"],
             "valid_reviewer_count": summary["valid_reviewer_count"],
             "mean_score": summary["mean_score"],
             "min_factual_fidelity": summary["min_factual_fidelity"],
             "decision": summary["decision"],
             "p0_count": len(summary["p0_blockers"]),
             "p1_count": len(summary["p1_improvements"]),
+            "draft_sha256": summary["draft_sha256"],
             "summary_path": str(round_dir / "summary.json"),
         }, ensure_ascii=False, indent=2))
         return 0 if summary["valid_reviewer_count"] > 0 else 1
@@ -323,21 +396,43 @@ def main() -> int:
         futs = {}
         for idx, rev in enumerate(reviewers, 1):
             rep = round_dir / f"reviewer-{idx}-{rev}.txt"
-            futs[ex.submit(run_herdr_reviewer, candidate_script, rev, args.author_model, article_dir, prompt_file, rep, decisions_tsv, args.timeout)] = rev
+            futs[ex.submit(
+                run_herdr_reviewer,
+                candidate_script,
+                rev,
+                args.author_model,
+                article_dir,
+                prompt_file,
+                rep,
+                decisions_tsv,
+                args.timeout,
+                args.fallback,
+            )] = rev
         for fut in as_completed(futs):
             results.append(fut.result())
 
-    summary = evaluate_results(results, state, args.lang, args.round, args.author_model, review_mode="multi_vendor")
+    summary = evaluate_results(
+        results,
+        state,
+        args.lang,
+        args.round,
+        args.author_model,
+        review_mode="multi_vendor",
+        fingerprints=fingerprints,
+    )
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({
         "lang": args.lang,
         "round": args.round,
+        "review_mode": summary["review_mode"],
+        "degraded_reason": summary["degraded_reason"],
         "valid_reviewer_count": summary["valid_reviewer_count"],
         "mean_score": summary["mean_score"],
         "min_factual_fidelity": summary["min_factual_fidelity"],
         "decision": summary["decision"],
         "p0_count": len(summary["p0_blockers"]),
         "p1_count": len(summary["p1_improvements"]),
+        "draft_sha256": summary["draft_sha256"],
         "summary_path": str(round_dir / "summary.json"),
     }, ensure_ascii=False, indent=2))
     return 0 if summary["valid_reviewer_count"] > 0 else 1

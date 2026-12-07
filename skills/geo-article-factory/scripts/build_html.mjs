@@ -331,7 +331,11 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
       tokens[i + 2]?.type === 'paragraph_close'
     ) {
       const imgTok = tokens[i + 1].children[0];
-      const src = imgTok.attrGet('src') || '';
+      const rawSrc = imgTok.attrGet('src') || '';
+      let src = rawSrc;
+      try {
+        src = decodeURIComponent(rawSrc);
+      } catch {}
       const alt = imgTok.content || '';
       const caption = imgTok.attrGet('title') || '';
       const slotIndex = imageSlots.length;

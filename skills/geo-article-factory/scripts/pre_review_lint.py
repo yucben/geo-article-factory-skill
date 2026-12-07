@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Deterministic pre-review linter run BEFORE multi-vendor blind scoring.
+
+Catches mechanical P0s cheaply before spending cross-vendor LLM review rounds:
+- Terminology rules across draft.<lang>.md, referenced SVG <text> nodes, and figure alt/captions.
+- Bilingual URL routing isolation (lang_url_rules) and verified link allowlist (+ optional cluster links).
+- Required mutual interlinks (optional --cluster-links).
+- Anti-defensive copy gate (check-defensive-copy) if installed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import (  # noqa: E402
+    extract_markdown_urls,
+    extract_svg_texts,
+    resolve_referenced_assets,
+)
+from profile_loader import load_profile  # noqa: E402
+
+
+def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str], list[str], set[str]]:
+    """Load extra allowed URLs, optional required sibling URLs, and forbidden future URLs from cluster JSON."""
+    if not path_str:
+        return set(), [], set()
+    cp = Path(path_str).expanduser().resolve()
+    if not cp.is_file():
+        raise FileNotFoundError(f"Cluster links file not found: {cp}")
+    data = json.loads(cp.read_text(encoding="utf-8"))
+    extra_allowed: set[str] = set()
+    required: list[str] = []
+    forbidden: set[str] = set()
+
+    if isinstance(data, list):
+        extra_allowed.update(str(u).strip() for u in data if str(u).strip())
+    elif isinstance(data, dict):
+        # Support {"zh": [...], "en": [...]} or {"allowed": [...], "required_by_slug": {...}}
+        if isinstance(data.get(lang), list):
+            extra_allowed.update(str(u).strip() for u in data[lang] if str(u).strip())
+        if isinstance(data.get("allowed"), list):
+            extra_allowed.update(str(u).strip() for u in data["allowed"] if str(u).strip())
+        if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
+            extra_allowed.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
+        abs_map = data.get("allowed_by_slug")
+        if isinstance(abs_map, dict):
+            entry = abs_map.get(slug)
+            if isinstance(entry, list):
+                extra_allowed.update(str(u).strip() for u in entry if str(u).strip())
+            elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                extra_allowed.update(str(u).strip() for u in entry[lang] if str(u).strip())
+        forb_map = data.get("forbidden_by_slug")
+        if isinstance(forb_map, dict):
+            entry = forb_map.get(slug)
+            if isinstance(entry, list):
+                forbidden.update(str(u).strip() for u in entry if str(u).strip())
+            elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                forbidden.update(str(u).strip() for u in entry[lang] if str(u).strip())
+        req_map = data.get("required_by_slug")
+        if isinstance(req_map, dict):
+            entry = req_map.get(slug)
+            if isinstance(entry, list):
+                required.extend(str(u).strip() for u in entry if str(u).strip())
+            elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                required.extend(str(u).strip() for u in entry[lang] if str(u).strip())
+        extra_allowed.update(required)
+    return extra_allowed, required, forbidden
+
+
+def lint_language(
+    article_dir: Path,
+    profile: dict,
+    slug: str,
+    lang: str,
+    cluster_links_path: str = "",
+    skip_defensive_copy: bool = False,
+) -> dict:
+    draft_path = article_dir / f"draft.{lang}.md"
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not draft_path.is_file():
+        return {
+            "lang": lang,
+            "draft": str(draft_path),
+            "passed": False,
+            "errors": [f"Draft file missing: {draft_path}"],
+            "warnings": [],
+            "link_count": 0,
+            "svg_text_count": 0,
+        }
+
+    draft_text = draft_path.read_text(encoding="utf-8")
+    slots = resolve_referenced_assets(article_dir, lang, draft_text)
+
+    # Collect all text surfaces to check terminology rules against
+    surfaces: list[tuple[str, str]] = [(draft_path.name, draft_text)]
+    svg_text_count = 0
+    for slot in slots:
+        if slot["alt"]:
+            surfaces.append((f"image-alt:{slot['id']}", slot["alt"]))
+        if slot["caption"]:
+            surfaces.append((f"image-caption:{slot['id']}", slot["caption"]))
+        if slot["is_svg"]:
+            fp: Path = slot["full_path"]
+            if fp.is_file():
+                svg_lines = extract_svg_texts(fp)
+                svg_text_count += len(svg_lines)
+                if svg_lines:
+                    surfaces.append((f"svg:{slot['rel_path']}", "\n".join(svg_lines)))
+
+    # 1. Terminology rules check across draft + SVG text + captions
+    for rule in profile.get("terminology_rules") or []:
+        rule_langs = rule.get("langs") or []
+        if rule_langs and lang not in rule_langs:
+            continue
+        pat = rule["pattern"]
+        expect = rule.get("expect") or ""
+        note = rule.get("note") or ""
+        try:
+            rx = re.compile(pat)
+        except re.error as exc:
+            warnings.append(f"Invalid terminology_rules regex '{pat}': {exc}")
+            continue
+        for surf_name, surf_text in surfaces:
+            for m in rx.finditer(surf_text):
+                snippet = m.group(0)
+                hint = f" -> use '{expect}'" if expect else ""
+                extra = f" ({note})" if note else ""
+                errors.append(f"Terminology rule violated in {surf_name}: matched '{snippet}'{hint}{extra}")
+
+    # 2. URL allowlist + bilingual routing isolation + cluster required/forbidden links
+    urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
+    extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
+
+    if forbidden_links:
+        hit_forbidden = sorted({u for u in urls if u in forbidden_links})
+        if hit_forbidden:
+            errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
+
+    allowed = set(profile.get("verified_links") or []) | extra_allowed
+    enforce_links = not bool(profile.get("allow_any_links"))
+    if enforce_links and allowed:
+        unverified = sorted({u for u in urls if u not in allowed})
+        if unverified:
+            errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}")
+
+    # Bilingual routing rules on primary site host
+    lang_rule = (profile.get("lang_url_rules") or {}).get(lang)
+    primary_host = (urlparse(profile.get("site_url") or "").hostname or "").lower()
+    if lang_rule:
+        req_prefix = lang_rule.get("require_path_prefix") or ""
+        forbid_prefix = lang_rule.get("forbid_path_prefix") or ""
+        exempt = set(lang_rule.get("exempt_hosts") or [])
+        for u in sorted(set(urls)):
+            parsed = urlparse(u)
+            host = (parsed.hostname or "").lower()
+            if not host or host in exempt:
+                continue
+            if primary_host and host != primary_host and not host.endswith("." + primary_host):
+                continue
+            path = parsed.path or "/"
+            if req_prefix and not path.startswith(req_prefix):
+                errors.append(f"Bilingual URL isolation ({lang}): '{u}' must start with '{req_prefix}'")
+            if forbid_prefix and path.startswith(forbid_prefix):
+                errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
+
+    # Required sibling links (for batch interlinking)
+    url_set = set(urls)
+    missing_req = [u for u in required_links if u not in url_set]
+    if missing_req:
+        errors.append(f"Missing required cluster sibling link(s): {missing_req}")
+
+    # 3. Anti-defensive copy gate if installed
+    defensive_status = "skipped"
+    if not skip_defensive_copy:
+        cdc_bin = shutil.which("check-defensive-copy")
+        if cdc_bin:
+            proc = subprocess.run([cdc_bin, str(draft_path)], capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                defensive_status = "failed"
+                detail = (proc.stdout.strip() or proc.stderr.strip())[-500:]
+                errors.append(f"check-defensive-copy failed (rc={proc.returncode}): {detail}")
+            else:
+                defensive_status = "passed"
+        else:
+            defensive_status = "not_installed"
+            warnings.append("check-defensive-copy not found on PATH; anti-defensive gate skipped.")
+
+    return {
+        "lang": lang,
+        "draft": str(draft_path),
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "link_count": len(set(urls)),
+        "svg_text_count": svg_text_count,
+        "defensive_copy": defensive_status,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Deterministic pre-review linter for GEO drafts, SVG text, and URLs.")
+    parser.add_argument("--article-dir", required=True)
+    parser.add_argument("--lang", default="", choices=["", "zh", "en"], help="Single language (default: all profile languages)")
+    parser.add_argument("--profile-path", default="", help="Optional explicit profile.json path")
+    parser.add_argument("--cluster-links", default="", help="Optional cluster-links.json file with extra allowed/required sibling URLs")
+    parser.add_argument("--skip-defensive-copy", action="store_true", help="Skip check-defensive-copy CLI check")
+    args = parser.parse_args()
+
+    article_dir = Path(args.article_dir).expanduser().resolve()
+    state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+    pid = state.get("profile_id") or state.get("site")
+    explicit_pp = Path(args.profile_path) if args.profile_path else (
+        Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
+    )
+    profile = load_profile(pid, workspace=article_dir.parent.parent, profile_path=explicit_pp)
+    langs = [args.lang] if args.lang else (state.get("languages") or profile["languages"])
+    slug = state["slug"]
+
+    cluster_path = args.cluster_links.strip()
+    if not cluster_path and state.get("cluster_links_path") and Path(state["cluster_links_path"]).is_file():
+        cluster_path = str(state["cluster_links_path"])
+
+    reports = [
+        lint_language(
+            article_dir=article_dir,
+            profile=profile,
+            slug=slug,
+            lang=lang,
+            cluster_links_path=cluster_path,
+            skip_defensive_copy=args.skip_defensive_copy,
+        )
+        for lang in langs
+    ]
+    all_passed = all(r["passed"] for r in reports)
+    out = {
+        "site": profile["id"],
+        "slug": slug,
+        "all_passed": all_passed,
+        "reports": reports,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
