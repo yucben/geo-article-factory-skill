@@ -687,7 +687,15 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
     def test_audit_site_links_internal_error_vs_external_warning(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import socketserver
         import threading
+
+        class FastHTTPServer(ThreadingHTTPServer):
+            def server_bind(self):
+                socketserver.TCPServer.server_bind(self)
+                host, port = self.server_address[:2]
+                self.server_name = str(host)
+                self.server_port = port
 
         routes: dict[str, tuple[int, str, bytes]] = {}
 
@@ -708,7 +716,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockSite)
+        srv = FastHTTPServer(("127.0.0.1", 0), MockSite)
         port = srv.server_address[1]
         base = f"http://127.0.0.1:{port}"
         th = threading.Thread(target=srv.serve_forever, daemon=True)

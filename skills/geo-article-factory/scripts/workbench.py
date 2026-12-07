@@ -29,6 +29,7 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -1322,6 +1323,16 @@ def find_free_port(preferred: int) -> int:
         return int(s.getsockname()[1])
 
 
+class LocalThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound to loopback without slow reverse-DNS socket.getfqdn() stalls on macOS."""
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 def create_server(
     workspace: Path,
     port: int = 8788,
@@ -1335,7 +1346,7 @@ def create_server(
     inst = instance_id or secrets.token_hex(8)
     handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir, inst)
     actual_port = port if port == 0 else find_free_port(port)
-    srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
+    srv = LocalThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
 
 
@@ -1459,13 +1470,15 @@ def ensure_running_workbench(
         if export_dir:
             cmd.extend(["--export-dir", export_dir])
 
+        child_env = utf8_env()
+        child_env["PYTHONUNBUFFERED"] = "1"
         with log_path.open("ab") as log_f:
             proc = subprocess.Popen(
                 cmd,
                 stdout=log_f,
                 stderr=log_f,
                 stdin=subprocess.DEVNULL,
-                env=utf8_env(),
+                env=child_env,
                 **detached_popen_kwargs(),
             )
 
@@ -1552,9 +1565,9 @@ def main() -> int:
         )
     except OSError:
         pass
-    print(f"GEO Article Factory Workbench running at {url}")
-    print(f"Workspace: {ws}")
-    print("Press Ctrl+C to stop.")
+    print(f"GEO Article Factory Workbench running at {url}", flush=True)
+    print(f"Workspace: {ws}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     if args.open:
         open_browser_url(url)
     try:
