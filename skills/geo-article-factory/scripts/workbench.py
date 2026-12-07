@@ -679,6 +679,15 @@ def make_handler(
                 return
 
             if path == "/api/health":
+                qs = parse_qs(urlparse(self.path).query)
+                if qs.get("quick") == ["1"]:
+                    self._send_json({
+                        "ok": True,
+                        "workspace": str(workspace),
+                        "pid": os.getpid(),
+                        "instance_id": instance_id,
+                    })
+                    return
                 node_info = check_node_deps(workspace)
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
@@ -1392,8 +1401,9 @@ def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") ->
         port = int(info.get("port") or 0)
         if port <= 0:
             return None
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health")
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health?quick=1")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=2.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("ok"):
             return None
@@ -1459,7 +1469,7 @@ def ensure_running_workbench(
                 **detached_popen_kwargs(),
             )
 
-        deadline = time.monotonic() + 8.0
+        deadline = time.monotonic() + 12.0
         verified: dict | None = None
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -1480,7 +1490,14 @@ def ensure_running_workbench(
                         proc.wait(timeout=2)
                     except Exception:
                         pass
-            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}")
+            log_tail = ""
+            if log_path.is_file():
+                try:
+                    log_tail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+                except OSError:
+                    pass
+            detail = f" ({log_tail})" if log_tail else ""
+            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}{detail}")
 
         if open_browser:
             open_browser_url(verified["url"])
