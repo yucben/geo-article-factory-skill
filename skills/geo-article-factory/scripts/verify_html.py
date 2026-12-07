@@ -369,7 +369,8 @@ def audit_file(
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
-    allowed = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
+    allowed_raw = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
+    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
     warnings: list[str] = []
     if enforce_links and allowed:
         unverified_links = [u for u in auditor.external_links if u not in allowed]

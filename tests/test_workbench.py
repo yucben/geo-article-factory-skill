@@ -278,7 +278,8 @@ class WorkbenchServerTest(unittest.TestCase):
     def test_ensure_running_workbench_reuses_instance(self) -> None:
         import os
         import signal
-        with tempfile.TemporaryDirectory() as iso_tmp:
+        import time
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_tmp:
             iso_ws = Path(iso_tmp)
             started = workbench.ensure_running_workbench(iso_ws, port=0, open_browser=False)
             pid = started["pid"]
@@ -292,6 +293,12 @@ class WorkbenchServerTest(unittest.TestCase):
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
+                # Give Windows a brief moment to close the child's .geo-workbench.log handle
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if workbench._probe_running_workbench(iso_ws) is None:
+                        break
+                    time.sleep(0.05)
 
 
 if __name__ == "__main__":

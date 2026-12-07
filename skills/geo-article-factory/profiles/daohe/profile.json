@@ -1,0 +1,83 @@
+{
+  "id": "daohe",
+  "name": "道和时尚 (daohefashion.com)",
+  "site_url": "https://daohefashion.com/",
+  "languages": [
+    "zh"
+  ],
+  "authors": {
+    "zh": "道和时尚"
+  },
+  "default_kickers": {
+    "zh": "草本头皮洗护指南"
+  },
+  "default_kb": "",
+  "output_format": "self_contained_html",
+  "article_url_template": {
+    "zh": "https://daohefashion.com/news/{slug}"
+  },
+  "verified_links": [
+    "https://daohefashion.com/",
+    "https://daohefashion.com/about",
+    "https://daohefashion.com/products",
+    "https://daohefashion.com/faq",
+    "https://daohefashion.com/contact",
+    "https://daohefashion.com/contact?type=trial#form",
+    "https://daohefashion.com/contact?type=cooperation#form",
+    "https://daohefashion.com/products/anti-hair-loss-shampoo",
+    "https://daohefashion.com/products/anti-hair-loss-essence",
+    "https://daohefashion.com/products/scalp-cleansing-paste",
+    "https://daohefashion.com/products/selenium-sulfide-shampoo",
+    "https://daohefashion.com/products/nourishing-shampoo",
+    "https://daohefashion.com/products/hair-mask",
+    "https://daohefashion.com/products/scalp-soothing-essence",
+    "https://daohefashion.com/products/polygonum-essence",
+    "https://daohefashion.com/news/daohe-brand-rd-certifications",
+    "https://daohefashion.com/news/daohe-product-matrix-guide",
+    "https://daohefashion.com/news/daohe-salon-cooperation-guide"
+  ],
+  "allow_any_links": false,
+  "compliance_redlines": [
+    "防脱宣称严格限定在持有特证的两款产品（国妆特字G20211805 与 国妆特字202412930），普通产品严禁出现防脱宣称。",
+    "严禁宣称生发、医疗疗效或白发转黑逆转。",
+    "遵循「轻留华厦」原则：默认省略工厂/OEM 细节，仅在需要信任背书时最多一句轻带，不堆砌生产许可证号或代工推销。"
+  ],
+  "terminology_locks": [
+    "道和时尚（古方新制——草本为本，科学为器）",
+    "国妆特字G20211805",
+    "国妆特字202412930"
+  ],
+  "scoring_policy": {
+    "target_score": 85.0,
+    "fallback_score_after_round_3": 80.0,
+    "max_rounds": 3,
+    "factual_fidelity_floor": 22.0
+  },
+  "theme": {
+    "container_class": "daohe-article",
+    "layout": "sidebar-toc",
+    "max_width_px": 1120,
+    "bg": "#FDF9F3",
+    "surface": "#FFFFFF",
+    "tint": "#F5EBDD",
+    "ink": "#332D29",
+    "muted": "#6B5E53",
+    "border": "rgba(51, 45, 41, 0.14)",
+    "accent": "#84592E",
+    "cta_bg": "#F5EBDD",
+    "cta_ink": "#332D29",
+    "cta_btn_bg": "#84592E",
+    "cta_btn_ink": "#FFFFFF",
+    "fonts_by_lang": {
+      "zh": "\"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", system-ui, -apple-system, sans-serif"
+    }
+  },
+  "cms_constraints": {
+    "max_html_bytes": 2097152,
+    "safe_budget_bytes": 1900000,
+    "forbid_inline_svg": true,
+    "rasterize_svg_to_webp": true,
+    "max_image_edge": 1800,
+    "require_cover_image": true
+  }
+}

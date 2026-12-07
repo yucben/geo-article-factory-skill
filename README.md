@@ -30,10 +30,17 @@
 ### Fast-Path：已有 Markdown + 本地图片 → 直接产出 Base64 HTML（跳过 Phase 1）
 
 ```bash
+# 通用主题（emerald-clean / warm-editorial / olive-gold / modern-slate / daohefashion / huaxia-cosmetic）
 python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
   --md path/to/article.md \
   --images-dir path/to/images \
-  --theme emerald-clean \
+  --theme daohefashion \
+  --out dist/article.html
+
+# 或直接套用内置站点 Profile（含配色、容器类与白名单内链核验：daohe / huaxia）
+python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
+  --md path/to/article.md \
+  --site huaxia \
   --out dist/article.html
 ```
 

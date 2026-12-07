@@ -30,10 +30,17 @@ Zero company-specific, industry-specific, or single-vendor host logic lives in t
 ### Fast-Path: Existing Markdown + Local Images → Static Base64 HTML
 
 ```bash
+# Standalone theme presets: emerald-clean | warm-editorial | olive-gold | modern-slate | daohefashion | huaxia-cosmetic
 python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
   --md path/to/article.md \
   --images-dir path/to/images \
-  --theme emerald-clean \
+  --theme daohefashion \
+  --out dist/article.html
+
+# Or apply built-in site profiles (daohe / huaxia) with colors, container class, and verified link allowlists:
+python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
+  --md path/to/article.md \
+  --site huaxia \
   --out dist/article.html
 ```
 

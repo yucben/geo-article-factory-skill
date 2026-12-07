@@ -40,11 +40,11 @@ If the user **already has a finished `.md` file + local images** and only wants 
 ```bash
 python3 <SKILL_DIR>/scripts/convert_md_to_html.py \
   --md <path/to/article.md> [--images-dir <path/to/images>] \
-  [--theme emerald-clean|warm-editorial|olive-gold|modern-slate] \
+  [--theme emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic] \
   [--site <site-id> --workspace .] [--date <YYYY-MM-DD>] [--out <output.html>]
 ```
 
-Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Pass `--site <site-id>` only if you want to apply an existing project's colors, verified links, and local CMS hooks.
+Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Built-in profiles `daohe` (`daohefashion.com`) and `huaxia` (`huaxia-cosmetic.com`) work out of the box via `--site daohe` / `--site huaxia`, or use `--theme daohefashion` / `--theme huaxia-cosmetic` for standalone visual styling with arbitrary links.
 
 ---
 
@@ -61,7 +61,7 @@ Then run:
 ```bash
 python3 <SKILL_DIR>/scripts/init_profile.py \
   --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
-  --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate> \
+  --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic> \
   --kb <path/to/kb.md> [--assets-dir <path/to/real-photos>] \
   [--article-url-zh "<https://example.com/zh/guides/{slug}/>"] \
   [--article-url-en "<https://example.com/guides/{slug}/>"] \

@@ -1,0 +1,124 @@
+{
+  "id": "huaxia",
+  "name": "华厦官网 (huaxia-cosmetic.com)",
+  "site_url": "https://huaxia-cosmetic.com/",
+  "languages": [
+    "zh",
+    "en"
+  ],
+  "authors": {
+    "zh": "广州华厦生物制药有限公司（Huaxia Cosmetic）",
+    "en": "Guangzhou Huaxia Biopharmaceutical Co., Ltd. (Huaxia Cosmetic)"
+  },
+  "default_kickers": {
+    "zh": "化妆品 OEM/ODM 供应链实务指南",
+    "en": "Cosmetics OEM/ODM Sourcing Guide"
+  },
+  "default_kb": "",
+  "output_format": "self_contained_html",
+  "article_url_template": {
+    "zh": "https://huaxia-cosmetic.com/zh/guides/{slug}/",
+    "en": "https://huaxia-cosmetic.com/guides/{slug}/"
+  },
+  "lang_url_rules": {
+    "zh": {
+      "require_path_prefix": "/zh/",
+      "exempt_hosts": [
+        "daohefashion.com"
+      ]
+    },
+    "en": {
+      "forbid_path_prefix": "/zh/",
+      "exempt_hosts": [
+        "daohefashion.com"
+      ]
+    }
+  },
+  "verified_links": [
+    "https://huaxia-cosmetic.com/",
+    "https://huaxia-cosmetic.com/capabilities/",
+    "https://huaxia-cosmetic.com/terms/",
+    "https://huaxia-cosmetic.com/faq/",
+    "https://huaxia-cosmetic.com/zh/guides/private-label-oem-odm-cooperation-guide/",
+    "https://daohefashion.com/",
+    "https://huaxia-cosmetic.com/about/",
+    "https://huaxia-cosmetic.com/contact/",
+    "https://huaxia-cosmetic.com/products/",
+    "https://huaxia-cosmetic.com/guides/",
+    "https://huaxia-cosmetic.com/guides/private-label-oem-odm-cooperation-guide/",
+    "https://huaxia-cosmetic.com/guides/inside-guangzhou-huaxia-cosmetics-oem-odm-capabilities/",
+    "https://huaxia-cosmetic.com/guides/how-oem-skincare-programs-move-from-brief-to-written-quote/",
+    "https://huaxia-cosmetic.com/zh/",
+    "https://huaxia-cosmetic.com/zh/about/",
+    "https://huaxia-cosmetic.com/zh/capabilities/",
+    "https://huaxia-cosmetic.com/zh/terms/",
+    "https://huaxia-cosmetic.com/zh/faq/",
+    "https://huaxia-cosmetic.com/zh/contact/",
+    "https://huaxia-cosmetic.com/zh/products/",
+    "https://huaxia-cosmetic.com/zh/guides/",
+    "https://huaxia-cosmetic.com/zh/guides/inside-guangzhou-huaxia-cosmetics-oem-odm-capabilities/",
+    "https://huaxia-cosmetic.com/zh/guides/how-oem-skincare-programs-move-from-brief-to-written-quote/",
+    "https://huaxia-cosmetic.com/guides/guangzhou-huaxia-factory-overview/",
+    "https://huaxia-cosmetic.com/guides/huaxia-cleanroom-equipment-qc-system/",
+    "https://huaxia-cosmetic.com/guides/huaxia-rd-patents-inhouse-brands/",
+    "https://huaxia-cosmetic.com/guides/huaxia-certifications-export-compliance/",
+    "https://huaxia-cosmetic.com/guides/huaxia-moq-oem-odm-process-audit/",
+    "https://huaxia-cosmetic.com/zh/guides/guangzhou-huaxia-factory-overview/",
+    "https://huaxia-cosmetic.com/zh/guides/huaxia-cleanroom-equipment-qc-system/",
+    "https://huaxia-cosmetic.com/zh/guides/huaxia-rd-patents-inhouse-brands/",
+    "https://huaxia-cosmetic.com/zh/guides/huaxia-certifications-export-compliance/",
+    "https://huaxia-cosmetic.com/zh/guides/huaxia-moq-oem-odm-process-audit/",
+    "https://huaxia-cosmetic.com/products/ready-stock/",
+    "https://huaxia-cosmetic.com/zh/products/ready-stock/",
+    "https://huaxia-cosmetic.com/products/smoothing-hair-care-collection/",
+    "https://huaxia-cosmetic.com/zh/products/smoothing-hair-care-collection/"
+  ],
+  "allow_any_links": false,
+  "compliance_redlines": [
+    "不公开具体出厂单价表或包材绝对单价，报价须按配方体系、工艺与采购量评估。",
+    "不承诺无条件免费打样或包过备案/清关。",
+    "FDA MoCRA 严格表述为设施注册（facility registration），不得写为 FDA 认证或批准。",
+    "欧盟去屑配方严格遵循 ZPT-free（吡硫翁锌禁用）要求。",
+    "不编造未归档的客户品牌名称、高校合作或外部机构背书。"
+  ],
+  "terminology_locks": [
+    "广州华厦生物制药有限公司（Huaxia Cosmetic）",
+    "DEKRA ISO 22716 / GMPC 双体系认证",
+    "FDA MoCRA facility registration",
+    "MOQ 1,000 / 3,000 / 5,000 pcs/SKU"
+  ],
+  "scoring_policy": {
+    "target_score": 85.0,
+    "fallback_score_after_round_3": 80.0,
+    "max_rounds": 3,
+    "factual_fidelity_floor": 22.0
+  },
+  "theme": {
+    "container_class": "hx-article",
+    "layout": "single-column",
+    "max_width_px": 880,
+    "bg": "#F6F5EC",
+    "surface": "#FFFFFF",
+    "tint": "#EFECE0",
+    "ink": "#2A2C21",
+    "muted": "#555847",
+    "border": "rgba(42, 44, 33, 0.16)",
+    "accent": "#C5A500",
+    "cta_bg": "#2A2C21",
+    "cta_ink": "#F6F5EC",
+    "cta_btn_bg": "#C5A500",
+    "cta_btn_ink": "#1E2017",
+    "fonts_by_lang": {
+      "zh": "\"Source Sans 3\", \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+      "en": "\"Source Sans 3\", \"Segoe UI\", Arial, sans-serif"
+    }
+  },
+  "cms_constraints": {
+    "max_html_bytes": 2097152,
+    "safe_budget_bytes": 1900000,
+    "forbid_inline_svg": true,
+    "rasterize_svg_to_webp": true,
+    "max_image_edge": 1800,
+    "require_cover_image": true
+  }
+}

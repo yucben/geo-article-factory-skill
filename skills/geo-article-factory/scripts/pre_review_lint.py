@@ -149,10 +149,11 @@ def lint_language(
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
-    allowed = set(profile.get("verified_links") or []) | extra_allowed
+    allowed_raw = set(profile.get("verified_links") or []) | extra_allowed
+    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
     enforce_links = not bool(profile.get("allow_any_links"))
     if enforce_links and allowed:
-        unverified = sorted({u for u in urls if u not in allowed})
+        unverified = sorted({u for u in urls if u not in allowed and u.split("#", 1)[0] not in allowed})
         if unverified:
             errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}")
 
