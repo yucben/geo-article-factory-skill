@@ -555,7 +555,8 @@ def format_display_path(path: Path) -> str:
     s = str(path)
     m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", s)
     if m:
-        return f"{m.group(1).upper()}:\\{m.group(2).replace('/', '\\')}"
+        win_tail = m.group(2).replace("/", "\\")
+        return f"{m.group(1).upper()}:\\{win_tail}"
     return s
 
 

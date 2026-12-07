@@ -2,6 +2,7 @@
 """Cross-agent packaging, cross-OS UTF-8 resilience, clean-room install, and doc/CI hygiene tests."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -220,6 +221,23 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"init_profile crashed under cp1252: {proc.stderr}")
             out = json.loads(proc.stdout)
             self.assertEqual(out["profile_id"], "cn-brand")
+
+    def test_python_39_to_311_fstring_compatibility(self) -> None:
+        """Guard against PEP 701 backslashes inside f-string expressions (SyntaxError on Python < 3.12)."""
+        py_files = sorted(SCRIPTS.glob("*.py")) + sorted((REPO_ROOT / "tests").glob("*.py"))
+        for pf in py_files:
+            src = pf.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(pf))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for val in node.values:
+                        if isinstance(val, ast.FormattedValue):
+                            seg = ast.get_source_segment(src, val) or ""
+                            self.assertNotIn(
+                                "\\",
+                                seg,
+                                f"Backslash inside f-string expression breaks Python 3.9-3.11: {pf.name}:{val.lineno}: {seg}",
+                            )
 
     def test_ts_cms_hook_node_version_guard_and_detached_kwargs(self) -> None:
         kwargs = detached_popen_kwargs()
