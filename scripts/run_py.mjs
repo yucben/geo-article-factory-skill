@@ -24,7 +24,11 @@ const candidates =
       ];
 
 for (const [bin, prefix] of candidates) {
-  const probe = spawnSync(bin, [...prefix, '--version'], { stdio: 'ignore' });
+  const probe = spawnSync(
+    bin,
+    [...prefix, '-c', 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)'],
+    { stdio: 'ignore' }
+  );
   if (probe.status === 0) {
     const res = spawnSync(bin, [...prefix, ...args], {
       stdio: 'inherit',

@@ -154,16 +154,17 @@ def run_ts_cms_hook(html_path: Path, sanitizer_ts: Path) -> dict:
                 "which requires Node.js 22.6+ (standard HTML compilation only requires Node.js 18+)."
             ),
         }
+    sanitizer_uri = sanitizer_ts.resolve().as_uri()
     script = (
         "import fs from 'node:fs';\n"
-        f"const {{ sanitizeArticleHtml }} = await import({json.dumps(str(sanitizer_ts))});\n"
+        f"const {{ sanitizeArticleHtml }} = await import({json.dumps(sanitizer_uri)});\n"
         "let html = fs.readFileSync(process.argv[1], 'utf8');\n"
         "let idx = 0, dataImgCount = 0;\n"
         "html = html.replace(/src=\"(data:image\\/(?:webp|png|jpeg|gif);base64,[A-Za-z0-9+/=\\s]+)\"/gi, () => { dataImgCount += 1; return `src=\"/media/sim-upload-${++idx}.webp\"`; });\n"
         "const res = sanitizeArticleHtml(html);\n"
         "console.log(JSON.stringify({ cms: 'external-ts-sanitizer', valid: res.warnings.length === 0 && res.mediaKeys.length === dataImgCount, dataImgCount, mediaKeysCount: res.mediaKeys.length, warnings: res.warnings }));\n"
     )
-    proc = run_utf8([node_bin, "--experimental-strip-types", "-e", script, str(html_path)])
+    proc = run_utf8([node_bin, "--input-type=module", "--experimental-strip-types", "-e", script, str(html_path)])
     if proc.returncode != 0:
         return {"cms": "external-ts-sanitizer", "valid": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     return json.loads(proc.stdout.strip())

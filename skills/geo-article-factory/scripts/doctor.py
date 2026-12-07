@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -165,7 +166,12 @@ def install_node_deps() -> dict:
     pkg_json = SKILL_DIR / "package.json"
     if not pkg_json.is_file():
         return {"ok": False, "error": f"package.json not found inside {SKILL_DIR}."}
-    proc = run_utf8([npm_bin, "install", "--no-audit", "--no-fund"], cwd=SKILL_DIR, timeout=240)
+    try:
+        proc = run_utf8([npm_bin, "install", "--no-audit", "--no-fund"], cwd=SKILL_DIR, timeout=240)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "npm install timed out after 240s; check network or npm registry settings."}
+    except OSError as exc:
+        return {"ok": False, "error": f"Failed to launch npm ({npm_bin}): {exc}"}
     if proc.returncode != 0:
         return {
             "ok": False,
@@ -182,10 +188,11 @@ def write_local_config(workspace: Path, report: dict) -> Path:
     if cfg_path.is_file():
         try:
             loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                existing = loaded
-        except (OSError, json.JSONDecodeError):
-            existing = {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Refusing to overwrite malformed {cfg_path}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Refusing to overwrite {cfg_path}: expected a JSON object at top level.")
+        existing = loaded
     existing.setdefault("review_tier", report["review"]["recommended_tier"])
     existing.setdefault("browser_drivers", report["browser_drivers"])
     existing.setdefault("sites", {})
@@ -209,11 +216,18 @@ def main() -> int:
     report = diagnose(ws)
     if install_result is not None:
         report["install_result"] = install_result
+    write_error = None
     if args.write_local:
-        cfg_path = write_local_config(ws, report)
-        report["local_config_path"] = str(cfg_path)
+        try:
+            cfg_path = write_local_config(ws, report)
+            report["local_config_path"] = str(cfg_path)
+        except ValueError as exc:
+            write_error = str(exc)
+            report["local_config_error"] = write_error
 
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if write_error is not None:
+        return 1
     if install_result is not None and not install_result.get("ok"):
         return 1
     return 0 if report["ok"] else 1

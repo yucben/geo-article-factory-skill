@@ -18,7 +18,8 @@ GEO_SKILL = SKILLS_ROOT / "geo-article-factory"
 SCRIPTS = GEO_SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from runtime_env import detached_popen_kwargs  # noqa: E402
+from runtime_env import detached_popen_kwargs, parse_node_version  # noqa: E402
+import doctor  # noqa: E402
 import verify_html  # noqa: E402
 
 
@@ -131,10 +132,15 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             ws = root / "workspace"
             ws.mkdir()
 
+            clean_env = dict(os.environ)
+            clean_env.pop("GEO_FACTORY_NODE_PKG", None)
+            clean_env.pop("NODE_PATH", None)
+
             # 1. doctor.py reports missing sharp/markdown-it cleanly with exact skill_dir install command
             proc = subprocess.run(
                 [sys.executable, str(standalone / "scripts" / "doctor.py"), "--workspace", str(ws), "--write-local"],
                 cwd=str(ws),
+                env=clean_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -147,12 +153,31 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             self.assertIn(str(standalone.resolve()), data["node"]["install_cmd"])
             self.assertTrue((ws / ".geo-factory-local.json").is_file())
 
-            # 2. build_html.mjs missing-dep error must point to the standalone skill dir, never "skill repo root"
+            # 2. doctor.py refuses to overwrite a malformed .geo-factory-local.json
+            bad_cfg = ws / ".geo-factory-local.json"
+            bad_cfg.write_text("{ malformed json", encoding="utf-8")
+            bad_proc = subprocess.run(
+                [sys.executable, str(standalone / "scripts" / "doctor.py"), "--workspace", str(ws), "--write-local"],
+                cwd=str(ws),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            bad_data = json.loads(bad_proc.stdout)
+            self.assertIn("Refusing to overwrite malformed", bad_data.get("local_config_error", ""))
+            self.assertEqual(bad_cfg.read_text(encoding="utf-8"), "{ malformed json")
+
+            # 3. build_html.mjs missing-dep error must point to the standalone skill dir, never "skill repo root"
             node_bin = shutil.which("node")
             if node_bin:
                 b_proc = subprocess.run(
                     [node_bin, str(standalone / "scripts" / "build_html.mjs"), "--article-dir", str(ws)],
                     cwd=str(ws),
+                    env=clean_env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -216,6 +241,39 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         finally:
             verify_html.parse_node_version = orig_parse
             verify_html.shutil.which = orig_which
+
+        # If host Node >= 22.6, verify real TS sanitizer executes cleanly with --input-type=module & file:// URI
+        node_ver, _ = parse_node_version()
+        if node_ver and node_ver >= (22, 6, 0):
+            with tempfile.TemporaryDirectory() as td:
+                html_f = Path(td) / "article.html"
+                ts_f = Path(td) / "sanitizer.ts"
+                html_f.write_text('<img src="data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=" alt="x">', encoding="utf-8")
+                ts_f.write_text(
+                    "export function sanitizeArticleHtml(input: string): { warnings: string[]; mediaKeys: string[] } {\n"
+                    "  const matches = input.match(/\\/media\\/sim-upload-\\d+\\.webp/g) ?? [];\n"
+                    "  return { warnings: [], mediaKeys: matches };\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                ts_res = verify_html.run_ts_cms_hook(html_f, ts_f)
+                self.assertTrue(ts_res.get("valid"), f"TS hook failed: {ts_res}")
+                self.assertEqual(ts_res.get("mediaKeysCount"), 1)
+
+        # Verify doctor.install_node_deps handles TimeoutExpired cleanly instead of crashing
+        orig_run = doctor.run_utf8
+        orig_npm_which = doctor.shutil.which
+        try:
+            doctor.shutil.which = lambda _: "/usr/bin/npm"  # type: ignore[assignment]
+            def _raise_timeout(*_a, **_kw):
+                raise subprocess.TimeoutExpired(cmd=["npm"], timeout=240)
+            doctor.run_utf8 = _raise_timeout  # type: ignore[assignment]
+            inst = doctor.install_node_deps()
+            self.assertFalse(inst["ok"])
+            self.assertIn("timed out", inst["error"])
+        finally:
+            doctor.run_utf8 = orig_run
+            doctor.shutil.which = orig_npm_which
 
 
 if __name__ == "__main__":
