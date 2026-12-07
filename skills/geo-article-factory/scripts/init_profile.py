@@ -170,16 +170,19 @@ def main() -> int:
         links.append(args.site_url.strip())
 
     resolved_kb = ""
+    stored_kb = ""
     if args.kb and Path(args.kb).expanduser().is_file():
         src_kb = Path(args.kb).expanduser().resolve()
         links.extend(extract_links_from_kb(src_kb, args.site_url))
         if args.keep_external_kb:
             resolved_kb = str(src_kb)
+            stored_kb = resolved_kb
         else:
             dst_kb = kb_dir / src_kb.name
             if dst_kb.resolve() != src_kb:
                 shutil.copy2(src_kb, dst_kb)
             resolved_kb = str(dst_kb.resolve())
+            stored_kb = f"knowledge-base/{src_kb.name}"
 
     if args.sitemap and Path(args.sitemap).expanduser().is_file():
         links.extend(extract_links_from_sitemap(Path(args.sitemap).expanduser()))
@@ -246,7 +249,7 @@ def main() -> int:
             **({"zh": f"{args.name.strip()} 专业指南"} if "zh" in langs else {}),
             **({"en": f"{args.name.strip()} Field Guide"} if "en" in langs else {}),
         },
-        "default_kb": resolved_kb,
+        "default_kb": stored_kb,
         "output_format": args.output_format,
         "verified_links": dedup_links,
         "allow_any_links": bool(args.allow_any_links or not dedup_links),

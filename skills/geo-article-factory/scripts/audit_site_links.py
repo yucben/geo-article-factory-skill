@@ -21,6 +21,7 @@ import urllib.request
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from net_safety import safe_urlopen, validate_http_url  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from sync_sitemap import parse_sitemap_xml  # noqa: E402
 
@@ -61,11 +62,15 @@ class PageLinkExtractor(HTMLParser):
                 self.imgs.append(abs_img)
 
 
-def _http_get(url: str, timeout: int, read_body: bool = True) -> tuple[int, str, str]:
+def _http_get(url: str, timeout: int, read_body: bool = True, allow_private: bool = False) -> tuple[int, str, str]:
     """Return (status_code, final_url, body_text_or_error)."""
+    try:
+        validate_http_url(url, allow_private=allow_private)
+    except ValueError as exc:
+        return 0, url, str(exc)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout, allow_private=allow_private) as resp:
             status = int(getattr(resp, "status", 200))
             final_url = resp.geturl()
             body = resp.read().decode("utf-8", errors="replace") if read_body else ""
@@ -78,21 +83,25 @@ def _http_get(url: str, timeout: int, read_body: bool = True) -> tuple[int, str,
         return 0, url, str(exc)
 
 
-def _http_probe(url: str, timeout: int) -> tuple[int, str]:
+def _http_probe(url: str, timeout: int, allow_private: bool = False) -> tuple[int, str]:
     """Check URL liveness using HEAD with GET fallback for servers disallowing HEAD."""
+    try:
+        validate_http_url(url, allow_private=allow_private)
+    except ValueError as exc:
+        return 0, str(exc)
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout, allow_private=allow_private) as resp:
             return int(getattr(resp, "status", 200)), ""
     except urllib.error.HTTPError as e:
         code = int(e.code)
         e.close()
         if code in (403, 405, 501):
-            st, _, err = _http_get(url, timeout, read_body=False)
+            st, _, err = _http_get(url, timeout, read_body=False, allow_private=allow_private)
             return st, err
         return code, f"HTTP {code}"
     except Exception:
-        st, _, err = _http_get(url, timeout, read_body=False)
+        st, _, err = _http_get(url, timeout, read_body=False, allow_private=allow_private)
         return st, err
 
 
@@ -127,6 +136,7 @@ def main() -> int:
     parser.add_argument("--expect-url", action="append", default=[], help="Explicit page URL to audit (repeatable)")
     parser.add_argument("--full-site", action="store_true", help="Also fetch and audit all pages from sitemap.xml")
     parser.add_argument("--sitemap-url", default="", help="Override sitemap URL when --full-site is used")
+    parser.add_argument("--allow-private-network", action="store_true", help="Allow auditing localhost/private network targets")
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--timeout", type=int, default=15)
     parser.add_argument("--no-save", action="store_true", help="Do not write JSON report into profiles/<site>/batches/")
@@ -153,12 +163,27 @@ def main() -> int:
         if not sm_url:
             print("ERROR: No --manifest, --expect-url, or site_url available to audit.", file=sys.stderr)
             return 2
-        st, _, xml_body = _http_get(sm_url, args.timeout, read_body=True)
+        st, _, xml_body = _http_get(sm_url, args.timeout, read_body=True, allow_private=args.allow_private_network)
         if st != 200:
-            print(f"ERROR: Failed to fetch sitemap {sm_url} (status={st})", file=sys.stderr)
+            print(f"ERROR: Failed to fetch sitemap {sm_url} (status={st}, detail={xml_body})", file=sys.stderr)
             return 1
-        for u in parse_sitemap_xml(xml_body, base_url=sm_url, timeout=args.timeout):
+        try:
+            sm_urls = parse_sitemap_xml(
+                xml_body,
+                base_url=sm_url,
+                timeout=args.timeout,
+                allow_private=args.allow_private_network,
+                allowed_host=primary_host,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"ERROR: Sitemap parse/crawl failed: {exc}", file=sys.stderr)
+            return 1
+        for u in sm_urls:
             target_pages.setdefault(u, "")
+
+    if not target_pages:
+        print("ERROR: Audit resolved 0 target pages; refusing to report empty success.", file=sys.stderr)
+        return 1
 
     # 1. Fetch all target pages concurrently
     page_results: dict[str, dict] = {}
@@ -168,7 +193,7 @@ def main() -> int:
     probe_imgs: dict[str, set[str]] = {}
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-        futs = {ex.submit(_http_get, u, args.timeout, True): u for u in target_pages}
+        futs = {ex.submit(_http_get, u, args.timeout, True, args.allow_private_network): u for u in target_pages}
         for fut in as_completed(futs):
             u = futs[fut]
             status, final_url, body = fut.result()
@@ -212,7 +237,7 @@ def main() -> int:
     probe_status: dict[str, tuple[int, str]] = {u: (v["status"], "") for u, v in page_results.items()}
     if urls_to_probe:
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-            futs = {ex.submit(_http_probe, u, args.timeout): u for u in urls_to_probe}
+            futs = {ex.submit(_http_probe, u, args.timeout, args.allow_private_network): u for u in urls_to_probe}
             for fut in as_completed(futs):
                 u = futs[fut]
                 probe_status[u] = fut.result()

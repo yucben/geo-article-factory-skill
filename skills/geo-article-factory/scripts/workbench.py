@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 from datetime import datetime
 import hashlib
@@ -37,6 +38,11 @@ import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
@@ -551,6 +557,7 @@ def make_handler(
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
     export_dir: str = "",
+    instance_id: str = "",
 ):
     articles_root = (workspace / "articles").resolve()
     kb_root = (workspace / "knowledge-bases").resolve()
@@ -670,6 +677,8 @@ def make_handler(
                 self._send_json({
                     "ok": True,
                     "workspace": str(workspace),
+                    "pid": os.getpid(),
+                    "instance_id": instance_id,
                     "skill_dir": str(SKILL_DIR),
                     "articles_count": count,
                     "profiles_count": len(profiles),
@@ -1307,12 +1316,28 @@ def create_server(
     cms_python_dir: str = "",
     cms_ts_sanitizer: str = "",
     export_dir: str = "",
+    instance_id: str = "",
 ) -> tuple[ThreadingHTTPServer, str]:
     token = csrf_token or secrets.token_urlsafe(32)
-    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir)
+    inst = instance_id or secrets.token_hex(8)
+    handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir, inst)
     actual_port = port if port == 0 else find_free_port(port)
     srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
+
+
+@contextmanager
+def _workspace_startup_lock(workspace: Path):
+    lock_file = workspace / ".geo-workbench.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def open_browser_url(url: str) -> bool:
@@ -1339,7 +1364,7 @@ def open_browser_url(url: str) -> bool:
         return False
 
 
-def _probe_running_workbench(workspace: Path) -> dict | None:
+def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") -> dict | None:
     lock_path = workspace / ".geo-workbench.json"
     if not lock_path.is_file():
         return None
@@ -1351,11 +1376,25 @@ def _probe_running_workbench(workspace: Path) -> dict | None:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health")
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        if data.get("ok") and Path(str(data.get("workspace") or "")).resolve() == workspace.resolve():
-            return {"pid": info.get("pid"), "port": port, "url": f"http://127.0.0.1:{port}/", "workspace": str(workspace)}
+        if not data.get("ok"):
+            return None
+        if Path(str(data.get("workspace") or "")).resolve() != workspace.resolve():
+            return None
+        recorded_inst = str(info.get("instance_id") or "")
+        live_inst = str(data.get("instance_id") or "")
+        if expected_instance_id and live_inst != expected_instance_id:
+            return None
+        if recorded_inst and live_inst and recorded_inst != live_inst:
+            return None
+        return {
+            "pid": data.get("pid") or info.get("pid"),
+            "instance_id": live_inst or recorded_inst,
+            "port": port,
+            "url": f"http://127.0.0.1:{port}/",
+            "workspace": str(workspace),
+        }
     except Exception:
         return None
-    return None
 
 
 def ensure_running_workbench(
@@ -1368,56 +1407,65 @@ def ensure_running_workbench(
 ) -> dict:
     """Idempotently reuse an existing workbench for this workspace or launch one detached in the background."""
     ws = workspace.expanduser().resolve()
-    existing = _probe_running_workbench(ws)
-    if existing:
-        if open_browser:
-            open_browser_url(existing["url"])
-        return {"status": "already_running", **existing}
+    with _workspace_startup_lock(ws):
+        existing = _probe_running_workbench(ws)
+        if existing:
+            if open_browser:
+                open_browser_url(existing["url"])
+            return {"status": "already_running", **existing}
 
-    chosen_port = find_free_port(port)
-    log_path = ws / ".geo-workbench.log"
-    cmd = [
-        sys.executable,
-        str(Path(__file__).resolve()),
-        "--workspace", str(ws),
-        "--port", str(chosen_port),
-    ]
-    if cms_python_dir:
-        cmd.extend(["--cms-python-dir", cms_python_dir])
-    if cms_ts_sanitizer:
-        cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
-    if export_dir:
-        cmd.extend(["--export-dir", export_dir])
+        instance_id = secrets.token_hex(8)
+        log_path = ws / ".geo-workbench.log"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--workspace", str(ws),
+            "--port", str(port),
+            "--instance-id", instance_id,
+        ]
+        if cms_python_dir:
+            cmd.extend(["--cms-python-dir", cms_python_dir])
+        if cms_ts_sanitizer:
+            cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
+        if export_dir:
+            cmd.extend(["--export-dir", export_dir])
 
-    with log_path.open("ab") as log_f:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=log_f,
-            stderr=log_f,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+        with log_path.open("ab") as log_f:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_f,
+                stderr=log_f,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
 
-    url = f"http://127.0.0.1:{chosen_port}/"
-    deadline = time.monotonic() + 8.0
-    ready = False
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{chosen_port}/api/health", timeout=0.5) as resp:
-                if resp.status == 200:
-                    ready = True
-                    break
-        except Exception:
+        deadline = time.monotonic() + 8.0
+        verified: dict | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            verified = _probe_running_workbench(ws, expected_instance_id=instance_id)
+            if verified:
+                break
             time.sleep(0.15)
-    if not ready:
-        raise RuntimeError(f"Workbench failed to start on port {chosen_port}; check {log_path}")
 
-    lock_info = {"pid": proc.pid, "port": chosen_port, "url": url, "workspace": str(ws)}
-    atomic_write_text(ws / ".geo-workbench.json", json.dumps(lock_info, ensure_ascii=False, indent=2) + "\n")
-    if open_browser:
-        open_browser_url(url)
-    return {"status": "started", **lock_info}
+        if not verified:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}")
+
+        if open_browser:
+            open_browser_url(verified["url"])
+        return {"status": "started", **verified}
 
 
 def main() -> int:
@@ -1426,6 +1474,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8788, help="Preferred localhost port (default: 8788)")
     parser.add_argument("--open", action="store_true", help="Open the workbench in your default browser")
     parser.add_argument("--ensure-running", action="store_true", help="Reuse running workbench for this workspace or launch detached in background")
+    parser.add_argument("--instance-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--cms-python-dir", default=os.environ.get("GEO_CMS_PYTHON_DIR", ""), help="Optional external CMS dir containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default=os.environ.get("GEO_CMS_TS_SANITIZER", ""), help="Optional external TS sanitizer path")
     parser.add_argument("--export-dir", default=os.environ.get("GEO_EXPORT_DIR", ""), help="Optional export root directory (defaults to Desktop or workspace/exports)")
@@ -1444,12 +1493,14 @@ def main() -> int:
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0
 
+    instance_id = args.instance_id.strip() or secrets.token_hex(8)
     srv, _ = create_server(
         ws,
         args.port,
         cms_python_dir=args.cms_python_dir,
         cms_ts_sanitizer=args.cms_ts_sanitizer,
         export_dir=args.export_dir,
+        instance_id=instance_id,
     )
     actual_port = srv.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
@@ -1457,7 +1508,11 @@ def main() -> int:
     try:
         atomic_write_text(
             lock_path,
-            json.dumps({"pid": os.getpid(), "port": actual_port, "url": url, "workspace": str(ws)}, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(
+                {"pid": os.getpid(), "instance_id": instance_id, "port": actual_port, "url": url, "workspace": str(ws)},
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
         )
     except OSError:
         pass

@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)')
+from urllib.parse import urljoin
+
+MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
+MD_LINK_RE = re.compile(r'(?<!!)\[[^\]]*\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
 MD_URL_RE = re.compile(r'https?://[^\s<>"\')`]+')
 
 
@@ -55,8 +58,8 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> 
 
     for m in MD_IMAGE_RE.finditer(draft_text):
         md_alt = (m.group(1) or "").strip()
-        raw_src = (m.group(2) or "").strip()
-        md_caption = (m.group(3) or "").strip()
+        raw_src = (m.group(2) or m.group(3) or "").strip()
+        md_caption = (m.group(4) or "").strip()
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):
@@ -142,11 +145,29 @@ def compute_review_fingerprints(article_dir: Path, lang: str, draft_path: Path) 
     }
 
 
-def extract_markdown_urls(md_text: str) -> list[str]:
-    """Extract cleaned HTTP(S) URLs from markdown content."""
+def extract_markdown_urls(md_text: str, site_url: str = "") -> list[str]:
+    """Extract cleaned HTTP(S) URLs plus relative/protocol-relative markdown links resolved against site_url."""
     urls: list[str] = []
     for raw in MD_URL_RE.findall(md_text):
         cleaned = raw.rstrip(".,;:!?。，；：！？")
         if cleaned:
             urls.append(cleaned)
+    base = site_url.strip()
+    for m in MD_LINK_RE.finditer(md_text):
+        dest = (m.group(1) or m.group(2) or "").strip()
+        if not dest or dest.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+            continue
+        if dest.startswith(("http://", "https://")):
+            cleaned = dest.split("#", 1)[0].rstrip(".,;:!?。，；：！？")
+            if cleaned and cleaned not in urls:
+                urls.append(cleaned)
+        elif dest.startswith("//") and base:
+            scheme = base.split("://", 1)[0] if "://" in base else "https"
+            resolved = f"{scheme}:{dest}".split("#", 1)[0]
+            if resolved not in urls:
+                urls.append(resolved)
+        elif base and (dest.startswith("/") or dest.startswith("./") or dest.startswith("../")):
+            resolved = urljoin(base.rstrip("/") + "/", dest).split("#", 1)[0]
+            if resolved.startswith(("http://", "https://")) and resolved not in urls:
+                urls.append(resolved)
     return urls

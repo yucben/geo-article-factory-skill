@@ -12,7 +12,9 @@ import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import sha256_file  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
+from verify_html import audit_review_gate  # noqa: E402
 
 
 def resolve_expected_url(state: dict, profile: dict | None, slug: str, lang: str) -> str:
@@ -26,19 +28,49 @@ def resolve_expected_url(state: dict, profile: dict | None, slug: str, lang: str
     return ""
 
 
+def _check_verified_and_fresh(article_dir: Path, html_file: Path, lang: str) -> str | None:
+    """Return None if dist HTML is verified and fresh, else an error reason."""
+    vpath = article_dir / "dist" / "verify-report.json"
+    if not vpath.is_file():
+        return f"{article_dir.name} ({lang}): missing dist/verify-report.json (run verify_html.py first)"
+    try:
+        vdata = json.loads(vpath.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return f"{article_dir.name} ({lang}): unreadable dist/verify-report.json"
+    if not vdata.get("all_passed"):
+        return f"{article_dir.name} ({lang}): verify-report.json did not pass"
+    reports = vdata.get("reports") or []
+    matched = next(
+        (r for r in reports if isinstance(r, dict) and Path(str(r.get("file") or "")).name == html_file.name),
+        None,
+    )
+    if not matched or not matched.get("passed"):
+        return f"{article_dir.name} ({lang}): HTML file not verified in verify-report.json"
+    rec_sha = matched.get("html_sha256")
+    if rec_sha and rec_sha != sha256_file(html_file):
+        return f"{article_dir.name} ({lang}): HTML changed after verify_html.py (stale dist artifact)"
+    # Also enforce review-gate freshness if review history exists
+    rg_errors, _, _ = audit_review_gate(article_dir, lang, require_review_gate=False, skip_review_gate=False)
+    if rg_errors:
+        return f"{article_dir.name} ({lang}): {'; '.join(rg_errors)}"
+    return None
+
+
 def build_publish_manifest_entries(
     workspace: Path,
     site_filter: str = "all",
     slug_filter: set[str] | None = None,
-) -> tuple[list[tuple[str, Path, dict]], dict]:
-    """Collect compiled dist/*.html files and construct verbatim publish-manifest entries."""
+    allow_unverified: bool = False,
+) -> tuple[list[tuple[str, Path, dict]], dict, list[str]]:
+    """Collect verified dist/*.html files and construct verbatim publish-manifest entries."""
     ws = workspace.expanduser().resolve()
     articles_root = ws / "articles"
     items: list[tuple[str, Path, dict]] = []
+    skipped_reasons: list[str] = []
     profile_cache: dict[str, dict | None] = {}
 
     if not articles_root.is_dir():
-        return [], {}
+        return [], {}, []
 
     for p in sorted(articles_root.iterdir()):
         if not p.is_dir() or not (p / "state.json").is_file():
@@ -68,6 +100,11 @@ def build_publish_manifest_entries(
                 continue
             m = re.search(r"-(zh|en)\.html$", hf.name)
             lang = m.group(1) if m else (st.get("languages") or ["zh"])[0]
+            if not allow_unverified:
+                err = _check_verified_and_fresh(p, hf, lang)
+                if err:
+                    skipped_reasons.append(err)
+                    continue
             raw_out_name = f"{pub_date}_{hf.name}" if pub_date else hf.name
             safe_out_name = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(raw_out_name).name)
             entry = {
@@ -86,7 +123,7 @@ def build_publish_manifest_entries(
         if prof and prof.get("_meta", {}).get("publish_guide_path"):
             publish_guides[sid] = prof["_meta"]["publish_guide_path"]
 
-    return items, publish_guides
+    return items, publish_guides, skipped_reasons
 
 
 def export_bundle(
@@ -94,10 +131,15 @@ def export_bundle(
     dest_dir: Path,
     site_filter: str = "all",
     slug_filter: set[str] | None = None,
+    allow_unverified: bool = False,
 ) -> dict:
-    items, publish_guides = build_publish_manifest_entries(workspace, site_filter, slug_filter)
+    items, publish_guides, skipped_reasons = build_publish_manifest_entries(
+        workspace, site_filter, slug_filter, allow_unverified=allow_unverified
+    )
+    if skipped_reasons and not allow_unverified:
+        raise ValueError("Blocked unverified or stale dist HTML(s): " + " | ".join(skipped_reasons))
     if not items:
-        raise ValueError("No compiled dist/*.html files matched the requested filter.")
+        raise ValueError("No verified dist/*.html files matched the requested filter.")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     manifest_articles: list[dict] = []
@@ -133,6 +175,7 @@ def main() -> int:
     parser.add_argument("--site", default="all", help="Site profile ID or 'all'")
     parser.add_argument("--slugs", nargs="*", default=[], help="Optional specific article slugs to export")
     parser.add_argument("--out-dir", default="", help="Optional exact output folder path")
+    parser.add_argument("--allow-unverified", action="store_true", help="Allow exporting unverified/stale dist HTMLs")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
@@ -146,7 +189,11 @@ def main() -> int:
         dest_dir = base / f"geo-html-{site_id}-{ts}"
 
     slug_set = {s.strip() for s in args.slugs if s.strip()} or None
-    result = export_bundle(ws, dest_dir, site_filter=site_id, slug_filter=slug_set)
+    try:
+        result = export_bundle(ws, dest_dir, site_filter=site_id, slug_filter=slug_set, allow_unverified=args.allow_unverified)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

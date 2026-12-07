@@ -17,11 +17,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from audit_helpers import compute_review_fingerprints  # noqa: E402
+from audit_helpers import compute_review_fingerprints, sha256_file  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 
 PASSING_DECISIONS = {"pass_target_85", "pass_fallback_80"}
@@ -34,9 +34,10 @@ RASTER_DATA_URI = re.compile(r"^data:image/(?:webp|png|jpeg|gif);base64,[A-Za-z0
 
 
 class StaticAuditor(HTMLParser):
-    def __init__(self, expected_wrapper: str) -> None:
+    def __init__(self, expected_wrapper: str, site_url: str = "") -> None:
         super().__init__()
         self.expected_wrapper = expected_wrapper
+        self.site_url = site_url.strip()
         self.h1_count = 0
         self.time_values: list[str] = []
         self.ids: set[str] = set()
@@ -88,7 +89,14 @@ class StaticAuditor(HTMLParser):
             if href.startswith("#") and len(href) > 1:
                 self.anchors.append(href[1:])
             elif re.match(r"^https?://", href, re.I):
-                self.external_links.append(href)
+                self.external_links.append(href.split("#", 1)[0])
+            elif href.startswith("//") and self.site_url:
+                scheme = self.site_url.split("://", 1)[0] if "://" in self.site_url else "https"
+                self.external_links.append(f"{scheme}:{href}".split("#", 1)[0])
+            elif self.site_url and href and not href.startswith(("mailto:", "tel:", "javascript:", "data:")):
+                resolved = urljoin(self.site_url.rstrip("/") + "/", href).split("#", 1)[0]
+                if re.match(r"^https?://", resolved, re.I):
+                    self.external_links.append(resolved)
         elif t == "table":
             self.tables += 1
         elif t == "div" and "gf-table-wrap" in a.get("class", "").split():
@@ -200,19 +208,29 @@ def audit_review_gate(
     draft_path = article_dir / f"draft.{lang}.md"
     current_fp = compute_review_fingerprints(article_dir, lang, draft_path)
     recorded_draft_sha = latest.get("draft_sha256") or summary_data.get("draft_sha256")
-    if recorded_draft_sha and current_fp["draft_sha256"] and recorded_draft_sha != current_fp["draft_sha256"]:
+    if not current_fp["draft_sha256"]:
+        errors.append(f"MISSING_DRAFT_FOR_REVIEW_GATE ({lang}): draft.{lang}.md not found.")
+    elif recorded_draft_sha and recorded_draft_sha != current_fp["draft_sha256"]:
         errors.append(
             f"STALE_DRAFT_AFTER_REVIEW ({lang}): draft.{lang}.md was modified after passing R{round_num} "
             f"(reviewed={recorded_draft_sha[:10]}, current={current_fp['draft_sha256'][:10]}). Re-run blind review."
         )
 
-    recorded_svgs = latest.get("svg_hashes") or summary_data.get("svg_hashes") or {}
-    if isinstance(recorded_svgs, dict) and recorded_svgs:
+    has_svg_record = ("svg_hashes" in latest) or ("svg_hashes" in summary_data)
+    recorded_svgs = latest.get("svg_hashes") if "svg_hashes" in latest else summary_data.get("svg_hashes")
+    if has_svg_record and isinstance(recorded_svgs, dict):
         current_svgs = current_fp.get("svg_hashes") or {}
         if current_svgs != recorded_svgs:
             errors.append(
                 f"STALE_SVG_AFTER_REVIEW ({lang}): referenced SVG diagram(s) changed after passing R{round_num}. Re-run blind review."
             )
+
+    has_manifest_record = ("manifest_sha256" in latest) or ("manifest_sha256" in summary_data)
+    recorded_manifest_sha = latest.get("manifest_sha256") if "manifest_sha256" in latest else summary_data.get("manifest_sha256")
+    if has_manifest_record and recorded_manifest_sha != current_fp.get("manifest_sha256"):
+        errors.append(
+            f"STALE_MANIFEST_AFTER_REVIEW ({lang}): assets/manifest.json captions/alt changed after passing R{round_num}. Re-run blind review."
+        )
 
     if review_mode == "single_cross_vendor_degraded":
         warnings.append(
@@ -247,26 +265,32 @@ def _atomic_write_json(path: Path, data: dict) -> None:
         raise
 
 
-def _load_batch_allowed_urls(state: dict, slug: str, lang: str) -> set[str]:
+def _load_batch_link_rules(state: dict, slug: str, lang: str) -> tuple[set[str], set[str]]:
     cp_str = str(state.get("cluster_links_path") or "").strip()
     if not cp_str or not Path(cp_str).is_file():
-        return set()
+        return set(), set()
     try:
         data = json.loads(Path(cp_str).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return set()
-    out: set[str] = set()
+        return set(), set()
+    allowed_out: set[str] = set()
+    forbidden_out: set[str] = set()
     if isinstance(data, dict):
         if isinstance(data.get("allowed"), list):
-            out.update(str(u).strip() for u in data["allowed"] if str(u).strip())
+            allowed_out.update(str(u).strip() for u in data["allowed"] if str(u).strip())
         if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
-            out.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
+            allowed_out.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
         abs_map = data.get("allowed_by_slug")
         if isinstance(abs_map, dict):
             entry = abs_map.get(slug)
             if isinstance(entry, dict) and isinstance(entry.get(lang), list):
-                out.update(str(u).strip() for u in entry[lang] if str(u).strip())
-    return out
+                allowed_out.update(str(u).strip() for u in entry[lang] if str(u).strip())
+        forb_map = data.get("forbidden_by_slug")
+        if isinstance(forb_map, dict):
+            entry = forb_map.get(slug)
+            if isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                forbidden_out.update(str(u).strip() for u in entry[lang] if str(u).strip())
+    return allowed_out, forbidden_out
 
 
 def audit_file(
@@ -275,6 +299,7 @@ def audit_file(
     lang: str = "zh",
     article_dir: Path | None = None,
     extra_allowed_links: set[str] | None = None,
+    forbidden_links: set[str] | None = None,
     allow_any_links: bool = False,
     cms_python_dir: Path | None = None,
     cms_ts_sanitizer: Path | None = None,
@@ -283,11 +308,12 @@ def audit_file(
 ) -> dict:
     raw = html_path.read_text(encoding="utf-8")
     byte_len = len(raw.encode("utf-8"))
+    html_sha256 = sha256_file(html_path)
     wrapper = profile["theme"]["container_class"]
     cms_cfg = profile["cms_constraints"]
     max_bytes = int(cms_cfg.get("max_html_bytes", 2 * 1024 * 1024))
 
-    auditor = StaticAuditor(wrapper)
+    auditor = StaticAuditor(wrapper, site_url=profile.get("site_url", ""))
     auditor.feed(raw)
     auditor.close()
 
@@ -314,6 +340,11 @@ def audit_file(
     broken_anchors = [a for a in auditor.anchors if a not in auditor.ids]
     if broken_anchors:
         errors.append(f"Broken in-page anchors: {broken_anchors}")
+
+    if forbidden_links:
+        hit_forbidden = sorted({u for u in auditor.external_links if u in forbidden_links})
+        if hit_forbidden:
+            errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
     allowed = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
@@ -380,6 +411,8 @@ def audit_file(
 
     return {
         "file": str(html_path),
+        "lang": lang,
+        "html_sha256": html_sha256,
         "output_format": profile.get("output_format", "self_contained_html"),
         "bytes": byte_len,
         "max_bytes": max_bytes,
@@ -434,12 +467,14 @@ def main() -> int:
             reports.append({"file": str(html_path), "lang": lang, "passed": False, "errors": ["Output HTML file missing"]})
             all_ok = False
             continue
+        batch_allowed, batch_forbidden = _load_batch_link_rules(state, slug, lang)
         rep = audit_file(
             html_path,
             profile,
             lang=lang,
             article_dir=article_dir,
-            extra_allowed_links=_load_batch_allowed_urls(state, slug, lang),
+            extra_allowed_links=batch_allowed,
+            forbidden_links=batch_forbidden,
             allow_any_links=args.allow_any_links,
             cms_python_dir=py_dir,
             cms_ts_sanitizer=ts_san,

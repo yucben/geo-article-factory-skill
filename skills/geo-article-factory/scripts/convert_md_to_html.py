@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -27,7 +28,7 @@ from init_profile import THEME_PRESETS  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks, validate_profile  # noqa: E402
 from verify_html import audit_file  # noqa: E402
 
-MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)')
+MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -62,19 +63,23 @@ def stage_images_and_rewrite_md(
 
     def _replace(match: re.Match[str]) -> str:
         nonlocal counter
-        alt, raw_src, cap = match.group(1), match.group(2), match.group(3)
+        alt = match.group(1)
+        raw_src = (match.group(2) or match.group(3) or "").strip()
+        cap = match.group(4)
         if re.match(r"^(?:https?:|data:)", raw_src, re.I):
             return match.group(0)
 
+        decoded_src = unquote(raw_src)
         candidates: list[Path] = []
-        raw_p = Path(raw_src)
-        if raw_p.is_absolute():
-            candidates.append(raw_p)
-        else:
-            candidates.append((md_dir / raw_src).resolve())
-            if images_dir is not None:
-                candidates.append((images_dir / raw_src).resolve())
-                candidates.append((images_dir / raw_p.name).resolve())
+        for cand_str in dict.fromkeys([decoded_src, raw_src]):
+            raw_p = Path(cand_str)
+            if raw_p.is_absolute():
+                candidates.append(raw_p)
+            else:
+                candidates.append((md_dir / cand_str).resolve())
+                if images_dir is not None:
+                    candidates.append((images_dir / cand_str).resolve())
+                    candidates.append((images_dir / raw_p.name).resolve())
 
         resolved = next((p for p in candidates if p.is_file()), None)
         if resolved is None:

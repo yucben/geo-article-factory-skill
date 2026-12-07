@@ -78,6 +78,9 @@ async function cmdIngest(flags) {
   if (!articleDir || !inputPath || !slotId) {
     throw new Error('Usage: asset_tool.mjs ingest --article-dir <dir> --input <file> --slot <id> [--role cover|body] [--source real_photo|ai_generated]');
   }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(slotId) || slotId.includes('..')) {
+    throw new Error(`Invalid --slot '${slotId}'. Use a safe identifier without path separators or '..'.`);
+  }
   if (!fs.existsSync(inputPath)) {
     throw new Error(`Input file not found: ${inputPath}`);
   }
@@ -91,6 +94,7 @@ async function cmdIngest(flags) {
   const assetsDir = path.join(articleDir, 'assets');
   const rawDir = path.join(assetsDir, 'raw');
   fs.mkdirSync(rawDir, { recursive: true });
+  const realAssetsDir = fs.realpathSync(assetsDir);
 
   const rawBackup = path.join(rawDir, origName);
   if (path.resolve(rawBackup) !== path.resolve(inputPath)) {
@@ -99,8 +103,21 @@ async function cmdIngest(flags) {
 
   const maxEdge = Number(flags['max-edge'] || 1800);
   const quality = Number(flags.quality || 84);
-  const outName = String(flags['out-name'] || `${slotId}.webp`);
-  const outPath = path.join(assetsDir, outName);
+  const outName = String(flags['out-name'] || `${slotId}.webp`).trim();
+  if (
+    outName !== path.basename(outName) ||
+    outName.includes('..') ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}\.(?:webp|png|jpe?g)$/i.test(outName)
+  ) {
+    throw new Error(`Invalid --out-name '${outName}'. Must be a single safe filename inside assets/.`);
+  }
+  const outPath = path.resolve(realAssetsDir, outName);
+  if (!outPath.startsWith(realAssetsDir + path.sep)) {
+    throw new Error(`Output path escapes assets/ directory: ${outName}`);
+  }
+  if (fs.existsSync(outPath) && fs.lstatSync(outPath).isSymbolicLink()) {
+    throw new Error(`Refusing to write through symbolic link inside assets/: ${outName}`);
+  }
 
   const outBuf = await sharp(inputPath)
     .rotate()

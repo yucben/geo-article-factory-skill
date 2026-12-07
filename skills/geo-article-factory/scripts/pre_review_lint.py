@@ -28,16 +28,17 @@ from audit_helpers import (  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 
 
-def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str], list[str]]:
-    """Load extra allowed URLs and optional required sibling URLs from a cluster JSON file."""
+def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str], list[str], set[str]]:
+    """Load extra allowed URLs, optional required sibling URLs, and forbidden future URLs from cluster JSON."""
     if not path_str:
-        return set(), []
+        return set(), [], set()
     cp = Path(path_str).expanduser().resolve()
     if not cp.is_file():
         raise FileNotFoundError(f"Cluster links file not found: {cp}")
     data = json.loads(cp.read_text(encoding="utf-8"))
     extra_allowed: set[str] = set()
     required: list[str] = []
+    forbidden: set[str] = set()
 
     if isinstance(data, list):
         extra_allowed.update(str(u).strip() for u in data if str(u).strip())
@@ -56,6 +57,13 @@ def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str],
                 extra_allowed.update(str(u).strip() for u in entry if str(u).strip())
             elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
                 extra_allowed.update(str(u).strip() for u in entry[lang] if str(u).strip())
+        forb_map = data.get("forbidden_by_slug")
+        if isinstance(forb_map, dict):
+            entry = forb_map.get(slug)
+            if isinstance(entry, list):
+                forbidden.update(str(u).strip() for u in entry if str(u).strip())
+            elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                forbidden.update(str(u).strip() for u in entry[lang] if str(u).strip())
         req_map = data.get("required_by_slug")
         if isinstance(req_map, dict):
             entry = req_map.get(slug)
@@ -64,7 +72,7 @@ def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str],
             elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
                 required.extend(str(u).strip() for u in entry[lang] if str(u).strip())
         extra_allowed.update(required)
-    return extra_allowed, required
+    return extra_allowed, required, forbidden
 
 
 def lint_language(
@@ -129,9 +137,14 @@ def lint_language(
                 extra = f" ({note})" if note else ""
                 errors.append(f"Terminology rule violated in {surf_name}: matched '{snippet}'{hint}{extra}")
 
-    # 2. URL allowlist + bilingual routing isolation + cluster required links
-    urls = extract_markdown_urls(draft_text)
-    extra_allowed, required_links = _load_cluster_config(cluster_links_path, slug, lang)
+    # 2. URL allowlist + bilingual routing isolation + cluster required/forbidden links
+    urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
+    extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
+
+    if forbidden_links:
+        hit_forbidden = sorted({u for u in urls if u in forbidden_links})
+        if hit_forbidden:
+            errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
     allowed = set(profile.get("verified_links") or []) | extra_allowed
     enforce_links = not bool(profile.get("allow_any_links"))

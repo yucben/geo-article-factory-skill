@@ -125,26 +125,45 @@ def _search_roots(workspace: Path | None) -> list[tuple[str, Path]]:
     return roots
 
 
-def _attach_profile_meta_and_sitemap(data: dict, pf: Path, scope: str) -> dict:
+def _attach_profile_meta_and_sitemap(data: dict, pf: Path, scope: str, workspace: Path | None = None) -> dict:
     pdir = pf.parent
     guide = pdir / "editorial-guide.md"
-    sitemap_cache = pdir / "sitemap-links.json"
     kb_dir = pdir / "knowledge-base"
     assets_dir = pdir / "assets"
     asset_lib = assets_dir / "asset-library.json"
     publish_guide = pdir / "publish-guide.md"
     batches_dir = pdir / "batches"
 
+    # Resolve project-relative default_kb cleanly so moving the project folder never breaks it
+    raw_kb = str(data.get("default_kb") or "").strip()
+    if raw_kb and not Path(raw_kb).is_absolute():
+        rel_cand = (pdir / raw_kb).resolve()
+        if rel_cand.is_file():
+            data["default_kb"] = str(rel_cand)
+
+    # Check both profile-adjacent sitemap-links.json and workspace overlay (for built-in profiles)
+    sitemap_candidates = [pdir / "sitemap-links.json"]
+    if workspace is not None:
+        ws_overlay = workspace.expanduser().resolve() / "profiles" / data["id"] / "sitemap-links.json"
+        if ws_overlay not in sitemap_candidates:
+            sitemap_candidates.append(ws_overlay)
+
     sitemap_urls: list[str] = []
     sitemap_synced_at = ""
-    if sitemap_cache.is_file():
-        try:
-            sc = json.loads(sitemap_cache.read_text(encoding="utf-8"))
-            if isinstance(sc, dict):
-                sitemap_urls = [str(u).strip() for u in (sc.get("urls") or []) if str(u).strip()]
-                sitemap_synced_at = str(sc.get("synced_at") or "")
-        except (OSError, json.JSONDecodeError):
-            pass
+    active_cache_path = ""
+    for sc_path in sitemap_candidates:
+        if sc_path.is_file():
+            try:
+                sc = json.loads(sc_path.read_text(encoding="utf-8"))
+                if isinstance(sc, dict):
+                    urls = [str(u).strip() for u in (sc.get("urls") or []) if str(u).strip()]
+                    if urls:
+                        sitemap_urls.extend(urls)
+                    sitemap_synced_at = str(sc.get("synced_at") or sitemap_synced_at)
+                    active_cache_path = str(sc_path)
+            except (OSError, json.JSONDecodeError):
+                pass
+    sitemap_urls = list(dict.fromkeys(sitemap_urls))
 
     if sitemap_urls:
         merged = list(dict.fromkeys([*(data.get("verified_links") or []), *sitemap_urls]))
@@ -155,7 +174,7 @@ def _attach_profile_meta_and_sitemap(data: dict, pf: Path, scope: str) -> dict:
         "profile_dir": str(pdir),
         "profile_path": str(pf),
         "editorial_guide_path": str(guide) if guide.is_file() else "",
-        "sitemap_links_path": str(sitemap_cache) if sitemap_cache.is_file() else "",
+        "sitemap_links_path": active_cache_path,
         "sitemap_synced_at": sitemap_synced_at,
         "sitemap_url_count": len(sitemap_urls),
         "kb_dir": str(kb_dir) if kb_dir.is_dir() else "",
@@ -178,7 +197,7 @@ def list_profiles(workspace: Path | None = None) -> list[dict]:
             pid = data["id"]
             if pid in found:
                 continue  # workspace overrides builtin
-            found[pid] = _attach_profile_meta_and_sitemap(data, pf, scope)
+            found[pid] = _attach_profile_meta_and_sitemap(data, pf, scope, workspace=workspace)
     return sorted(found.values(), key=lambda x: (0 if x["_meta"]["scope"] == "workspace" else 1, x["id"]))
 
 
@@ -188,7 +207,7 @@ def load_profile(profile_id: str, workspace: Path | None = None, profile_path: P
         if not pf.is_file():
             raise FileNotFoundError(f"Profile file not found: {pf}")
         data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
-        return _attach_profile_meta_and_sitemap(data, pf, "explicit")
+        return _attach_profile_meta_and_sitemap(data, pf, "explicit", workspace=workspace)
 
     if not PROFILE_ID_RE.fullmatch(profile_id):
         raise ValueError(f"Invalid profile id: '{profile_id}'")
@@ -196,7 +215,7 @@ def load_profile(profile_id: str, workspace: Path | None = None, profile_path: P
         pf = root / profile_id / "profile.json"
         if pf.is_file():
             data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
-            return _attach_profile_meta_and_sitemap(data, pf, scope)
+            return _attach_profile_meta_and_sitemap(data, pf, scope, workspace=workspace)
     available = [p["id"] for p in list_profiles(workspace)]
     raise FileNotFoundError(f"Site profile '{profile_id}' not found. Available profiles: {available}")
 

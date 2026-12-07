@@ -16,12 +16,15 @@ import argparse
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from profile_loader import load_profile  # noqa: E402
+
+BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
 def _build_article_urls(slug: str, langs: list[str], templates: dict[str, str]) -> dict[str, str]:
@@ -81,6 +84,9 @@ def main() -> int:
         return 2
 
     batch_id = args.batch_id.strip() or spec_batch_id or f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
+        print(f"ERROR: Invalid batch_id '{batch_id}'. Use a single safe name (letters, digits, '.', '_', '-').", file=sys.stderr)
+        return 2
     dates = [str(it.get("date") or "").strip() for it in items]
     unique_dates = {d for d in dates if d}
     link_mode = args.link_mode
@@ -105,20 +111,26 @@ def main() -> int:
             "urls": _build_article_urls(slug, langs, templates),
         })
 
-    # Compute per-article allowed & recommended sibling URLs
+    # Compute per-article allowed, recommended & forbidden sibling URLs
     allowed_by_slug: dict[str, dict[str, list[str]]] = {}
     recommended_by_slug: dict[str, dict[str, list[str]]] = {}
+    forbidden_by_slug: dict[str, dict[str, list[str]]] = {}
     required_by_slug: dict[str, dict[str, list[str]]] = {}
 
     for rec in article_records:
         slug = rec["slug"]
         allowed_lang: dict[str, list[str]] = {l: [] for l in langs}
         rec_lang: dict[str, list[str]] = {l: [] for l in langs}
+        forb_lang: dict[str, list[str]] = {l: [] for l in langs}
         for other in article_records:
             if other["slug"] == slug:
                 continue
             if link_mode == "staggered_dag" and other["date"] > rec["date"]:
-                # Never allow links to future-dated unpublished articles
+                # Explicitly forbid links to future-dated unpublished articles (even if allow_any_links=True)
+                for l in langs:
+                    u = other["urls"].get(l)
+                    if u:
+                        forb_lang[l].append(u)
                 continue
             for l in langs:
                 u = other["urls"].get(l)
@@ -127,13 +139,19 @@ def main() -> int:
                     rec_lang[l].append(u)
         allowed_by_slug[slug] = allowed_lang
         recommended_by_slug[slug] = rec_lang
+        forbidden_by_slug[slug] = forb_lang
         if args.strict_siblings:
             required_by_slug[slug] = rec_lang
 
     profile_dir = Path(profile["_meta"]["profile_dir"])
     if profile["_meta"]["scope"] == "builtin":
         profile_dir = ws / "profiles" / profile["id"]
-    batch_dir = profile_dir / "batches" / batch_id
+    batches_root = (profile_dir / "batches").resolve()
+    batches_root.mkdir(parents=True, exist_ok=True)
+    batch_dir = (batches_root / batch_id).resolve()
+    if batch_dir == batches_root or not batch_dir.is_relative_to(batches_root):
+        print(f"ERROR: batch_id '{batch_id}' escapes batches directory.", file=sys.stderr)
+        return 2
     batch_dir.mkdir(parents=True, exist_ok=True)
     cluster_path = batch_dir / "cluster-links.json"
     cluster_data = {
@@ -148,6 +166,7 @@ def main() -> int:
         ],
         "allowed_by_slug": allowed_by_slug,
         "recommended_by_slug": recommended_by_slug,
+        "forbidden_by_slug": forbidden_by_slug,
         "required_by_slug": required_by_slug,
     }
     cluster_path.write_text(json.dumps(cluster_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

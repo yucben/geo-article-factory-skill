@@ -233,6 +233,7 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
         "p0_count": summary.get("p0_count", len(summary.get("p0_blockers") or [])),
         "draft_sha256": summary.get("draft_sha256"),
         "svg_hashes": summary.get("svg_hashes") or {},
+        "manifest_sha256": summary.get("manifest_sha256"),
         "decision": summary["decision"],
     })
     history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -305,10 +306,12 @@ def main() -> int:
     round_dir = article_dir / "reviews" / f"{args.lang}-round-{args.round}"
     round_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = round_dir / "blind-prompt.md"
+    prompt_fp_file = round_dir / "prompt-fingerprints.json"
     fingerprints = compute_review_fingerprints(article_dir, args.lang, draft_path)
 
     if args.mode == "prompt-only":
         prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+        prompt_fp_file.write_text(json.dumps(fingerprints, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
             "mode": "prompt-only",
             "prompt_file": str(prompt_file),
@@ -321,6 +324,23 @@ def main() -> int:
         if not args.report:
             print("ERROR: --mode ingest requires at least one --report <file>.", file=sys.stderr)
             return 2
+        if prompt_fp_file.is_file():
+            try:
+                expected_fp = json.loads(prompt_fp_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                expected_fp = None
+            if isinstance(expected_fp, dict):
+                if (
+                    expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
+                    or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
+                    or expected_fp.get("manifest_sha256") != fingerprints.get("manifest_sha256")
+                ):
+                    print(
+                        "ERROR: INGEST_INPUT_DRIFT — draft, SVG, or manifest changed after blind-prompt.md was generated. "
+                        "Re-run --mode prompt-only before ingesting reviewer reports.",
+                        file=sys.stderr,
+                    )
+                    return 2
         results = []
         for rep_str in args.report:
             rp = Path(rep_str).expanduser().resolve()
