@@ -40,7 +40,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
-from profile_loader import PROFILE_ID_RE, list_profiles, load_profile  # noqa: E402
+from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -475,9 +475,14 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     }
 
 
-def resolve_export_root(workspace: Path, explicit_export_dir: str = "") -> Path:
+def resolve_export_root(workspace: Path, explicit_export_dir: str = "", site_id: str = "") -> Path:
     if explicit_export_dir.strip():
         root = Path(explicit_export_dir.strip()).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    local_export = resolve_site_local_hooks(workspace, site_id).get("export_dir", "")
+    if local_export:
+        root = Path(local_export).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
         return root
     home_desktop = Path.home() / "Desktop"
@@ -1246,7 +1251,7 @@ def make_handler(
                     )
                     return
 
-                export_root = resolve_export_root(workspace, export_dir)
+                export_root = resolve_export_root(workspace, export_dir, site_id="" if site_filter == "all" else site_filter)
                 ts = datetime.now().strftime("%Y%m%d-%H%M%S")
                 folder_name = f"geo-html-{site_filter}-{ts}"
                 dest_dir = safe_resolve_child(export_root, folder_name)

@@ -32,6 +32,40 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "terminology_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["pattern"],
+        "properties": {
+          "pattern": { "type": "string" },
+          "expect": { "type": "string" },
+          "langs": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["zh", "en"] }
+          },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "lang_url_rules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "require_path_prefix": { "type": "string" },
+          "forbid_path_prefix": { "type": "string" },
+          "exempt_hosts": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "article_url_template": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
     "scoring_policy": {
       "type": "object",
       "properties": {

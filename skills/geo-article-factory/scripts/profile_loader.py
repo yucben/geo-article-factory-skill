@@ -49,6 +49,30 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         "allow_any_links": bool(data.get("allow_any_links", False)),
         "compliance_redlines": [str(x).strip() for x in (data.get("compliance_redlines") or []) if str(x).strip()],
         "terminology_locks": [str(x).strip() for x in (data.get("terminology_locks") or []) if str(x).strip()],
+        "terminology_rules": [
+            {
+                "pattern": str(rule["pattern"]),
+                "expect": str(rule.get("expect") or "").strip(),
+                "langs": [str(l).strip() for l in (rule.get("langs") or []) if str(l).strip() in VALID_LANGS],
+                "note": str(rule.get("note") or "").strip(),
+            }
+            for rule in (data.get("terminology_rules") or [])
+            if isinstance(rule, dict) and str(rule.get("pattern") or "").strip()
+        ],
+        "lang_url_rules": {
+            str(lang).strip(): {
+                "require_path_prefix": str(cfg.get("require_path_prefix") or "").strip(),
+                "forbid_path_prefix": str(cfg.get("forbid_path_prefix") or "").strip(),
+                "exempt_hosts": [str(h).strip().lower() for h in (cfg.get("exempt_hosts") or []) if str(h).strip()],
+            }
+            for lang, cfg in (data.get("lang_url_rules") or {}).items()
+            if str(lang).strip() in VALID_LANGS and isinstance(cfg, dict)
+        },
+        "article_url_template": {
+            str(lang).strip(): str(tpl).strip()
+            for lang, tpl in (data.get("article_url_template") or {}).items()
+            if str(lang).strip() in VALID_LANGS and str(tpl).strip()
+        },
         "scoring_policy": {
             "target_score": 85.0,
             "fallback_score_after_round_3": 80.0,
@@ -154,3 +178,34 @@ def load_profile(profile_id: str, workspace: Path | None = None, profile_path: P
             return data
     available = [p["id"] for p in list_profiles(workspace)]
     raise FileNotFoundError(f"Site profile '{profile_id}' not found. Available profiles: {available}")
+
+
+def load_local_config(workspace: Path | None) -> dict:
+    """Load optional machine-local config from <workspace>/.geo-factory-local.json."""
+    if workspace is None:
+        return {}
+    cfg_path = workspace.expanduser().resolve() / ".geo-factory-local.json"
+    if not cfg_path.is_file():
+        return {}
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def resolve_site_local_hooks(workspace: Path | None, site_id: str = "") -> dict[str, str]:
+    """Resolve optional local CMS validators and export dir from .geo-factory-local.json."""
+    cfg = load_local_config(workspace)
+    sites = cfg.get("sites") if isinstance(cfg.get("sites"), dict) else {}
+    site_cfg = sites.get(site_id) if site_id and isinstance(sites.get(site_id), dict) else {}
+
+    def _pick(key: str) -> str:
+        val = site_cfg.get(key) or cfg.get(key) or ""
+        return str(val).strip()
+
+    return {
+        "cms_python_dir": _pick("cms_python_dir"),
+        "cms_ts_sanitizer": _pick("cms_ts_sanitizer"),
+        "export_dir": _pick("export_dir"),
+    }

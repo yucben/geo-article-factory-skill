@@ -252,6 +252,16 @@ class WorkbenchServerTest(unittest.TestCase):
         code, empty_exp = self._req("POST", "/api/export-html-folder", {"site": "nonexistent-site"})
         self.assertEqual(code, 400)
 
+    def test_local_config_export_dir_fallback(self) -> None:
+        custom_dir = self.ws / "site-exports"
+        (self.ws / ".geo-factory-local.json").write_text(
+            json.dumps({"sites": {"example-brand-cn": {"export_dir": str(custom_dir)}}}),
+            encoding="utf-8",
+        )
+        resolved = workbench.resolve_export_root(self.ws, explicit_export_dir="", site_id="example-brand-cn")
+        self.assertEqual(resolved, custom_dir.resolve())
+        self.assertTrue(resolved.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

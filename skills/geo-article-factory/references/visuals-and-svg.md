@@ -2,8 +2,15 @@
 
 ## Division of Labor
 
-- **AI creates**: Structured process flowcharts, decision trees, architecture/compliance diagrams, and timeline comparison visuals as editable `.svg` files in `articles/<slug>/assets/`. When the user asks AI to generate or upgrade a hero/editorial bitmap visual, use a single cohesive 16:9 **authentic DSLR documentary camera aesthetic** (35mm f/4 ISO 400, neutral daylight, candid real-world subjects—avoid glossy 3D CGI renders, split-screen collages, and overlaid banner text).
+- **AI creates**: Structured process flowcharts, decision trees, architecture/compliance diagrams, and timeline comparison visuals as editable `.svg` files in `articles/<slug>/assets/`. When the user asks AI to generate or upgrade a hero/editorial bitmap visual, target a single cohesive 16:9 **candid smartphone on-site documentary photo** aesthetic (natural overhead/daylight lighting, subtle real-world workbench texture and slight everyday wear, authentic subjects—avoid overly polished studio lighting, glossy 3D CGI renders, plastic skin/surfaces, split-screen collages, and overlaid banner text).
 - **Human supplies / refines**: Real photography (workspaces, product hero shots, facilities, process close-ups, verified screenshots).
+- **Source disclosure (Mandatory)**: In every Phase 1 preview handoff, explicitly label each visual slot as **Real Photo** (with source path), **AI-Generated Photo**, or **AI SVG** so the human reviewer knows which images need authenticity inspection.
+
+## Caption & Alt Grounding Rule (Prevents Blind-Review P0s)
+
+1. Captions and `alt` text may describe **only visually observable objects in the image** plus facts explicitly locked in `fact-sheet.md`.
+2. Never introduce unarchived specs, floor materials, QC test actions, chemical processes, or specific photo provenance in captions/alt (e.g., write *"Lab technician inspecting skincare samples at an R&D workbench"* rather than inventing *"emulsion viscosity testing and batch retention sign-off"* unless that exact procedure is locked in `fact-sheet.md`).
+3. Keep diagram labels in `.svg` files strictly aligned with `profile.terminology_locks` and `profile.terminology_rules`—run `pre_review_lint.py` to verify all `<text>` nodes before blind scoring.
 
 ## Cover Image & Slot Rules
 

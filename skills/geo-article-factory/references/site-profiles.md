@@ -45,3 +45,32 @@ All generated self-contained HTML uses scoped CSS variables under `.<container_c
 - `forbid_inline_svg`: `true` + `rasterize_svg_to_webp`: `true` (ensures 100% compatibility across strict CMS sanitizers that reject `<svg>` or strip SVG text attributes)
 - `max_image_edge`: `1800` (never upscales small images)
 - `require_cover_image`: `true` (first `<img>` serves as article overview cover)
+
+## Deterministic Pre-Review Lint Rules (Optional)
+
+Add these optional fields in `profile.json` to catch recurring terminology drift and bilingual routing leaks via `pre_review_lint.py` before spending cross-vendor review rounds:
+
+```json
+{
+  "terminology_rules": [
+    {
+      "pattern": "annual output\\s+of\\s+70M",
+      "expect": "annual production capacity of 70M",
+      "langs": ["en"],
+      "note": "Distinguish capacity from actual annual output"
+    }
+  ],
+  "lang_url_rules": {
+    "zh": { "require_path_prefix": "/zh/", "exempt_hosts": ["partner.example"] },
+    "en": { "forbid_path_prefix": "/zh/", "exempt_hosts": ["partner.example"] }
+  },
+  "article_url_template": {
+    "zh": "https://acme.example/zh/guides/{slug}/",
+    "en": "https://acme.example/guides/{slug}/"
+  }
+}
+```
+
+## Machine-Local CMS Validators (`.geo-factory-local.json`)
+
+Keep local CMS paths outside `profile.json` and outside the open-source repo by storing them in `<workspace>/.geo-factory-local.json` (see [installation-and-hosts.md](installation-and-hosts.md)). Both `verify_html.py` and `workbench.py` auto-resolve per-site `cms_python_dir`, `cms_ts_sanitizer`, and `export_dir` from this file.

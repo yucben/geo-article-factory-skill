@@ -256,6 +256,257 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             ).stdout)
             self.assertEqual(out3["decision"], "pass_fallback_80")
 
+    def test_pre_review_lint_terminology_svg_and_bilingual_urls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# DualTech KB\nhttps://dualtech.example/zh/about/\nhttps://dualtech.example/about/\n", encoding="utf-8")
+
+            p_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "dualtech",
+                    "--name", "DualTech",
+                    "--site-url", "https://dualtech.example/",
+                    "--languages", "zh,en",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            prof_path = Path(json.loads(p_init.stdout)["profile_path"])
+            prof = json.loads(prof_path.read_text(encoding="utf-8"))
+            prof["verified_links"] = [
+                "https://dualtech.example/zh/about/",
+                "https://dualtech.example/about/",
+                "https://partner.example/",
+            ]
+            prof["terminology_rules"] = [
+                {"pattern": r"年产(?![能])", "expect": "年产能", "langs": ["zh"], "note": "区分产能与实际产量"},
+                {"pattern": r"FDA\s+approved", "expect": "FDA facility registration", "langs": ["en"]},
+            ]
+            prof["lang_url_rules"] = {
+                "zh": {"require_path_prefix": "/zh/", "exempt_hosts": ["partner.example"]},
+                "en": {"forbid_path_prefix": "/zh/", "exempt_hosts": ["partner.example"]},
+            }
+            prof_path.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "dualtech",
+                    "--slug", "dualtech-lint-check",
+                    "--title", "双语门禁测试",
+                    "--en-title", "Bilingual Lint Check",
+                    "--date", "2026-12-07",
+                    "--purpose", "Verify pre-review lint",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            bad_svg_zh = SAMPLE_SVG.replace("Workflow Diagram", "工厂年产 500 万件流程")
+            bad_svg_en = SAMPLE_SVG.replace("Workflow Diagram", "FDA approved plant")
+            (art / "assets" / "flow-zh.svg").write_text(bad_svg_zh, encoding="utf-8")
+            (art / "assets" / "flow-en.svg").write_text(bad_svg_en, encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产实拍图"}]}),
+                encoding="utf-8",
+            )
+            cluster_file = ws / "cluster-links.json"
+            cluster_file.write_text(json.dumps({
+                "required_by_slug": {
+                    "dualtech-lint-check": {
+                        "zh": ["https://dualtech.example/zh/guides/sibling/"],
+                        "en": ["https://dualtech.example/guides/sibling/"],
+                    }
+                }
+            }), encoding="utf-8")
+
+            # Introduce terminology violations + bilingual URL leak + missing sibling link
+            (art / "draft.zh.md").write_text(
+                "# 双语门禁测试\n\n工厂年产 500 万件。见[英文页错链](https://dualtech.example/about/)与[合作站](https://partner.example/)。\n\n"
+                "![图](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            (art / "draft.en.md").write_text(
+                "# Bilingual Lint Check\n\nSee [Wrong ZH Link](https://dualtech.example/zh/about/).\n\n"
+                "![Diagram](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+
+            lint_bad = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"),
+                    "--article-dir", str(art),
+                    "--cluster-links", str(cluster_file),
+                    "--skip-defensive-copy",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            bad_out = json.loads(lint_bad.stdout)
+            self.assertFalse(bad_out["all_passed"])
+            zh_errs = "\n".join(bad_out["reports"][0]["errors"])
+            en_errs = "\n".join(bad_out["reports"][1]["errors"])
+            self.assertIn("draft.zh.md", zh_errs)
+            self.assertIn("svg:assets/flow-zh.svg", zh_errs)
+            self.assertIn("image-caption:flow", zh_errs)
+            self.assertIn("Bilingual URL isolation (zh)", zh_errs)
+            self.assertIn("Missing required cluster sibling link", zh_errs)
+            self.assertIn("svg:assets/flow-en.svg", en_errs)
+            self.assertIn("Bilingual URL isolation (en)", en_errs)
+
+            # Fix prose, SVG text, captions, and URLs -> pre_review_lint must pass
+            (art / "assets" / "flow-zh.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "工厂年产能 500 万件流程"), encoding="utf-8")
+            (art / "assets" / "flow-en.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "FDA facility registration"), encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产能示意图"}]}),
+                encoding="utf-8",
+            )
+            (art / "draft.zh.md").write_text(
+                "# 双语门禁测试\n\n工厂年产能 500 万件。见[关于](https://dualtech.example/zh/about/)、[兄弟篇](https://dualtech.example/zh/guides/sibling/)与[合作站](https://partner.example/)。\n\n"
+                "![图](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            (art / "draft.en.md").write_text(
+                "# Bilingual Lint Check\n\nSee [About](https://dualtech.example/about/), [Sibling](https://dualtech.example/guides/sibling/), and [Partner](https://partner.example/).\n\n"
+                "![Diagram](assets/flow-zh.svg)\n",
+                encoding="utf-8",
+            )
+            lint_ok = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"),
+                    "--article-dir", str(art),
+                    "--cluster-links", str(cluster_file),
+                    "--skip-defensive-copy",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(lint_ok.stdout)["all_passed"])
+
+    def test_anti_stale_review_gate_degraded_mode_and_local_cms_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# KB\nVerified facts.\n", encoding="utf-8")
+
+            # Mock local Python CMS hook configured solely in .geo-factory-local.json
+            mock_cms = ws / "mock-cms"
+            mock_cms.mkdir()
+            (mock_cms / "content_document.py").write_text(
+                "def inspect_document(html):\n    return {'valid': True, 'errors': [], 'warnings': []}\n"
+                "def render_document(html):\n    return html\n",
+                encoding="utf-8",
+            )
+            local_exports = ws / "local-exports"
+            (ws / ".geo-factory-local.json").write_text(
+                json.dumps({
+                    "export_dir": str(local_exports),
+                    "sites": {
+                        "example-brand-cn": {
+                            "cms_python_dir": str(mock_cms),
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "example-brand-cn",
+                    "--slug", "gate-guard-test",
+                    "--title", "防假绿门禁测试",
+                    "--date", "2026-12-07",
+                    "--purpose", "Verify review gate & anti-stale lock",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            svg_path = art / "assets" / "flow.svg"
+            svg_path.write_text(SAMPLE_SVG.replace("Workflow Diagram", "Unique SVG Step Label"), encoding="utf-8")
+            (art / "assets" / "manifest.json").write_text(
+                json.dumps({"images": [{"id": "flow", "file": "flow.svg", "caption_zh": "图 1：唯一定位图注"}]}),
+                encoding="utf-8",
+            )
+            draft_path = art / "draft.zh.md"
+            draft_v1 = (
+                "# 防假绿门禁测试\n\n开篇结论。\n\n"
+                "![图](assets/flow.svg \"图 1：唯一定位图注\")\n\n"
+                "## 第一节\n\n内容一。\n\n## 第二节\n\n内容二。\n\n## 第三节\n\n内容三。\n\n"
+                "> [!CTA]\n> ### 咨询\n> 欢迎联系。\n> - [联系](https://sumu-living.example/contact)\n"
+            )
+            draft_path.write_text(draft_v1, encoding="utf-8")
+
+            # 1. prompt-only injects SVG text and caption into blind-prompt.md
+            rp = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "prompt-only"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            prompt_text = Path(rp["prompt_file"]).read_text(encoding="utf-8")
+            self.assertIn("Unique SVG Step Label", prompt_text)
+            self.assertIn("唯一定位图注", prompt_text)
+
+            # 2. Single-reviewer ingest degrades transparently & escalate_to_human blocks verify_html
+            rep_fail = ws / "r3-fail.txt"
+            rep_fail.write_text('```json\n{"total_score": 84, "scores": {"factual_fidelity": 21}, "p0_blockers": ["Unverified spec"], "p1_improvements": []}\n```', encoding="utf-8")
+            ing_fail = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "ingest", "--report", str(rep_fail)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_fail["decision"], "escalate_to_human")
+            self.assertEqual(ing_fail["review_mode"], "single_cross_vendor_degraded")
+
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            v_blocked = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_blocked.returncode, 0)
+            self.assertIn("escalate_to_human", v_blocked.stdout)
+
+            # 3. Passing review unblocks verify_html, auto-loads local CMS hook, and advances state phase -> completed
+            rep_ok_a = ws / "r4-a.txt"
+            rep_ok_b = ws / "r4-b.txt"
+            rep_ok_a.write_text('```json\n{"total_score": 87, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            rep_ok_b.write_text('```json\n{"total_score": 88, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            ing_ok = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "4", "--mode", "ingest", "--report", str(rep_ok_a), str(rep_ok_b)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_ok["decision"], "pass_target_85")
+            self.assertEqual(ing_ok["review_mode"], "multi_vendor")
+
+            v_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--require-review-gate"],
+                capture_output=True, text=True, check=True,
+            )
+            ok_rep = json.loads(v_ok.stdout)
+            self.assertTrue(ok_rep["all_passed"])
+            self.assertEqual(ok_rep["reports"][0]["cms_check"]["cms"], "external-python-content_document")
+            self.assertEqual(json.loads((art / "state.json").read_text(encoding="utf-8"))["phase"], "completed")
+
+            # 4. Editing draft after passing review MUST trigger STALE_DRAFT_AFTER_REVIEW
+            draft_path.write_text(draft_v1 + "\n偷偷改了一句未复核。\n", encoding="utf-8")
+            v_stale_draft = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_stale_draft.returncode, 0)
+            self.assertIn("STALE_DRAFT_AFTER_REVIEW", v_stale_draft.stdout)
+
+            # 5. Restoring draft and editing SVG MUST trigger STALE_SVG_AFTER_REVIEW
+            draft_path.write_text(draft_v1, encoding="utf-8")
+            svg_path.write_text(SAMPLE_SVG.replace("Workflow Diagram", "Modified SVG Unreviewed"), encoding="utf-8")
+            v_stale_svg = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_stale_svg.returncode, 0)
+            self.assertIn("STALE_SVG_AFTER_REVIEW", v_stale_svg.stdout)
+
+            # 6. Explicit --skip-review-gate escape hatch still works
+            v_skip = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--skip-review-gate"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(v_skip.stdout)["all_passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

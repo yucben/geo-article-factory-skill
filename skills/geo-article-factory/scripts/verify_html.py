@@ -8,16 +8,23 @@ Validates:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+from urllib.parse import urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from profile_loader import load_profile  # noqa: E402
+from audit_helpers import compute_review_fingerprints  # noqa: E402
+from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
+
+PASSING_DECISIONS = {"pass_target_85", "pass_fallback_80"}
 
 CSS_FORBIDDEN = re.compile(
     r"@import|https?://|expression\s*\(|-moz-binding|(?<![-\w])behavior\s*:|(?:-webkit-)?image-set\s*\(|(?:paint|element|attr)\s*\(",
@@ -133,12 +140,123 @@ def run_ts_cms_hook(html_path: Path, sanitizer_ts: Path) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+def audit_review_gate(
+    article_dir: Path,
+    lang: str,
+    require_review_gate: bool = False,
+    skip_review_gate: bool = False,
+) -> tuple[list[str], list[str], dict]:
+    """Verify blind review passed with 0 P0s and no stale edits to draft/SVG since last pass."""
+    if skip_review_gate:
+        return [], ["Review gate skipped (--skip-review-gate)."], {"status": "skipped"}
+
+    history_path = article_dir / "reviews" / "score-history.json"
+    if not history_path.is_file():
+        if require_review_gate:
+            return [f"Missing blind review history for '{lang}' (reviews/score-history.json not found)."], [], {"status": "missing"}
+        return (
+            [],
+            ["No reviews/score-history.json found; pass --require-review-gate to enforce blind review before dist."],
+            {"status": "not_present"},
+        )
+
+    try:
+        history = json.loads(history_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"Corrupted reviews/score-history.json: {exc}"], [], {"status": "error"}
+
+    lang_rows = [r for r in history if isinstance(r, dict) and r.get("lang", "zh") == lang]
+    if not lang_rows:
+        return [f"No blind review record found for language '{lang}' in reviews/score-history.json."], [], {"status": "missing_lang"}
+
+    latest = lang_rows[-1]
+    round_num = latest.get("round")
+    decision = str(latest.get("decision") or "")
+    review_mode = str(latest.get("review_mode") or "multi_vendor")
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    # Cross-check round summary.json if present for P0 count and hashes
+    summary_path = article_dir / "reviews" / f"{lang}-round-{round_num}" / "summary.json"
+    summary_data = {}
+    if summary_path.is_file():
+        try:
+            summary_data = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            summary_data = {}
+
+    if decision not in PASSING_DECISIONS:
+        errors.append(
+            f"Blind review gate failed for '{lang}': latest round R{round_num} decision is '{decision}' "
+            f"(score={latest.get('mean_score')}, fact={latest.get('min_factual_fidelity')}). Fix P0s and re-run review."
+        )
+
+    p0_count = latest.get("p0_count")
+    if p0_count is None and summary_data:
+        p0_count = len(summary_data.get("p0_blockers") or [])
+    if isinstance(p0_count, int) and p0_count > 0:
+        errors.append(f"Blind review gate failed for '{lang}': latest round R{round_num} still has {p0_count} P0 blocker(s).")
+
+    draft_path = article_dir / f"draft.{lang}.md"
+    current_fp = compute_review_fingerprints(article_dir, lang, draft_path)
+    recorded_draft_sha = latest.get("draft_sha256") or summary_data.get("draft_sha256")
+    if recorded_draft_sha and current_fp["draft_sha256"] and recorded_draft_sha != current_fp["draft_sha256"]:
+        errors.append(
+            f"STALE_DRAFT_AFTER_REVIEW ({lang}): draft.{lang}.md was modified after passing R{round_num} "
+            f"(reviewed={recorded_draft_sha[:10]}, current={current_fp['draft_sha256'][:10]}). Re-run blind review."
+        )
+
+    recorded_svgs = latest.get("svg_hashes") or summary_data.get("svg_hashes") or {}
+    if isinstance(recorded_svgs, dict) and recorded_svgs:
+        current_svgs = current_fp.get("svg_hashes") or {}
+        if current_svgs != recorded_svgs:
+            errors.append(
+                f"STALE_SVG_AFTER_REVIEW ({lang}): referenced SVG diagram(s) changed after passing R{round_num}. Re-run blind review."
+            )
+
+    if review_mode == "single_cross_vendor_degraded":
+        warnings.append(
+            f"Review for '{lang}' (R{round_num}) passed in degraded single-cross-vendor mode (only 1 valid reviewer responded)."
+        )
+
+    gate_info = {
+        "status": "passed" if not errors else "failed",
+        "round": round_num,
+        "decision": decision,
+        "mean_score": latest.get("mean_score"),
+        "min_factual_fidelity": latest.get("min_factual_fidelity"),
+        "review_mode": review_mode,
+        "draft_sha256_checked": bool(recorded_draft_sha),
+    }
+    return errors, warnings, gate_info
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def audit_file(
     html_path: Path,
     profile: dict,
+    lang: str = "zh",
+    article_dir: Path | None = None,
     allow_any_links: bool = False,
     cms_python_dir: Path | None = None,
     cms_ts_sanitizer: Path | None = None,
+    require_review_gate: bool = False,
+    skip_review_gate: bool = False,
 ) -> dict:
     raw = html_path.read_text(encoding="utf-8")
     byte_len = len(raw.encode("utf-8"))
@@ -189,6 +307,38 @@ def audit_file(
 
     if auditor.tables > auditor.table_wraps:
         errors.append(f"Unwrapped tables detected ({auditor.tables} tables vs {auditor.table_wraps} wrappers)")
+
+    # Bilingual URL routing isolation check if configured in profile
+    lang_rule = (profile.get("lang_url_rules") or {}).get(lang)
+    primary_host = (urlparse(profile.get("site_url") or "").hostname or "").lower()
+    if lang_rule:
+        req_prefix = lang_rule.get("require_path_prefix") or ""
+        forbid_prefix = lang_rule.get("forbid_path_prefix") or ""
+        exempt = set(lang_rule.get("exempt_hosts") or [])
+        for u in sorted(set(auditor.external_links)):
+            parsed = urlparse(u)
+            host = (parsed.hostname or "").lower()
+            if not host or host in exempt:
+                continue
+            if primary_host and host != primary_host and not host.endswith("." + primary_host):
+                continue
+            path = parsed.path or "/"
+            if req_prefix and not path.startswith(req_prefix):
+                errors.append(f"Bilingual URL isolation ({lang}): '{u}' must start with '{req_prefix}'")
+            if forbid_prefix and path.startswith(forbid_prefix):
+                errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
+
+    review_gate: dict = {"status": "skipped"}
+    if article_dir is not None:
+        rg_errors, rg_warnings, review_gate = audit_review_gate(
+            article_dir,
+            lang,
+            require_review_gate=require_review_gate,
+            skip_review_gate=skip_review_gate,
+        )
+        errors.extend(rg_errors)
+        warnings.extend(rg_warnings)
+
     css_blob = "\n".join(auditor.styles)
     if CSS_FORBIDDEN.search(css_blob):
         errors.append("CSS contains forbidden directive (@import, http(s)://, expression, attr(), image-set(), etc.)")
@@ -215,6 +365,7 @@ def audit_file(
         "table_count": auditor.tables,
         "anchor_count": len(auditor.anchors),
         "external_link_count": len(auditor.external_links),
+        "review_gate": review_gate,
         "cms_check": cms_result,
         "passed": len(errors) == 0,
         "errors": errors,
@@ -229,33 +380,56 @@ def main() -> int:
     parser.add_argument("--allow-any-links", action="store_true", help="Skip profile link-pool allowlist check")
     parser.add_argument("--cms-python-dir", default="", help="Optional local CMS directory containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer exporting sanitizeArticleHtml")
+    parser.add_argument("--require-review-gate", action="store_true", help="Fail if reviews/score-history.json is absent")
+    parser.add_argument("--skip-review-gate", action="store_true", help="Bypass blind review & anti-stale draft gate")
+    parser.add_argument("--no-update-state", action="store_true", help="Do not update state.json phase to 'completed' on pass")
     args = parser.parse_args()
 
     article_dir = Path(args.article_dir).expanduser().resolve()
-    state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+    workspace = article_dir.parent.parent
+    state_path = article_dir / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
     pid = state.get("profile_id") or state.get("site")
     explicit_pp = Path(args.profile_path) if args.profile_path else (
         Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
     )
-    profile = load_profile(pid, workspace=article_dir.parent.parent, profile_path=explicit_pp)
+    profile = load_profile(pid, workspace=workspace, profile_path=explicit_pp)
     slug = state["slug"]
     langs = state.get("languages") or profile["languages"]
 
-    py_dir = Path(args.cms_python_dir).expanduser().resolve() if args.cms_python_dir else None
-    ts_san = Path(args.cms_ts_sanitizer).expanduser().resolve() if args.cms_ts_sanitizer else None
+    local_hooks = resolve_site_local_hooks(workspace, profile["id"])
+    py_dir_str = args.cms_python_dir.strip() or local_hooks.get("cms_python_dir", "")
+    ts_san_str = args.cms_ts_sanitizer.strip() or local_hooks.get("cms_ts_sanitizer", "")
+    py_dir = Path(py_dir_str).expanduser().resolve() if py_dir_str else None
+    ts_san = Path(ts_san_str).expanduser().resolve() if ts_san_str else None
 
     reports = []
     all_ok = True
     for lang in langs:
         html_path = article_dir / "dist" / f"{slug}-{lang}.html"
         if not html_path.is_file():
-            reports.append({"file": str(html_path), "passed": False, "errors": ["Output HTML file missing"]})
+            reports.append({"file": str(html_path), "lang": lang, "passed": False, "errors": ["Output HTML file missing"]})
             all_ok = False
             continue
-        rep = audit_file(html_path, profile, args.allow_any_links, py_dir, ts_san)
+        rep = audit_file(
+            html_path,
+            profile,
+            lang=lang,
+            article_dir=article_dir,
+            allow_any_links=args.allow_any_links,
+            cms_python_dir=py_dir,
+            cms_ts_sanitizer=ts_san,
+            require_review_gate=args.require_review_gate,
+            skip_review_gate=args.skip_review_gate,
+        )
         reports.append(rep)
         if not rep["passed"]:
             all_ok = False
+
+    if all_ok and not args.no_update_state:
+        state["phase"] = "completed"
+        state["verified_at"] = datetime.now().isoformat(timespec="seconds")
+        _atomic_write_json(state_path, state)
 
     out = {"site": profile["id"], "output_format": profile["output_format"], "slug": slug, "all_passed": all_ok, "reports": reports}
     (article_dir / "dist" / "verify-report.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
