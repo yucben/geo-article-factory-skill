@@ -1,11 +1,12 @@
 ---
 name: geo-article-factory
 description: >-
-  Generic, plug-and-play two-phase GEO article production workflow and local
-  workbench for any brand or B2B/B2C website. Use when onboarding a new site
-  profile, drafting from knowledge base markdown files, anti-defensive gating,
-  pre-review linting, multi-vendor blind scoring, illustrating, or compiling
-  self-contained Base64 static HTML articles.
+  Generic, plug-and-play two-phase GEO article production workflow, local
+  workbench, and standalone Markdown + Images to Base64 static HTML converter
+  for any brand or B2B/B2C website. Use when onboarding a new site profile,
+  drafting from knowledge base markdown files, anti-defensive gating,
+  pre-review linting, multi-vendor blind scoring, illustrating, or directly
+  converting any Markdown file + local images into CMS-safe offline Base64 HTML.
 ---
 
 # GEO Article Factory (Generic Profile-Driven Engine)
@@ -24,6 +25,21 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 - **CMS publishing (separate companion skill)**: when the user explicitly asks to upload/publish exported HTMLs to a CMS backend, hand off `<bundle-dir>/publish-manifest.json` to the sibling `geo-cms-publisher` skill (`skills/geo-cms-publisher/SKILL.md`).
 
 *(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`.)*
+
+---
+
+## Fast-Path: Direct Markdown + Images → Static HTML (Skip Phase 1)
+
+If the user **already has a finished `.md` file + local images** and only wants an offline Base64 WebP CMS-ready static HTML (no GEO drafting, no `state.json`, no project setup required), run this single command and stop:
+
+```bash
+python3 <SKILL_DIR>/scripts/convert_md_to_html.py \
+  --md <path/to/article.md> [--images-dir <path/to/images>] \
+  [--theme emerald-clean|warm-editorial|olive-gold|modern-slate] \
+  [--site <site-id> --workspace .] [--date <YYYY-MM-DD>] [--out <output.html>]
+```
+
+Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Pass `--site <site-id>` only if you want to apply an existing project's colors, verified links, and local CMS hooks.
 
 ---
 

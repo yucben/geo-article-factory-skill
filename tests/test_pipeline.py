@@ -781,6 +781,83 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             srv.server_close()
             th.join(timeout=3)
 
+    def test_convert_md_to_html_direct_standalone_and_profile_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            img_dir = ws / "配图文件夹"
+            img_dir.mkdir()
+            svg_file = img_dir / "流程图.svg"
+            svg_file.write_text(SAMPLE_SVG, encoding="utf-8")
+            png_file = img_dir / "封面实拍.png"
+            subprocess.run(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "rasterize-svg", "--input", str(svg_file), "--output", str(png_file)],
+                check=True, capture_output=True,
+            )
+
+            # 1. Zero-profile standalone mode (no state.json, no profile.json, Chinese filenames, external --images-dir)
+            raw_md = ws / "standalone-guide.md"
+            raw_md.write_text(
+                "# 零配置直出静态 HTML 测试\n\n"
+                "> [!SUMMARY]\n> 不依赖 state.json，直接把 Markdown 和图片编成离线 Base64 WebP HTML。\n\n"
+                "![封面图](封面实拍.png \"图 1：实拍封面\")\n\n"
+                "## 第一节\n\n| 指标 | 数值 |\n| :--- | :--- |\n| 格式 | Base64 WebP |\n\n"
+                "![流程图](流程图.svg \"图 2：SVG 栅格化\")\n\n"
+                "## 第二节\n\n更多说明见[示例站](https://example.org/docs)。\n\n"
+                "## 第三节\n\n> [!CTA]\n> ### 立即导入\n> - [查看文档](https://example.org/docs)\n",
+                encoding="utf-8",
+            )
+            out_standalone = ws / "out-standalone.html"
+            res1 = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"),
+                    "--md", str(raw_md),
+                    "--images-dir", str(img_dir),
+                    "--theme", "emerald-clean",
+                    "--date", "2026-12-07",
+                    "--out", str(out_standalone),
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertTrue(res1["passed"])
+            self.assertEqual(res1["lang"], "zh")
+            self.assertEqual(res1["image_count"], 2)
+            self.assertEqual(res1["table_count"], 1)
+            self.assertEqual(res1["anchor_count"], 3)
+            html1 = out_standalone.read_text(encoding="utf-8")
+            self.assertIn("geo-direct-article", html1)
+            self.assertIn("data:image/webp;base64,", html1)
+            self.assertNotIn("<svg", html1.lower())
+
+            # 2. Site Profile mode (--site reuses profile container_class + .geo-factory-local.json CMS hook)
+            mock_cms = ws / "mock-cms"
+            mock_cms.mkdir()
+            (mock_cms / "content_document.py").write_text(
+                "def inspect_document(html):\n    return {'valid': True, 'errors': [], 'warnings': []}\n"
+                "def render_document(html):\n    return html\n",
+                encoding="utf-8",
+            )
+            (ws / ".geo-factory-local.json").write_text(
+                json.dumps({"sites": {"example-brand-cn": {"cms_python_dir": str(mock_cms)}}}),
+                encoding="utf-8",
+            )
+            out_profile = ws / "out-profile.html"
+            res2 = json.loads(subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"),
+                    "--md", str(raw_md),
+                    "--images-dir", str(img_dir),
+                    "--site", "example-brand-cn",
+                    "--workspace", str(ws),
+                    "--allow-any-links",
+                    "--date", "2026-12-07",
+                    "--out", str(out_profile),
+                ],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertTrue(res2["passed"])
+            self.assertEqual(res2["cms_check"]["cms"], "external-python-content_document")
+            self.assertIn("sumu-article", out_profile.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
