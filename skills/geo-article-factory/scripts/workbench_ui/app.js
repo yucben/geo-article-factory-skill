@@ -2,6 +2,8 @@ const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content ||
 
 const state = {
   health: null,
+  profiles: [],
+  knowledgeBases: [],
   articles: [],
   siteFilter: 'all',
   activeSlug: null,
@@ -40,6 +42,10 @@ function phaseLabel(p) {
     awaiting_human_assets: '待配图',
     completed: '已验收就绪',
   }[p] || p;
+}
+
+function profileById(id) {
+  return state.profiles.find((p) => p.id === id) || null;
 }
 
 function toast(msg, isError = false) {
@@ -99,33 +105,139 @@ function readFileAsBase64(file) {
   });
 }
 
-/* Health */
+/* Health, Profiles & Knowledge Bases */
 async function loadHealth() {
   try {
     state.health = await api('/api/health');
     const ok = state.health.node_available && state.health.sharp_ok && state.health.markdown_it_ok;
-    const sub = $('#envStatusTrigger');
-    sub.textContent = ok
-      ? `环境就绪 · ${state.health.articles_count} 篇文章`
+    $('#envStatusTrigger').textContent = ok
+      ? `环境就绪 · ${state.health.profiles_count} 个站点 · ${state.health.articles_count} 篇`
       : '部分依赖未装 · 点此查看';
-  } catch (e) {
+  } catch {
     $('#envStatusTrigger').textContent = '连接异常';
+  }
+}
+
+async function loadProfiles() {
+  const data = await api('/api/profiles');
+  state.profiles = data.profiles || [];
+  renderProfileSelectors();
+}
+
+async function loadKnowledgeBases() {
+  const data = await api('/api/knowledge-bases');
+  state.knowledgeBases = data.knowledge_bases || [];
+  renderKbSelects();
+}
+
+function renderProfileSelectors() {
+  const filterSel = $('#selSiteFilter');
+  const prevFilter = state.siteFilter;
+  filterSel.innerHTML = [
+    `<option value="all">全部站点 (${state.profiles.length})</option>`,
+    ...state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`),
+  ].join('');
+  filterSel.value = state.profiles.some((p) => p.id === prevFilter) ? prevFilter : 'all';
+
+  const newSiteSel = $('#newSite');
+  const prevSite = newSiteSel.value;
+  newSiteSel.innerHTML = state.profiles.map((p) => {
+    const langStr = (p.languages || ['zh']).join('/');
+    const scopeStr = p._meta?.scope === 'workspace' ? '工作区' : '示例';
+    return `<option value="${esc(p.id)}">${esc(p.name)} [${langStr} · ${scopeStr}]</option>`;
+  }).join('');
+  if (prevSite && state.profiles.some((p) => p.id === prevSite)) {
+    newSiteSel.value = prevSite;
+  }
+  syncNewModalByProfile();
+}
+
+function renderKbSelects() {
+  const opts = [
+    '<option value="">— 从已入库知识库选择 —</option>',
+    ...state.knowledgeBases.map((kb) => `<option value="${esc(kb.path)}">${esc(kb.name)} (${fmtBytes(kb.bytes)})</option>`),
+  ].join('');
+  $('#selNewKb').innerHTML = opts;
+  $('#selProfKb').innerHTML = opts;
+}
+
+function syncNewModalByProfile() {
+  const prof = profileById($('#newSite').value);
+  if (!prof) return;
+  $('#newEnTitleWrap').hidden = !(prof.languages || []).includes('en');
+  const remembered = localStorage.getItem(`geo_kb_${prof.id}`) || prof.default_kb || '';
+  if (remembered && !$('#newKb').value) {
+    $('#newKb').value = remembered;
+  }
+}
+
+async function uploadKbFile(file, targetInputSel, targetSelectSel) {
+  toast(`正在导入知识库 ${file.name}…`);
+  try {
+    const content_base64 = await readFileAsBase64(file);
+    const res = await api('/api/knowledge-bases/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, content_base64 }),
+    });
+    state.knowledgeBases = res.knowledge_bases || [];
+    renderKbSelects();
+    $(targetInputSel).value = res.path;
+    $(targetSelectSel).value = res.path;
+    toast(`已选中并入库知识库：${res.name} (${fmtBytes(res.bytes)})`);
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 
 function renderEnvModal() {
   const h = state.health || {};
-  const row = (label, ok, hint) => `
+  const nodeBinOk = Boolean(h.node_available);
+  const nodeOk = Boolean(nodeBinOk && h.sharp_ok && h.markdown_it_ok);
+  const installTarget = h.skill_dir || h.workspace || '.';
+  const installCmd = `npm install --prefix "${installTarget}" sharp markdown-it`;
+  const row = (label, ok, hint, extraHtml = '') => `
     <div class="bank-row">
-      <div><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p></div>
+      <div style="min-width:0;flex:1"><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p>${extraHtml}</div>
       <span class="badge ${ok ? 'ok' : 'warn'}">${ok ? '正常' : '缺失'}</span>
     </div>`;
+  let nodeHint = 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪';
+  let nodeExtra = '';
+  if (!nodeBinOk) {
+    nodeHint = '本机尚未安装 Node.js：请先访问 nodejs.org 安装 LTS 版本（Windows 可在终端运行 winget install OpenJS.NodeJS.LTS，macOS 运行 brew install node），装完重启工作台即可。';
+  } else if (!nodeOk) {
+    nodeHint = '本机已有 Node.js，只差安装 sharp 与 markdown-it 两个打包依赖：';
+    nodeExtra = `
+      <div class="env-cmd-box">
+        <button type="button" class="btn btn-primary btn-sm" id="btnAutoInstallNode">一键自动安装</button>
+        <code>${esc(installCmd)}</code>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCopyNodeCmd">复制</button>
+      </div>`;
+  }
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
-    row('Node.js + sharp + markdown-it', Boolean(h.node_available && h.sharp_ok && h.markdown_it_ok), '用于 WebP 压缩、SVG 栅格化与 HTML 编译；缺失请在仓库根目录运行 npm install'),
-    row('check-defensive-copy CLI', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；缺失可安装 github.com/yucben/anti-defensive-copy-skill'),
+    row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
+    row('check-defensive-copy CLI（可选）', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；未装也不影响编辑与打包 HTML，需要时可安装 github.com/yucben/anti-defensive-copy-skill'),
   ].join('');
+  const copyBtn = $('#btnCopyNodeCmd');
+  if (copyBtn) copyBtn.addEventListener('click', () => copyText(installCmd, '已复制 Node 依赖安装命令'));
+  const autoBtn = $('#btnAutoInstallNode');
+  if (autoBtn) {
+    autoBtn.addEventListener('click', async () => {
+      autoBtn.disabled = true;
+      autoBtn.textContent = '正在安装（约 5–20 秒）…';
+      try {
+        await api('/api/env/install-node-deps', { method: 'POST', body: '{}' });
+        await loadHealth();
+        renderEnvModal();
+        toast('Node 依赖 sharp 与 markdown-it 安装成功！');
+      } catch (e) {
+        autoBtn.disabled = false;
+        autoBtn.textContent = '一键自动安装';
+        toast(e.message, true);
+      }
+    });
+  }
   $('#modalEnv').hidden = false;
 }
 
@@ -150,20 +262,22 @@ function renderArticleList() {
   const list = $('#articleList');
   const filtered = state.articles.filter((a) => state.siteFilter === 'all' || a.site === state.siteFilter);
   if (!filtered.length) {
-    list.innerHTML = `<p class="muted small" style="padding:12px 6px">该筛选下暂无文章。</p>`;
+    list.innerHTML = `<p class="muted small" style="padding:12px 6px">该站点筛选下暂无文章。</p>`;
     return;
   }
   list.innerHTML = filtered.map((a) => {
-    const score = a.latest_scores?.zh?.mean_score;
+    const primaryLang = (a.languages || ['zh'])[0];
+    const score = a.latest_scores?.[primaryLang]?.mean_score ?? a.latest_scores?.zh?.mean_score;
     const scoreBadge = typeof score === 'number'
       ? `<span class="score-pill ${score >= 85 ? '' : 'warn'}">${score}</span>`
       : `<span class="score-pill muted">未评</span>`;
-    const siteTag = a.site === 'daohe' ? '道和' : '华厦';
+    const title = a.titles?.zh || a.titles?.en || a.slug;
+    const siteTag = a.profile_name || a.site;
     return `
       <button type="button" class="article-item ${a.slug === state.activeSlug ? 'active' : ''}" data-slug="${esc(a.slug)}">
-        <div class="article-item-title">${esc(a.titles?.zh || a.slug)}</div>
+        <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${siteTag} · ${phaseLabel(a.phase)}</span>
+          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}</span>
           ${scoreBadge}
         </div>
       </button>`;
@@ -182,9 +296,9 @@ async function selectArticle(slug) {
   $('#syncBanner').hidden = true;
   state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
   const langs = state.detail.state.languages || ['zh'];
-  if (!langs.includes(state.draftLang)) state.draftLang = 'zh';
-  if (!langs.includes(state.reviewLang)) state.reviewLang = 'zh';
-  if (!langs.includes(state.previewLang)) state.previewLang = 'zh';
+  if (!langs.includes(state.draftLang)) state.draftLang = langs[0];
+  if (!langs.includes(state.reviewLang)) state.reviewLang = langs[0];
+  if (!langs.includes(state.previewLang)) state.previewLang = langs[0];
   renderArticleList();
   renderWorkspace();
 }
@@ -206,21 +320,29 @@ function renderWorkspace() {
   const d = state.detail;
   if (!d) return;
   const st = d.state;
+  const prof = d.profile || profileById(st.profile_id || st.site);
 
-  // Header
   const siteBadge = $('#hdrSiteBadge');
-  siteBadge.textContent = st.site === 'daohe' ? '道和时尚' : '华厦官网';
-  siteBadge.className = `badge ${st.site}`;
+  siteBadge.textContent = prof?.name || st.profile_name || st.site;
+  siteBadge.className = 'badge accent';
+  if (prof?.theme?.tint && prof?.theme?.ink) {
+    siteBadge.style.background = prof.theme.tint;
+    siteBadge.style.color = prof.theme.ink;
+  } else {
+    siteBadge.style.background = '';
+    siteBadge.style.color = '';
+  }
+
   const pBadge = $('#hdrPhaseBadge');
   pBadge.textContent = phaseLabel(st.phase);
   pBadge.className = `badge ${st.phase === 'completed' ? 'ok' : 'warn'}`;
   $('#hdrDate').textContent = st.publish_date || '';
-  $('#hdrTitle').textContent = st.titles?.zh || d.slug;
+  $('#hdrTitle').textContent = st.titles?.zh || st.titles?.en || d.slug;
 
-  // Pipeline status dots
-  $('#dotStep1').className = `step-dot ${d.drafts?.zh?.exists ? 'ok' : ''}`;
-  const zhScore = d.reviews?.history?.filter((r) => r.lang === 'zh').slice(-1)[0];
-  $('#dotStep2').className = `step-dot ${zhScore && zhScore.mean_score >= 80 ? 'ok' : zhScore ? 'warn' : ''}`;
+  const primaryLang = (st.languages || ['zh'])[0];
+  $('#dotStep1').className = `step-dot ${d.drafts?.[primaryLang]?.exists ? 'ok' : ''}`;
+  const lastScore = d.reviews?.history?.filter((r) => r.lang === primaryLang).slice(-1)[0];
+  $('#dotStep2').className = `step-dot ${lastScore && lastScore.mean_score >= 80 ? 'ok' : lastScore ? 'warn' : ''}`;
   const missingSlots = (d.slots || []).filter((s) => !s.exists).length;
   $('#dotStep3').className = `step-dot ${d.slots?.length && missingSlots === 0 ? 'ok' : 'warn'}`;
   $('#dotStep4').className = `step-dot ${d.dist?.verify?.all_passed ? 'ok' : ''}`;
@@ -232,6 +354,86 @@ function renderWorkspace() {
 }
 
 /* Step 1: Draft & Fact Sheet */
+function shortUrlLabel(u, primaryHost = '') {
+  try {
+    const parsed = new URL(u);
+    const p = (parsed.pathname || '/').replace(/\/$/, '') || '/';
+    const suffix = p + (parsed.search || '') + (parsed.hash || '');
+    if (primaryHost && parsed.hostname !== primaryHost) {
+      return `${parsed.hostname}${suffix}`;
+    }
+    return suffix;
+  } catch {
+    return u;
+  }
+}
+
+function insertLinkAtCursor(url) {
+  const ta = $('#draftTextarea');
+  if (!ta) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const selected = ta.value.slice(start, end).trim();
+  const label = selected || (state.draftLang === 'en' ? 'Learn more' : '相关页面说明');
+  const mdLink = `[${label}](${url})`;
+  ta.value = ta.value.slice(0, start) + mdLink + ta.value.slice(end);
+  const anchorStart = start + 1;
+  ta.focus();
+  ta.setSelectionRange(anchorStart, anchorStart + label.length);
+  state.dirtyDraft = true;
+  $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+  renderInternalLinksBar();
+  toast(`已插入内链：${shortUrlLabel(url)}`);
+}
+
+function renderInternalLinksBar() {
+  const d = state.detail;
+  const bar = $('#internalLinksBar');
+  if (!d || !bar) return;
+  const prof = d.profile || profileById(d.state?.profile_id || d.state?.site);
+  const allowed = prof?.verified_links || [];
+  if (!allowed.length) {
+    bar.hidden = true;
+    return;
+  }
+  const md = $('#draftTextarea')?.value || '';
+  const found = [...md.matchAll(/\[[^\]]+\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => m[1]);
+  const allowedSet = new Set(allowed);
+  const usedVerified = found.filter((u) => allowedSet.has(u));
+  const usedSet = new Set(usedVerified);
+  const unverified = [...new Set(found.filter((u) => !allowedSet.has(u)))];
+
+  const countBadgeClass = usedVerified.length >= 3 ? 'ok' : 'warn';
+  const countTip = usedVerified.length >= 3
+    ? `已插白名单内链 ${usedVerified.length} 处（覆盖 ${usedSet.size}/${allowed.length} 个页面）`
+    : `已插白名单内链 ${usedVerified.length} 处（建议正文穿插 3–6 处强化论据）`;
+  const unverifiedHtml = unverified.length
+    ? `<span class="badge err" title="${esc(unverified.join(', '))}">含 ${unverified.length} 条非白名单链接</span>`
+    : '';
+
+  let primaryHost = '';
+  try { primaryHost = prof?.site_url ? new URL(prof.site_url).hostname : ''; } catch {}
+  const pills = allowed.map((u, idx) => {
+    const isUsed = usedSet.has(u);
+    return `<button type="button" class="link-pill ${isUsed ? 'used' : ''}" data-link-idx="${idx}" title="点击在光标处插入 ${esc(u)}">${isUsed ? '✓ ' : '+ '}${esc(shortUrlLabel(u, primaryHost))}</button>`;
+  }).join('');
+
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="links-bar-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong>内链论据助手</strong>
+        <span class="badge ${countBadgeClass}">${esc(countTip)}</span>
+        ${unverifiedHtml}
+      </div>
+      <span class="muted small">点击下方白名单路径，在光标处一键插入 Markdown 内链</span>
+    </div>
+    <div class="links-pill-wrap">${pills}</div>`;
+  bar.querySelectorAll('.link-pill').forEach((btn) => {
+    btn.addEventListener('click', () => insertLinkAtCursor(allowed[Number(btn.dataset.linkIdx)]));
+  });
+}
+
 function renderDraftStep() {
   const d = state.detail;
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
@@ -248,6 +450,7 @@ function renderDraftStep() {
   $('#inpMetaDate').value = d.state.publish_date || '';
   $('#factsContent').textContent = d.fact_sheet?.content || '尚未生成 fact-sheet.md';
   $('#copyGateBox').hidden = true;
+  renderInternalLinksBar();
 }
 
 async function saveDraft() {
@@ -382,7 +585,7 @@ function renderReviewStep() {
         <div class="round-head">
           <div>
             <span class="mono-meta">Round ${r.round} · ${esc(r.timestamp || '')}</span>
-            <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
+            <div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">
               <span class="score-big">${r.mean_score ?? '—'}</span>
               ${decBadge}
               ${modeTag}
@@ -408,7 +611,7 @@ function renderAssetsStep() {
   }
   const cacheBust = `?t=${Date.now()}`;
   grid.innerHTML = slots.map((s, idx) => {
-    const roleBadge = s.role === 'cover' ? '<span class="badge huaxia">首图 / 封面</span>' : s.source === 'ai_svg' ? '<span class="badge ok">AI SVG 流程图</span>' : '<span class="badge">正文配图</span>';
+    const roleBadge = s.role === 'cover' ? '<span class="badge accent">首图 / 封面</span>' : s.source === 'ai_svg' ? '<span class="badge ok">AI SVG 流程图</span>' : '<span class="badge">正文配图</span>';
     const previewHtml = s.exists
       ? `<img src="${esc(s.url)}${cacheBust}" alt="${esc(s.alt_zh || '')}"><span class="slot-overlay-hint">拖拽或点击替换图片</span>`
       : `<div class="slot-empty-msg"><strong>待补充：${esc(s.file || s.id)}</strong><br><span class="small">${esc(s.shooting_brief || '拖拽图片到此上传')}</span></div>`;
@@ -538,23 +741,24 @@ function renderPreviewStep() {
     iframe.removeAttribute('src');
   }
 
-  // Verify strip & export buttons
   const verify = d.dist?.verify;
   const rep = verify?.reports?.find((r) => r.file.endsWith(`-${state.previewLang}.html`));
   const summaryEl = $('#verifySummary');
   if (rep) {
-    const pct = Math.min(100, Math.round((rep.bytes / (2 * 1024 * 1024)) * 100));
+    const cap = rep.max_bytes || 2 * 1024 * 1024;
+    const capMib = (cap / (1024 * 1024)).toFixed(2);
+    const pct = Math.min(100, Math.round((rep.bytes / cap) * 100));
     const fillCls = pct > 90 ? 'err' : pct > 75 ? 'warn' : '';
     summaryEl.innerHTML = `
       <span class="badge ${rep.passed ? 'ok' : 'err'}">${rep.passed ? 'CMS 契约通过' : '验收未通过'}</span>
       <span class="budget-meter">
-        <span>${rep.mib} / 2.00 MiB (${pct}%)</span>
+        <span>${rep.mib} / ${capMib} MiB (${pct}%)</span>
         <span class="budget-track"><span class="budget-fill ${fillCls}" style="width:${pct}%"></span></span>
       </span>
       <span class="mono-meta">${rep.image_count} 图内嵌 · ${rep.anchor_count} 锚点 · ${rep.table_count} 表格</span>
       ${rep.errors?.length ? `<span class="badge err">${esc(rep.errors[0])}</span>` : ''}`;
   } else {
-    summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含静态文件。';
+    summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含 Base64 静态文件。';
   }
 
   const distReady = Boolean(d.dist?.ready?.[state.previewLang]);
@@ -590,38 +794,84 @@ async function runBuild(mode) {
   }
 }
 
-/* Step switching */
 function switchStep(step) {
   state.activeStep = step;
   $$('.step-tab').forEach((t) => t.classList.toggle('active', t.dataset.step === step));
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
 }
 
-/* Background lightweight revision poll (paused when tab hidden) */
+function articlesSignature(list) {
+  return (list || []).map((a) => [
+    a.slug,
+    a.site || '',
+    a.phase || '',
+    a.revision || '',
+    a.titles?.zh || a.titles?.en || '',
+    a.latest_scores?.zh?.mean_score ?? a.latest_scores?.en?.mean_score ?? '',
+  ].join('|')).join('\n');
+}
+
 function startRevisionPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(async () => {
-    if (document.hidden || !state.activeSlug || !state.detail) return;
+    if (document.hidden) return;
     try {
       const data = await api('/api/articles');
-      const cur = (data.articles || []).find((a) => a.slug === state.activeSlug);
-      if (cur && cur.revision !== state.detail.revision) {
-        $('#syncBanner').hidden = false;
+      const fresh = data.articles || [];
+      if (articlesSignature(fresh) !== articlesSignature(state.articles)) {
+        state.articles = fresh;
+        renderArticleList();
+        if (fresh.length === 0) {
+          $('#emptyState').hidden = false;
+          $('#workspaceView').hidden = true;
+        } else {
+          $('#emptyState').hidden = true;
+          $('#workspaceView').hidden = false;
+          if (!state.activeSlug || !fresh.some((a) => a.slug === state.activeSlug)) {
+            await selectArticle(fresh[0].slug);
+            return;
+          }
+        }
+      }
+      if (state.activeSlug && state.detail) {
+        const cur = fresh.find((a) => a.slug === state.activeSlug);
+        if (cur && cur.revision !== state.detail.revision) {
+          $('#syncBanner').hidden = false;
+        }
       }
     } catch {}
   }, 4000);
 }
 
+async function exportHtmlFolder() {
+  const btn = $('#btnExportHtmlFolder');
+  if (!btn || btn.disabled) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '导出中…';
+  try {
+    const res = await api('/api/export-html-folder', {
+      method: 'POST',
+      body: JSON.stringify({ site: state.siteFilter || 'all' }),
+    });
+    const shown = res.display_path || res.folder;
+    toast(`已导出 ${res.count} 份正式 HTML → ${shown}`);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
 /* Wire Events */
 function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
-  $$('.site-filter .pill').forEach((p) => {
-    p.addEventListener('click', () => {
-      state.siteFilter = p.dataset.site;
-      $$('.site-filter .pill').forEach((x) => x.classList.toggle('active', x === p));
-      renderArticleList();
-    });
+  $('#selSiteFilter').addEventListener('change', (e) => {
+    state.siteFilter = e.target.value;
+    renderArticleList();
   });
+  $('#btnExportHtmlFolder')?.addEventListener('click', exportHtmlFolder);
 
   $$('.step-tab').forEach((t) => t.addEventListener('click', () => switchStep(t.dataset.step)));
 
@@ -633,6 +883,7 @@ function bindEvents() {
   $('#draftTextarea').addEventListener('input', () => {
     state.dirtyDraft = true;
     $('#draftStatsLabel').textContent = `${$('#draftTextarea').value.length} 字符（未保存）`;
+    renderInternalLinksBar();
   });
   $('#btnSaveDraft').addEventListener('click', saveDraft);
   $('#btnSaveMeta').addEventListener('click', saveMeta);
@@ -647,7 +898,6 @@ function bindEvents() {
     $('#editorGrid').classList.remove('with-facts');
   });
 
-  // Keyboard Ctrl/Cmd+S & Esc
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       if (state.activeStep === 'draft' && state.activeSlug) {
@@ -739,25 +989,46 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
-  // Modals
+  // Native .md file picker for New Article & New Profile modals
+  $('#selNewKb').addEventListener('change', (e) => {
+    if (e.target.value) $('#newKb').value = e.target.value;
+  });
+  $('#inpPickArticleKb').addEventListener('change', async (e) => {
+    if (e.target.files?.[0]) await uploadKbFile(e.target.files[0], '#newKb', '#selNewKb');
+    e.target.value = '';
+  });
+  $('#selProfKb').addEventListener('change', (e) => {
+    if (e.target.value) $('#profKb').value = e.target.value;
+  });
+  $('#inpPickProfKb').addEventListener('change', async (e) => {
+    if (e.target.files?.[0]) await uploadKbFile(e.target.files[0], '#profKb', '#selProfKb');
+    e.target.value = '';
+  });
+
+  // Modal: New Article
   const openNewModal = (prefill = {}) => {
     const today = new Date().toISOString().slice(0, 10);
     $('#newDate').value = prefill.date || today;
-    $('#newSite').value = prefill.site || 'huaxia';
+    if (prefill.site && state.profiles.some((p) => p.id === prefill.site)) {
+      $('#newSite').value = prefill.site;
+    } else if (state.siteFilter !== 'all' && state.profiles.some((p) => p.id === state.siteFilter)) {
+      $('#newSite').value = state.siteFilter;
+    }
     $('#newTitle').value = prefill.title || '';
     $('#newEnTitle').value = prefill.en_title || '';
     $('#newSlug').value = prefill.slug || '';
     $('#newPurpose').value = prefill.purpose || '';
-    const lastKb = localStorage.getItem(`geo_kb_${$('#newSite').value}`) || '';
-    $('#newKb').value = prefill.kb || lastKb;
+    $('#newKb').value = prefill.kb || '';
+    syncNewModalByProfile();
+    if ($('#newKb').value) $('#selNewKb').value = $('#newKb').value;
     $('#modalNew').hidden = false;
   };
   $('#btnNewArticle').addEventListener('click', () => openNewModal());
   $('#btnEmptyNew').addEventListener('click', () => openNewModal());
   $('#newSite').addEventListener('change', () => {
-    const lastKb = localStorage.getItem(`geo_kb_${$('#newSite').value}`) || '';
-    if (lastKb) $('#newKb').value = lastKb;
-    $('#newEnTitleWrap').hidden = $('#newSite').value === 'daohe';
+    $('#newKb').value = '';
+    syncNewModalByProfile();
+    $('#selNewKb').value = $('#newKb').value || '';
   });
 
   $('#formNewArticle').addEventListener('submit', async (e) => {
@@ -781,7 +1052,75 @@ function bindEvents() {
     } catch (err) { toast(err.message, true); }
   });
 
-  // Title Bank Modal
+  // Modal: New Site Profile
+  const syncRedlineChipStates = () => {
+    const lines = new Set($('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+    $$('#redlineChips .chip-btn').forEach((btn) => {
+      btn.classList.toggle('selected', lines.has(btn.dataset.redline));
+    });
+  };
+  $$('#themePickerGrid .theme-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      $$('#themePickerGrid .theme-card').forEach((c) => {
+        const active = c === card;
+        c.classList.toggle('active', active);
+        c.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      $('#profTheme').value = card.dataset.theme;
+      if (card.dataset.defaultLayout) $('#profLayout').value = card.dataset.defaultLayout;
+    });
+  });
+  $$('#redlineChips .chip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rule = btn.dataset.redline;
+      const lines = $('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const idx = lines.indexOf(rule);
+      if (idx >= 0) lines.splice(idx, 1);
+      else lines.push(rule);
+      $('#profRedlines').value = lines.join('\n');
+      syncRedlineChipStates();
+    });
+  });
+  $('#profRedlines').addEventListener('input', syncRedlineChipStates);
+
+  $('#btnNewProfile').addEventListener('click', () => {
+    $('#formNewProfile').reset();
+    $('#profTheme').value = 'emerald-clean';
+    $('#profLayout').value = 'sidebar-toc';
+    $$('#themePickerGrid .theme-card').forEach((c) => {
+      const active = c.dataset.theme === 'emerald-clean';
+      c.classList.toggle('active', active);
+      c.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    syncRedlineChipStates();
+    renderKbSelects();
+    $('#modalProfile').hidden = false;
+  });
+  $('#formNewProfile').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const redlines = $('#profRedlines').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const payload = {
+      id: $('#profId').value.trim().toLowerCase(),
+      name: $('#profName').value.trim(),
+      site_url: $('#profUrl').value.trim(),
+      languages: $('#profLangs').value,
+      theme_preset: $('#profTheme').value,
+      layout: $('#profLayout').value,
+      author_zh: $('#profAuthorZh').value.trim(),
+      kb: $('#profKb').value.trim(),
+      redlines,
+    };
+    try {
+      const res = await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
+      state.profiles = res.profiles || [];
+      renderProfileSelectors();
+      await loadHealth();
+      $('#modalProfile').hidden = true;
+      toast(`已创建站点 Profile：${payload.name}（自动提取 ${res.created.extracted_links_count} 条内链）`);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // Modal: Title Bank
   const openBank = () => { $('#modalBank').hidden = false; };
   $('#btnImportBank').addEventListener('click', openBank);
   $('#btnEmptyImport').addEventListener('click', openBank);
@@ -851,7 +1190,7 @@ function bindEvents() {
 
 (async function init() {
   bindEvents();
-  await loadHealth();
+  await Promise.all([loadProfiles(), loadKnowledgeBases(), loadHealth()]);
   await loadArticles(true);
   startRevisionPoll();
 })();

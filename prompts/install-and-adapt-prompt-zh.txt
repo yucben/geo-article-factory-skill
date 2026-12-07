@@ -2,6 +2,6 @@
 并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
 
 请按仓库内 skills/geo-article-factory/SKILL.md 的「First-Time Installation & Host Adaptation」章节自动完成：
-1. 克隆仓库、安装 Python/Node 依赖（npm install）并配置到当前工作区 Skills 目录；
+1. 检查本机 Python 3 与 Node.js 是否已装（若缺失先帮我安装或给出系统一键安装命令），克隆仓库，把 skills/geo-article-factory 配置到当前工作区 Skills 目录，并在该 skill 目录内运行 npm install 安装 sharp 和 markdown-it；
 2. 探测你当前环境（如 WorkBuddy）实际可用的多厂商模型调用能力（原生多模型子代理 / 本机其他模型 CLI 或 API / 或生成盲评 Prompt 由我转发其他模型），选择最适合的方案写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
-3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式和开始写第一篇文章的输入格式。
+3. 跑通仓库自带测试（python3 -m unittest discover -s tests -v）后，告诉我已启用的盲评适配模式、如何用 3 分钟新建站点 Profile，以及启动本地小工作台的命令。

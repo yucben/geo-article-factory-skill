@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Shared Site Profile loader & validator (workspace/profiles overrides skill/profiles)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+BUILTIN_PROFILES_DIR = SKILL_DIR / "profiles"
+PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
+CLASS_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
+VALID_FORMATS = {"self_contained_html"}
+VALID_LANGS = {"zh", "en"}
+
+
+def validate_profile(data: dict, source: str = "profile.json") -> dict:
+    if not isinstance(data, dict):
+        raise ValueError(f"{source}: profile must be a JSON object")
+    pid = str(data.get("id") or "").strip()
+    if not PROFILE_ID_RE.fullmatch(pid):
+        raise ValueError(f"{source}: invalid profile id '{pid}' (use lowercase letters, digits, hyphens)")
+    if not str(data.get("name") or "").strip():
+        raise ValueError(f"{source}: missing 'name'")
+    langs = data.get("languages")
+    if not isinstance(langs, list) or not langs or any(l not in VALID_LANGS for l in langs):
+        raise ValueError(f"{source}: 'languages' must be a non-empty list of 'zh'/'en'")
+    fmt = data.get("output_format", "self_contained_html")
+    if fmt not in VALID_FORMATS:
+        raise ValueError(f"{source}: invalid output_format '{fmt}' (allowed: {sorted(VALID_FORMATS)})")
+    theme = data.get("theme") or {}
+    if not isinstance(theme, dict):
+        raise ValueError(f"{source}: 'theme' must be an object")
+    ccls = str(theme.get("container_class") or f"{pid}-article").strip()
+    if not CLASS_RE.fullmatch(ccls):
+        raise ValueError(f"{source}: invalid theme.container_class '{ccls}'")
+
+    # Apply safe defaults without mutating caller
+    normalized = {
+        "id": pid,
+        "name": str(data["name"]).strip(),
+        "site_url": str(data.get("site_url") or "").strip(),
+        "languages": list(langs),
+        "authors": dict(data.get("authors") or {l: str(data["name"]).strip() for l in langs}),
+        "default_kickers": dict(data.get("default_kickers") or {}),
+        "default_kb": str(data.get("default_kb") or "").strip(),
+        "output_format": fmt,
+        "verified_links": [str(u).strip() for u in (data.get("verified_links") or []) if str(u).strip()],
+        "allow_any_links": bool(data.get("allow_any_links", False)),
+        "compliance_redlines": [str(x).strip() for x in (data.get("compliance_redlines") or []) if str(x).strip()],
+        "terminology_locks": [str(x).strip() for x in (data.get("terminology_locks") or []) if str(x).strip()],
+        "scoring_policy": {
+            "target_score": 85.0,
+            "fallback_score_after_round_3": 80.0,
+            "max_rounds": 3,
+            "factual_fidelity_floor": 22.0,
+            **(data.get("scoring_policy") or {}),
+        },
+        "theme": {
+            "container_class": ccls,
+            "layout": str(theme.get("layout") or "single-column") if str(theme.get("layout") or "single-column") in ("single-column", "sidebar-toc") else "single-column",
+            "max_width_px": int(theme.get("max_width_px", 860)),
+            "bg": str(theme.get("bg") or "#FAF8F3"),
+            "surface": str(theme.get("surface") or "#FFFFFF"),
+            "tint": str(theme.get("tint") or "#F2EFE6"),
+            "ink": str(theme.get("ink") or "#1F221A"),
+            "muted": str(theme.get("muted") or "#5B5F52"),
+            "border": str(theme.get("border") or "rgba(31, 34, 26, 0.14)"),
+            "accent": str(theme.get("accent") or "#8A6D1B"),
+            "cta_bg": str(theme.get("cta_bg") or "#1F221A"),
+            "cta_ink": str(theme.get("cta_ink") or "#FAF8F3"),
+            "cta_btn_bg": str(theme.get("cta_btn_bg") or "#C5A500"),
+            "cta_btn_ink": str(theme.get("cta_btn_ink") or "#1C1E15"),
+            "fonts_by_lang": {
+                "zh": '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif',
+                "en": 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif',
+                **(theme.get("fonts_by_lang") or {}),
+            },
+        },
+        "cms_constraints": {
+            "max_html_bytes": 2 * 1024 * 1024,
+            "safe_budget_bytes": 1_900_000,
+            "forbid_inline_svg": True,
+            "rasterize_svg_to_webp": True,
+            "max_image_edge": 1800,
+            "require_cover_image": True,
+            **(data.get("cms_constraints") or {}),
+        },
+    }
+    return normalized
+
+
+def _search_roots(workspace: Path | None) -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
+    if workspace is not None:
+        ws_dir = workspace.expanduser().resolve() / "profiles"
+        if ws_dir.is_dir():
+            roots.append(("workspace", ws_dir))
+    if BUILTIN_PROFILES_DIR.is_dir():
+        roots.append(("builtin", BUILTIN_PROFILES_DIR))
+    return roots
+
+
+def list_profiles(workspace: Path | None = None) -> list[dict]:
+    found: dict[str, dict] = {}
+    for scope, root in _search_roots(workspace):
+        for p in sorted(root.iterdir()):
+            pf = p / "profile.json"
+            if not p.is_dir() or not pf.is_file():
+                continue
+            data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
+            pid = data["id"]
+            if pid in found:
+                continue  # workspace overrides builtin
+            guide = p / "editorial-guide.md"
+            data["_meta"] = {
+                "scope": scope,
+                "profile_dir": str(p),
+                "profile_path": str(pf),
+                "editorial_guide_path": str(guide) if guide.is_file() else "",
+            }
+            found[pid] = data
+    return sorted(found.values(), key=lambda x: (0 if x["_meta"]["scope"] == "workspace" else 1, x["id"]))
+
+
+def load_profile(profile_id: str, workspace: Path | None = None, profile_path: Path | None = None) -> dict:
+    if profile_path is not None:
+        pf = profile_path.expanduser().resolve()
+        if not pf.is_file():
+            raise FileNotFoundError(f"Profile file not found: {pf}")
+        data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
+        guide = pf.parent / "editorial-guide.md"
+        data["_meta"] = {
+            "scope": "explicit",
+            "profile_dir": str(pf.parent),
+            "profile_path": str(pf),
+            "editorial_guide_path": str(guide) if guide.is_file() else "",
+        }
+        return data
+
+    if not PROFILE_ID_RE.fullmatch(profile_id):
+        raise ValueError(f"Invalid profile id: '{profile_id}'")
+    for scope, root in _search_roots(workspace):
+        pf = root / profile_id / "profile.json"
+        if pf.is_file():
+            data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
+            guide = pf.parent / "editorial-guide.md"
+            data["_meta"] = {
+                "scope": scope,
+                "profile_dir": str(pf.parent),
+                "profile_path": str(pf),
+                "editorial_guide_path": str(guide) if guide.is_file() else "",
+            }
+            return data
+    available = [p["id"] for p in list_profiles(workspace)]
+    raise FileNotFoundError(f"Site profile '{profile_id}' not found. Available profiles: {available}")

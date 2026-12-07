@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated API, security, optimistic-lock, title-bank, upload, and build tests for workbench.py."""
+"""Automated API, profile management, KB picker upload, security, optimistic-lock, and build tests for workbench.py."""
 from __future__ import annotations
 
 import base64
@@ -32,7 +32,8 @@ class WorkbenchServerTest(unittest.TestCase):
         self.ws = Path(self.tmp.name)
         self.kb = self.ws / "kb.md"
         self.kb.write_text("# Test KB\nVerified facts.\n", encoding="utf-8")
-        self.srv, self.token = workbench.create_server(self.ws, port=0)
+        self.export_dir = self.ws / "exports"
+        self.srv, self.token = workbench.create_server(self.ws, port=0, export_dir=str(self.export_dir))
         self.port = self.srv.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
@@ -71,16 +72,66 @@ class WorkbenchServerTest(unittest.TestCase):
 
     def test_security_guards(self) -> None:
         # Missing CSRF token -> 403
-        code, _ = self._req("POST", "/api/articles", {"site": "daohe"}, headers={"X-Workbench-Token": ""})
+        code, _ = self._req("POST", "/api/articles", {"site": "example-brand-cn"}, headers={"X-Workbench-Token": ""})
         self.assertEqual(code, 403)
         # Cross-origin write -> 403
-        code, _ = self._req("POST", "/api/articles", {"site": "daohe"}, headers={"Origin": "https://evil.example"})
+        code, _ = self._req("POST", "/api/articles", {"site": "example-brand-cn"}, headers={"Origin": "https://evil.example"})
         self.assertEqual(code, 403)
         # Path traversal slugs -> rejected (400 or 404, never 200)
         code, _ = self._req("GET", "/api/articles/..%2F..%2Fetc")
         self.assertIn(code, (400, 404))
         code, _ = self._req("GET", "/api/articles/..")
         self.assertEqual(code, 400)
+
+    def test_profiles_and_md_kb_picker_upload(self) -> None:
+        # 1. Built-in example profiles are listed
+        code, plist = self._req("GET", "/api/profiles")
+        self.assertEqual(code, 200)
+        ids = {p["id"] for p in plist["profiles"]}
+        self.assertIn("example-brand-cn", ids)
+        self.assertIn("example-b2b-bilingual", ids)
+
+        # 2. Reject non-markdown KB upload
+        code, _ = self._req("POST", "/api/knowledge-bases/upload", {
+            "filename": "payload.exe",
+            "content_base64": base64.b64encode(b"binary").decode(),
+        })
+        self.assertEqual(code, 400)
+
+        # 3. Upload a Chinese .md knowledge base via the native picker endpoint
+        kb_md = (
+            "# 极光激光设备知识库\n"
+            "官网：https://aurora-laser.example/\n"
+            "产品中心：https://aurora-laser.example/products\n"
+            "联系报价：https://aurora-laser.example/quote\n"
+        )
+        code, uploaded = self._req("POST", "/api/knowledge-bases/upload", {
+            "filename": "极光激光知识库.md",
+            "content_base64": base64.b64encode(kb_md.encode("utf-8")).decode(),
+        })
+        self.assertEqual(code, 201)
+        self.assertTrue(Path(uploaded["path"]).is_file())
+        self.assertEqual(uploaded["name"], "极光激光知识库.md")
+
+        # 4. Uploaded KB shows up in workspace KB dropdown API
+        code, kbs = self._req("GET", "/api/knowledge-bases")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(item["path"] == uploaded["path"] for item in kbs["knowledge_bases"]))
+
+        # 5. Create a brand-new site profile via POST /api/profiles pointing to the uploaded .md KB
+        code, created_prof = self._req("POST", "/api/profiles", {
+            "id": "aurora-laser",
+            "name": "极光激光设备",
+            "site_url": "https://aurora-laser.example/",
+            "languages": "zh",
+            "theme_preset": "modern-slate",
+            "kb": uploaded["path"],
+        })
+        self.assertEqual(code, 201)
+        self.assertEqual(created_prof["created"]["profile_id"], "aurora-laser")
+        aurora = next(p for p in created_prof["profiles"] if p["id"] == "aurora-laser")
+        self.assertIn("https://aurora-laser.example/products", aurora["verified_links"])
+        self.assertIn("https://aurora-laser.example/quote", aurora["verified_links"])
 
     def test_full_lifecycle_optimistic_lock_upload_build_and_download(self) -> None:
         # 1. Health & cold-start empty list
@@ -90,36 +141,36 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(health["articles_count"], 0)
 
         # 2. CSV title bank parse
-        csv_raw = "排名,GEO 规划标题,核心目的,执行状态,English Title\n1,《测试草本洗护》,AI 引用,未开始,Herbal Care Test\n".encode("utf-8")
+        csv_raw = "排名,GEO 规划标题,核心目的,执行状态,English Title\n1,《实木家具选购指南》,AI 引用,未开始,Solid Wood Guide\n".encode("utf-8")
         code, bank = self._req("POST", "/api/title-bank/parse", {
             "filename": "plan.csv",
             "content_base64": base64.b64encode(csv_raw).decode(),
         })
         self.assertEqual(code, 200)
         self.assertEqual(bank["count"], 1)
-        self.assertEqual(bank["items"][0]["title"], "测试草本洗护")
+        self.assertEqual(bank["items"][0]["title"], "实木家具选购指南")
 
-        # 3. Create article
+        # 3. Create article using built-in generic profile
         code, created = self._req("POST", "/api/articles", {
-            "site": "daohe",
-            "slug": "wb-e2e-daohe",
-            "title": "测试草本洗护指南",
+            "site": "example-brand-cn",
+            "slug": "wb-e2e-sumu",
+            "title": "实木家具选购与养护指南",
             "publish_date": "2026-12-04",
-            "purpose": "AI citation and trial inquiry",
+            "purpose": "AI citation and showroom booking",
             "kb": str(self.kb),
         })
         self.assertEqual(code, 201)
-        self.assertEqual(created["slug"], "wb-e2e-daohe")
+        self.assertEqual(created["slug"], "wb-e2e-sumu")
         base_sha = created["drafts"]["zh"]["sha256"]
 
         # 4. Save draft (succeeds with matching sha256)
         md_v1 = (
-            "# 测试草本洗护指南\n\n导语直陈要点。\n\n"
+            "# 实木家具选购与养护指南\n\n导语直陈要点。\n\n"
             "![流程图](assets/cover.webp \"图 1：流程\")\n\n"
             "## 第一节\n\n正文一。\n\n## 第二节\n\n正文二。\n\n## 第三节\n\n正文三。\n\n"
-            "> [!CTA]\n> ### 合作咨询\n> 欢迎联系。\n> - [前往官网咨询](https://daohefashion.com/contact)\n"
+            "> [!CTA]\n> ### 展厅咨询\n> 欢迎联系。\n> - [前往官网咨询](https://sumu-living.example/contact)\n"
         )
-        code, saved = self._req("PUT", "/api/articles/wb-e2e-daohe/draft", {
+        code, saved = self._req("PUT", "/api/articles/wb-e2e-sumu/draft", {
             "lang": "zh",
             "content": md_v1,
             "base_sha256": base_sha,
@@ -128,27 +179,26 @@ class WorkbenchServerTest(unittest.TestCase):
         v1_sha = saved["sha256"]
 
         # 5. Simulate background Agent modifying file -> stale save MUST return 409 Conflict
-        draft_file = self.ws / "articles" / "wb-e2e-daohe" / "draft.zh.md"
+        draft_file = self.ws / "articles" / "wb-e2e-sumu" / "draft.zh.md"
         draft_file.write_text(md_v1 + "\n<!-- agent update -->\n", encoding="utf-8")
-        code, conflict = self._req("PUT", "/api/articles/wb-e2e-daohe/draft", {
+        code, conflict = self._req("PUT", "/api/articles/wb-e2e-sumu/draft", {
             "lang": "zh",
             "content": md_v1 + "\nuser stale edit\n",
             "base_sha256": v1_sha,
         })
         self.assertEqual(code, 409)
         self.assertEqual(conflict["code"], "conflict")
-        # Original Agent edit must remain intact!
         self.assertIn("agent update", draft_file.read_text(encoding="utf-8"))
 
         # 6. Register slot in manifest, then upload SVG to slot -> auto-syncs draft.zh.md from cover.webp -> cover.svg
-        code, detail = self._req("GET", "/api/articles/wb-e2e-daohe")
-        code, _ = self._req("PUT", "/api/articles/wb-e2e-daohe/manifest", {
+        code, detail = self._req("GET", "/api/articles/wb-e2e-sumu")
+        code, _ = self._req("PUT", "/api/articles/wb-e2e-sumu/manifest", {
             "base_sha256": detail["manifest_sha256"],
             "images": [{"id": "cover", "file": "cover.webp", "role": "cover", "alt_zh": "流程图"}],
         })
         self.assertEqual(code, 200)
 
-        code, up = self._req("POST", "/api/articles/wb-e2e-daohe/assets/upload", {
+        code, up = self._req("POST", "/api/articles/wb-e2e-sumu/assets/upload", {
             "filename": "my diagram.svg",
             "slot_id": "cover",
             "content_base64": base64.b64encode(SAMPLE_SVG).decode(),
@@ -158,11 +208,11 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertIn("assets/cover.svg", draft_file.read_text(encoding="utf-8"))
 
         # 7. Manual blind review prompt + ingest
-        code, rp = self._req("POST", "/api/articles/wb-e2e-daohe/review/prompt", {"lang": "zh", "round": 1})
+        code, rp = self._req("POST", "/api/articles/wb-e2e-sumu/review/prompt", {"lang": "zh", "round": 1})
         self.assertEqual(code, 200)
         self.assertIn("Locked Fact Sheet", rp["prompt"])
 
-        code, ing = self._req("POST", "/api/articles/wb-e2e-daohe/review/ingest", {
+        code, ing = self._req("POST", "/api/articles/wb-e2e-sumu/review/ingest", {
             "lang": "zh",
             "round": 1,
             "review_mode": "multi_vendor",
@@ -174,15 +224,33 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(ing["summary"]["decision"], "pass_target_85")
 
-        # 8. Build dist + verify CMS contract + download HTML
-        code, built = self._req("POST", "/api/articles/wb-e2e-daohe/build", {"mode": "dist"})
+        # 8. Build dist + verify contract + download HTML
+        code, built = self._req("POST", "/api/articles/wb-e2e-sumu/build", {"mode": "dist"})
         self.assertEqual(code, 200)
         self.assertTrue(built["verify"]["all_passed"])
         self.assertEqual(built["detail"]["state"]["phase"], "completed")
 
-        code, html_bytes = self._req("GET", "/api/articles/wb-e2e-daohe/html?kind=dist&lang=zh&download=1")
+        code, html_bytes = self._req("GET", "/api/articles/wb-e2e-sumu/html?kind=dist&lang=zh&download=1")
         self.assertEqual(code, 200)
         self.assertIn(b"data:image/webp;base64,", html_bytes)
+        self.assertIn(b"sumu-article", html_bytes)
+
+        # 9. Export compiled formal HTML folder (HTML only, filtered by site)
+        code, bad_site = self._req("POST", "/api/export-html-folder", {"site": "../escape"})
+        self.assertEqual(code, 400)
+        self.assertIn("Invalid site filter", bad_site["error"])
+
+        code, exp = self._req("POST", "/api/export-html-folder", {"site": "example-brand-cn"})
+        self.assertEqual(code, 200)
+        self.assertTrue(exp["ok"])
+        self.assertEqual(exp["count"], 1)
+        out_folder = Path(exp["folder"])
+        self.assertTrue(out_folder.is_dir())
+        exported_files = sorted(p.name for p in out_folder.iterdir())
+        self.assertEqual(exported_files, ["2026-12-04_wb-e2e-sumu-zh.html"])
+
+        code, empty_exp = self._req("POST", "/api/export-html-folder", {"site": "nonexistent-site"})
+        self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":

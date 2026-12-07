@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize a resumable per-article workspace inside <workspace>/articles/<slug>."""
+"""Initialize a resumable per-article workspace inside <workspace>/articles/<slug> using any Site Profile."""
 from __future__ import annotations
 
 import argparse
@@ -9,13 +9,9 @@ from pathlib import Path
 import re
 import sys
 
-DEFAULT_AUTHORS = {
-    "daohe": {"zh": "道和时尚"},
-    "huaxia": {
-        "zh": "广州华厦生物制药有限公司（Huaxia Cosmetic）",
-        "en": "Guangzhou Huaxia Biopharmaceutical Co., Ltd. (Huaxia Cosmetic)",
-    },
-}
+SCRIPTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+from profile_loader import load_profile  # noqa: E402
 
 
 def validate_date(raw: str) -> str:
@@ -35,30 +31,43 @@ def validate_slug(raw: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Initialize a geo-article-factory article workspace.")
+    parser = argparse.ArgumentParser(description="Initialize a generic geo-article-factory article workspace.")
     parser.add_argument("--workspace", default=".", help="Workspace root directory (creates articles/<slug> inside)")
-    parser.add_argument("--site", required=True, choices=["daohe", "huaxia"])
+    parser.add_argument("--site", "--profile", dest="site", required=True, help="Site profile ID (from workspace/profiles or built-in profiles)")
+    parser.add_argument("--profile-path", default="", help="Optional explicit path to a profile.json file")
     parser.add_argument("--slug", required=True, help="Directory & output filename slug (kebab-case)")
-    parser.add_argument("--title", required=True, help="Chinese article title (H1)")
-    parser.add_argument("--en-title", default="", help="English article title (optional, Huaxia)")
+    parser.add_argument("--title", required=True, help="Primary article title (H1)")
+    parser.add_argument("--en-title", default="", help="English article title (optional, for bilingual/EN profiles)")
     parser.add_argument("--date", required=True, help="Confirmed publish date YYYY-MM-DD (or 'today'/'今天')")
     parser.add_argument("--purpose", required=True, help="Core GEO purpose (AI citation + conversion intent)")
-    parser.add_argument("--kb", action="append", required=True, help="Knowledge base .md path (repeatable)")
-    parser.add_argument("--kicker-zh", default="", help="Optional small eyebrow label above H1 (ZH)")
-    parser.add_argument("--kicker-en", default="", help="Optional small eyebrow label above H1 (EN)")
+    parser.add_argument("--kb", action="append", default=[], help="Knowledge base .md path (repeatable; defaults to profile.default_kb)")
+    parser.add_argument("--kicker-zh", default="", help="Optional eyebrow label above H1 (ZH)")
+    parser.add_argument("--kicker-en", default="", help="Optional eyebrow label above H1 (EN)")
     parser.add_argument("--meta-extra-zh", default="", help="Optional extra metadata line (ZH)")
     parser.add_argument("--meta-extra-en", default="", help="Optional extra metadata line (EN)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing state.json/brief.md if present")
     args = parser.parse_args()
 
+    workspace = Path(args.workspace).expanduser().resolve()
+    profile = load_profile(
+        args.site.strip().lower(),
+        workspace=workspace,
+        profile_path=Path(args.profile_path) if args.profile_path else None,
+    )
+
     slug = validate_slug(args.slug)
     pub_date = validate_date(args.date)
-    for p in args.kb:
-        if not Path(p).is_file():
+    kb_list = list(args.kb)
+    if not kb_list and profile.get("default_kb"):
+        kb_list = [profile["default_kb"]]
+    if not kb_list:
+        print("ERROR: At least one --kb <file.md> is required (or set default_kb in profile.json).", file=sys.stderr)
+        return 2
+    for p in kb_list:
+        if not Path(p).expanduser().is_file():
             print(f"ERROR: Knowledge base file not found: {p}", file=sys.stderr)
             return 2
 
-    workspace = Path(args.workspace).expanduser().resolve()
     article_dir = workspace / "articles" / slug
     for sub in ("assets", "reviews", "preview", "dist"):
         (article_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -68,49 +77,66 @@ def main() -> int:
         print(f"ERROR: Workspace already exists: {article_dir} (pass --force to reinitialize)", file=sys.stderr)
         return 1
 
-    langs = ["zh"] if args.site == "daohe" else ["zh", "en"]
+    langs = list(profile["languages"])
+    primary_lang = langs[0]
+    titles = {}
+    if "zh" in langs:
+        titles["zh"] = args.title.strip()
+    if "en" in langs:
+        titles["en"] = args.en_title.strip() or (args.title.strip() if primary_lang == "en" else "")
+
+    kickers = {}
+    default_kickers = profile.get("default_kickers") or {}
+    if "zh" in langs:
+        kickers["zh"] = args.kicker_zh.strip() or default_kickers.get("zh", "")
+    if "en" in langs:
+        kickers["en"] = args.kicker_en.strip() or default_kickers.get("en", "")
+
+    meta_extra = {}
+    if "zh" in langs:
+        meta_extra["zh"] = args.meta_extra_zh.strip()
+    if "en" in langs:
+        meta_extra["en"] = args.meta_extra_en.strip()
+
     state = {
-        "schema_version": 1,
+        "schema_version": 2,
         "slug": slug,
-        "site": args.site,
+        "site": profile["id"],
+        "profile_id": profile["id"],
+        "profile_name": profile["name"],
+        "profile_path": profile["_meta"]["profile_path"],
+        "output_format": profile["output_format"],
         "languages": langs,
         "phase": "initialized",
         "publish_date": pub_date,
-        "titles": {
-            "zh": args.title.strip(),
-            **({"en": args.en_title.strip()} if args.site == "huaxia" else {}),
-        },
-        "authors": DEFAULT_AUTHORS[args.site],
-        "kickers": {
-            "zh": args.kicker_zh.strip() or ("东方草本头皮洗护指南" if args.site == "daohe" else "化妆品 OEM/ODM 供应链实务指南"),
-            **({"en": args.kicker_en.strip() or "Cosmetics OEM/ODM Sourcing Guide"} if args.site == "huaxia" else {}),
-        },
-        "meta_extra": {
-            "zh": args.meta_extra_zh.strip(),
-            **({"en": args.meta_extra_en.strip()} if args.site == "huaxia" else {}),
-        },
+        "titles": titles,
+        "authors": profile["authors"],
+        "kickers": kickers,
+        "meta_extra": meta_extra,
         "purpose": args.purpose.strip(),
-        "knowledge_bases": [str(Path(p).expanduser().resolve()) for p in args.kb],
-        "scoring_policy": {
-            "target_score": 85.0,
-            "fallback_score_after_round_3": 80.0,
-            "max_rounds": 3,
-            "factual_fidelity_floor": 22.0,
-        },
+        "knowledge_bases": [str(Path(p).expanduser().resolve()) for p in kb_list],
+        "scoring_policy": profile["scoring_policy"],
         "created_at": datetime.now().isoformat(timespec="seconds"),
     }
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    en_line = f"- **Title (EN)**: {args.en_title.strip()}\n" if args.en_title.strip() else ""
-    kb_lines = "\n".join(f"  - `{p}`" for p in args.kb)
+    en_line = f"- **Title (EN)**: {titles.get('en', '')}\n" if titles.get("en") else ""
+    kb_lines = "\n".join(f"  - `{p}`" for p in state["knowledge_bases"])
+    guide_line = (
+        f"- **Editorial Guide**: `{profile['_meta']['editorial_guide_path']}`\n"
+        if profile["_meta"].get("editorial_guide_path")
+        else ""
+    )
     brief_md = (
         f"# Article Brief: {args.title.strip()}\n\n"
         f"- **Slug**: `{slug}`\n"
-        f"- **Target Site**: `{args.site}`\n"
+        f"- **Site Profile**: `{profile['id']}` ({profile['name']})\n"
+        f"- **Output Format**: `{profile['output_format']}`\n"
         f"- **Publish Date**: `{pub_date}`\n"
         f"- **Languages**: `{', '.join(langs)}`\n"
-        f"- **Title (ZH)**: {args.title.strip()}\n"
+        f"- **Primary Title**: {args.title.strip()}\n"
         f"{en_line}"
+        f"{guide_line}"
         f"- **Knowledge Base(s)**:\n{kb_lines}\n\n"
         f"## Core GEO Purpose (AI Citation + Conversion Intent)\n\n"
         f"{args.purpose.strip()}\n"
@@ -119,13 +145,15 @@ def main() -> int:
 
     fact_sheet_path = article_dir / "fact-sheet.md"
     if not fact_sheet_path.exists() or args.force:
+        links_md = "\n".join(f"- `{u}`" for u in profile.get("verified_links") or []) or "- (Add verified URLs from KB)"
+        redlines_md = "\n".join(f"- {r}" for r in profile.get("compliance_redlines") or []) or "- Never fabricate unverified metrics, certifications, or claims."
         fact_sheet_path.write_text(
             f"# Locked Fact Sheet: {args.title.strip()}\n\n"
             "Extract ONLY verified facts, figures, certifications, processes, and URLs from the source KB(s).\n\n"
             "## Verified Core Claims\n\n- (TBD)\n\n"
             "## Verified Specifications & Standards\n\n- (TBD)\n\n"
-            "## Verified Internal Links\n\n- (TBD)\n\n"
-            "## Compliance Boundaries (Single-Home)\n\n- (TBD)\n\n"
+            f"## Verified Internal Links\n\n{links_md}\n\n"
+            f"## Compliance Boundaries (Single-Home)\n\n{redlines_md}\n\n"
             "## Missing Facts (Ask User Before Inventing)\n\n- None\n",
             encoding="utf-8",
         )
@@ -134,7 +162,13 @@ def main() -> int:
     if not manifest_path.exists() or args.force:
         manifest_path.write_text(json.dumps({"images": []}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    print(json.dumps({"status": "ok", "article_dir": str(article_dir), "state": str(state_path)}, ensure_ascii=False))
+    print(json.dumps({
+        "status": "ok",
+        "article_dir": str(article_dir),
+        "state": str(state_path),
+        "profile_id": profile["id"],
+        "output_format": profile["output_format"],
+    }, ensure_ascii=False))
     return 0
 
 

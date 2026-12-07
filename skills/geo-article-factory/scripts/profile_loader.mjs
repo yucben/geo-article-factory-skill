@@ -1,0 +1,78 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BUILTIN_PROFILES_DIR = path.resolve(__dirname, '../profiles');
+
+function normalizeProfile(data) {
+  const pid = String(data.id || '').trim();
+  const theme = data.theme || {};
+  const cms = data.cms_constraints || {};
+  const langs = Array.isArray(data.languages) && data.languages.length ? data.languages : ['zh'];
+  return {
+    id: pid,
+    name: String(data.name || pid),
+    site_url: String(data.site_url || ''),
+    languages: langs,
+    authors: data.authors || {},
+    default_kickers: data.default_kickers || {},
+    output_format: data.output_format || 'self_contained_html',
+    verified_links: Array.isArray(data.verified_links) ? data.verified_links : [],
+    allow_any_links: Boolean(data.allow_any_links),
+    theme: {
+      container_class: String(theme.container_class || `${pid}-article`),
+      layout: ['single-column', 'sidebar-toc'].includes(theme.layout) ? theme.layout : 'single-column',
+      max_width_px: Number(theme.max_width_px || 860),
+      bg: String(theme.bg || '#FAF8F3'),
+      surface: String(theme.surface || '#FFFFFF'),
+      tint: String(theme.tint || '#F2EFE6'),
+      ink: String(theme.ink || '#1F221A'),
+      muted: String(theme.muted || '#5B5F52'),
+      border: String(theme.border || 'rgba(31, 34, 26, 0.14)'),
+      accent: String(theme.accent || '#8A6D1B'),
+      cta_bg: String(theme.cta_bg || '#1F221A'),
+      cta_ink: String(theme.cta_ink || '#FAF8F3'),
+      cta_btn_bg: String(theme.cta_btn_bg || '#C5A500'),
+      cta_btn_ink: String(theme.cta_btn_ink || '#1C1E15'),
+      fonts_by_lang: {
+        zh: '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif',
+        en: 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif',
+        ...(theme.fonts_by_lang || {}),
+      },
+    },
+    cms_constraints: {
+      max_html_bytes: Number(cms.max_html_bytes || 2 * 1024 * 1024),
+      safe_budget_bytes: Number(cms.safe_budget_bytes || 1_900_000),
+      forbid_inline_svg: cms.forbid_inline_svg !== false,
+      rasterize_svg_to_webp: cms.rasterize_svg_to_webp !== false,
+      max_image_edge: Number(cms.max_image_edge || 1800),
+      require_cover_image: cms.require_cover_image !== false,
+    },
+  };
+}
+
+export function resolveProfile(state, articleDir, explicitProfilePath = '') {
+  const candidates = [];
+  if (explicitProfilePath) candidates.push(path.resolve(explicitProfilePath));
+  if (state.profile_path && fs.existsSync(state.profile_path)) candidates.push(path.resolve(state.profile_path));
+  const pid = state.profile_id || state.site;
+  if (pid) {
+    // Workspace root is typically articleDir/../..
+    const wsRoot = path.resolve(articleDir, '../..');
+    candidates.push(path.join(wsRoot, 'profiles', pid, 'profile.json'));
+    candidates.push(path.join(process.cwd(), 'profiles', pid, 'profile.json'));
+    candidates.push(path.join(BUILTIN_PROFILES_DIR, pid, 'profile.json'));
+  }
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      const raw = JSON.parse(fs.readFileSync(cand, 'utf8'));
+      return normalizeProfile(raw);
+    }
+  }
+  if (state.profile_snapshot && typeof state.profile_snapshot === 'object') {
+    return normalizeProfile(state.profile_snapshot);
+  }
+  throw new Error(`Site profile '${pid}' not found. Checked: ${candidates.join(', ')}`);
+}
