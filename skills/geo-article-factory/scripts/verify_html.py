@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import compute_review_fingerprints, sha256_file  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
+from runtime_env import configure_utf8_stdio, parse_node_version, run_utf8  # noqa: E402
+
+configure_utf8_stdio()
 
 PASSING_DECISIONS = {"pass_target_85", "pass_fallback_80"}
 
@@ -133,16 +137,34 @@ def run_python_cms_hook(html_text: str, cms_dir: Path) -> dict:
 
 
 def run_ts_cms_hook(html_path: Path, sanitizer_ts: Path) -> dict:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {
+            "cms": "external-ts-sanitizer",
+            "valid": False,
+            "error": "Node.js not found on PATH; --cms-ts-sanitizer requires Node.js 22.6+.",
+        }
+    node_ver, raw_ver = parse_node_version(node_bin)
+    if node_ver is not None and node_ver < (22, 6, 0):
+        return {
+            "cms": "external-ts-sanitizer",
+            "valid": False,
+            "error": (
+                f"Detected Node.js v{raw_ver}; --cms-ts-sanitizer uses --experimental-strip-types "
+                "which requires Node.js 22.6+ (standard HTML compilation only requires Node.js 18+)."
+            ),
+        }
+    sanitizer_uri = sanitizer_ts.resolve().as_uri()
     script = (
         "import fs from 'node:fs';\n"
-        f"const {{ sanitizeArticleHtml }} = await import({json.dumps(str(sanitizer_ts))});\n"
+        f"const {{ sanitizeArticleHtml }} = await import({json.dumps(sanitizer_uri)});\n"
         "let html = fs.readFileSync(process.argv[1], 'utf8');\n"
         "let idx = 0, dataImgCount = 0;\n"
         "html = html.replace(/src=\"(data:image\\/(?:webp|png|jpeg|gif);base64,[A-Za-z0-9+/=\\s]+)\"/gi, () => { dataImgCount += 1; return `src=\"/media/sim-upload-${++idx}.webp\"`; });\n"
         "const res = sanitizeArticleHtml(html);\n"
         "console.log(JSON.stringify({ cms: 'external-ts-sanitizer', valid: res.warnings.length === 0 && res.mediaKeys.length === dataImgCount, dataImgCount, mediaKeysCount: res.mediaKeys.length, warnings: res.warnings }));\n"
     )
-    proc = subprocess.run(["node", "--experimental-strip-types", "-e", script, str(html_path)], capture_output=True, text=True, check=False)
+    proc = run_utf8([node_bin, "--input-type=module", "--experimental-strip-types", "-e", script, str(html_path)])
     if proc.returncode != 0:
         return {"cms": "external-ts-sanitizer", "valid": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     return json.loads(proc.stdout.strip())
@@ -347,7 +369,8 @@ def audit_file(
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
-    allowed = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
+    allowed_raw = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
+    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
     warnings: list[str] = []
     if enforce_links and allowed:
         unverified_links = [u for u in auditor.external_links if u not in allowed]

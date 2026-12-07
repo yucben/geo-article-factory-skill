@@ -5,8 +5,9 @@
   "description": "Generic, plug-and-play two-phase GEO article production Agent Skill driven by reusable Site Profiles, with anti-defensive copy gating, multi-vendor blind scoring, SVG flowchart rasterization, local workbench UI, and self-contained Base64 WebP HTML compilation.",
   "type": "module",
   "scripts": {
-    "test": "python3 -m unittest discover -s tests -v",
-    "workbench": "python3 skills/geo-article-factory/scripts/workbench.py --workspace . --open"
+    "test": "node scripts/run_py.mjs -m unittest discover -s tests -v",
+    "doctor": "node scripts/run_py.mjs skills/geo-article-factory/scripts/doctor.py --workspace .",
+    "workbench": "node scripts/run_py.mjs skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-running --open"
   },
   "dependencies": {
     "markdown-it": "^14.1.0",

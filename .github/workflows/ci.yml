@@ -8,7 +8,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,20 +26,20 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install Node dependencies
-        run: npm install
+      - name: Install Node dependencies inside skill directory
+        working-directory: skills/geo-article-factory
+        run: npm install --no-audit --no-fund
 
-      - name: Syntax check scripts
+      - name: Syntax check all Python and Node scripts
+        shell: bash
         run: |
-          python3 -m py_compile \
-            skills/geo-article-factory/scripts/profile_loader.py \
-            skills/geo-article-factory/scripts/init_profile.py \
-            skills/geo-article-factory/scripts/init_article.py \
-            skills/geo-article-factory/scripts/run_panel_review.py \
-            skills/geo-article-factory/scripts/verify_html.py \
-            skills/geo-article-factory/scripts/workbench.py
-          node --check skills/geo-article-factory/scripts/profile_loader.mjs
-          node --check skills/geo-article-factory/scripts/build_html.mjs
+          node scripts/run_py.mjs -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for p in sorted(pathlib.Path('skills/geo-article-factory/scripts').glob('*.py')) + sorted(pathlib.Path('tests').glob('*.py'))]"
+          for f in skills/geo-article-factory/scripts/*.mjs skills/geo-article-factory/scripts/workbench_ui/app.js scripts/run_py.mjs; do
+            node --check "$f"
+          done
 
-      - name: Run pipeline tests
-        run: python3 -m unittest discover -s tests -v
+      - name: Run doctor self-check
+        run: npm run doctor
+
+      - name: Run full unit & hygiene test suite
+        run: npm test

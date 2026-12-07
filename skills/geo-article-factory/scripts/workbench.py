@@ -29,6 +29,7 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -44,12 +45,20 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
 from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
+from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
+
+configure_utf8_stdio()
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -251,7 +260,7 @@ def check_node_deps(workspace: Path | None = None) -> dict:
         "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
         "console.log(JSON.stringify({ node_available: true, sharp_ok: sharp, markdown_it_ok: mdit }));\n"
     )
-    proc = subprocess.run([node_bin, "--input-type=module", "-e", probe], capture_output=True, text=True, check=False)
+    proc = run_utf8([node_bin, "--input-type=module", "-e", probe], timeout=15)
     if proc.returncode != 0:
         return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
     try:
@@ -547,7 +556,8 @@ def format_display_path(path: Path) -> str:
     s = str(path)
     m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", s)
     if m:
-        return f"{m.group(1).upper()}:\\{m.group(2).replace('/', '\\')}"
+        win_tail = m.group(2).replace("/", "\\")
+        return f"{m.group(1).upper()}:\\{win_tail}"
     return s
 
 
@@ -670,6 +680,15 @@ def make_handler(
                 return
 
             if path == "/api/health":
+                qs = parse_qs(urlparse(self.path).query)
+                if qs.get("quick") == ["1"]:
+                    self._send_json({
+                        "ok": True,
+                        "workspace": str(workspace),
+                        "pid": os.getpid(),
+                        "instance_id": instance_id,
+                    })
+                    return
                 node_info = check_node_deps(workspace)
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
@@ -891,13 +910,10 @@ def make_handler(
                         "dependencies": {"markdown-it": "^14.1.0", "sharp": "^0.34.0"},
                     }, indent=2) + "\n")
                 try:
-                    proc = subprocess.run(
+                    proc = run_utf8(
                         [npm_bin, "install", "--no-audit", "--no-fund"],
-                        cwd=str(SKILL_DIR),
-                        capture_output=True,
-                        text=True,
+                        cwd=SKILL_DIR,
                         timeout=180,
-                        check=False,
                     )
                 except subprocess.TimeoutExpired:
                     self._send_json({"ok": False, "error": "npm install 超时（180s），请检查网络或配置 npm 镜像源后重试。"}, HTTPStatus.GATEWAY_TIMEOUT)
@@ -973,7 +989,7 @@ def make_handler(
                     cmd.extend(["--redline", r])
                 if body.get("force"):
                     cmd.append("--force")
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1027,7 +1043,7 @@ def make_handler(
                     cmd.extend(["--kb", kb_path])
                 if en_title:
                     cmd.extend(["--en-title", en_title])
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "init_article failed"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1139,7 +1155,7 @@ def make_handler(
                         "output": "",
                     })
                     return
-                proc = subprocess.run([cdc_bin, str(dp)], capture_output=True, text=True, check=False)
+                proc = run_utf8([cdc_bin, str(dp)])
                 out = (proc.stdout + "\n" + proc.stderr).strip()
                 self._send_json({
                     "available": True,
@@ -1156,10 +1172,9 @@ def make_handler(
                     return
                 lang = str(body.get("lang") or "zh")
                 rnd = int(body.get("round") or 1)
-                proc = subprocess.run(
+                proc = run_utf8(
                     [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
                      "--article-dir", str(d), "--lang", lang, "--round", str(rnd), "--mode", "prompt-only"],
-                    capture_output=True, text=True, check=False,
                 )
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
@@ -1204,7 +1219,7 @@ def make_handler(
                     "--article-dir", str(d), "--lang", lang, "--round", str(rnd),
                     "--mode", "ingest", "--review-mode", review_mode, "--report", *rep_paths,
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                proc = run_utf8(cmd)
                 if proc.returncode != 0:
                     self._send_json({"error": proc.stderr.strip() or proc.stdout.strip() or "Failed to parse JSON score block"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -1224,9 +1239,8 @@ def make_handler(
                 if not node_bin:
                     self._send_json({"error": "Node.js not found in PATH"}, HTTPStatus.BAD_REQUEST)
                     return
-                b_proc = subprocess.run(
+                b_proc = run_utf8(
                     [node_bin, str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(d), "--mode", mode],
-                    capture_output=True, text=True, check=False,
                 )
                 if b_proc.returncode != 0:
                     self._send_json({"ok": False, "stage": "build", "error": b_proc.stderr.strip() or b_proc.stdout.strip()}, HTTPStatus.BAD_REQUEST)
@@ -1239,7 +1253,7 @@ def make_handler(
                         v_cmd.extend(["--cms-python-dir", cms_python_dir])
                     if cms_ts_sanitizer:
                         v_cmd.extend(["--cms-ts-sanitizer", cms_ts_sanitizer])
-                    v_proc = subprocess.run(v_cmd, capture_output=True, text=True, check=False)
+                    v_proc = run_utf8(v_cmd)
                     try:
                         verify_out = json.loads(v_proc.stdout)
                     except json.JSONDecodeError:
@@ -1309,6 +1323,16 @@ def find_free_port(preferred: int) -> int:
         return int(s.getsockname()[1])
 
 
+class LocalThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound to loopback without slow reverse-DNS socket.getfqdn() stalls on macOS."""
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 def create_server(
     workspace: Path,
     port: int = 8788,
@@ -1322,7 +1346,7 @@ def create_server(
     inst = instance_id or secrets.token_hex(8)
     handler = make_handler(workspace.expanduser().resolve(), token, cms_python_dir, cms_ts_sanitizer, export_dir, inst)
     actual_port = port if port == 0 else find_free_port(port)
-    srv = ThreadingHTTPServer(("127.0.0.1", actual_port), handler)
+    srv = LocalThreadingHTTPServer(("127.0.0.1", actual_port), handler)
     return srv, token
 
 
@@ -1330,14 +1354,29 @@ def create_server(
 def _workspace_startup_lock(workspace: Path):
     lock_file = workspace / ".geo-workbench.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    with lock_file.open("a+", encoding="utf-8") as fh:
+    with lock_file.open("a+b") as fh:
+        locked_win = False
         if fcntl is not None:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            locked_win = True
         try:
             yield
         finally:
             if fcntl is not None:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            elif locked_win and msvcrt is not None:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 def open_browser_url(url: str) -> bool:
@@ -1373,8 +1412,9 @@ def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") ->
         port = int(info.get("port") or 0)
         if port <= 0:
             return None
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health")
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health?quick=1")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=2.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("ok"):
             return None
@@ -1430,17 +1470,19 @@ def ensure_running_workbench(
         if export_dir:
             cmd.extend(["--export-dir", export_dir])
 
+        child_env = utf8_env()
+        child_env["PYTHONUNBUFFERED"] = "1"
         with log_path.open("ab") as log_f:
             proc = subprocess.Popen(
                 cmd,
                 stdout=log_f,
                 stderr=log_f,
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                close_fds=True,
+                env=child_env,
+                **detached_popen_kwargs(),
             )
 
-        deadline = time.monotonic() + 8.0
+        deadline = time.monotonic() + 12.0
         verified: dict | None = None
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -1461,7 +1503,14 @@ def ensure_running_workbench(
                         proc.wait(timeout=2)
                     except Exception:
                         pass
-            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}")
+            log_tail = ""
+            if log_path.is_file():
+                try:
+                    log_tail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+                except OSError:
+                    pass
+            detail = f" ({log_tail})" if log_tail else ""
+            raise RuntimeError(f"Workbench failed to start cleanly for {ws}; check {log_path}{detail}")
 
         if open_browser:
             open_browser_url(verified["url"])
@@ -1516,9 +1565,9 @@ def main() -> int:
         )
     except OSError:
         pass
-    print(f"GEO Article Factory Workbench running at {url}")
-    print(f"Workspace: {ws}")
-    print("Press Ctrl+C to stop.")
+    print(f"GEO Article Factory Workbench running at {url}", flush=True)
+    print(f"Workspace: {ws}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     if args.open:
         open_browser_url(url)
     try:

@@ -1,0 +1,6 @@
+{
+  "name": "geo-article-factory",
+  "version": "2.1.0",
+  "description": "Generic profile-driven GEO article production workflow, standalone Markdown + Images to Base64 HTML converter, local workbench, and host-agnostic CMS publisher skill.",
+  "skills": "./skills"
+}

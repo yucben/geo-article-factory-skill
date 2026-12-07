@@ -23,6 +23,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from net_safety import safe_urlopen, validate_http_url  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
+
+configure_utf8_stdio()
 from sync_sitemap import parse_sitemap_xml  # noqa: E402
 
 USER_AGENT = "Mozilla/5.0 (compatible; GeoSiteAudit/2.0; +https://github.com/yucben/geo-article-factory-skill)"

@@ -12,6 +12,9 @@ import sys
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
+
+configure_utf8_stdio()
 
 
 def validate_date(raw: str) -> str:

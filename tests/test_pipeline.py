@@ -687,7 +687,15 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
     def test_audit_site_links_internal_error_vs_external_warning(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import socketserver
         import threading
+
+        class FastHTTPServer(ThreadingHTTPServer):
+            def server_bind(self):
+                socketserver.TCPServer.server_bind(self)
+                host, port = self.server_address[:2]
+                self.server_name = str(host)
+                self.server_port = port
 
         routes: dict[str, tuple[int, str, bytes]] = {}
 
@@ -708,7 +716,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockSite)
+        srv = FastHTTPServer(("127.0.0.1", 0), MockSite)
         port = srv.server_address[1]
         base = f"http://127.0.0.1:{port}"
         th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -999,6 +1007,56 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "sync_sitemap.py"), "--workspace", str(ws), "--site", "example-brand-cn", "--sitemap-file", str(bi_sm)], check=True, capture_output=True)
             bi_prof = profile_loader.load_profile("example-brand-cn", workspace=ws)
             self.assertIn("https://sumu-living.example/guides/overlay-test/", bi_prof["verified_links"])
+
+    def test_builtin_daohe_and_huaxia_themes_and_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img_dir = root / "imgs"
+            img_dir.mkdir()
+            (img_dir / "cover.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+
+            # 1. Built-in --site daohe (including #form fragment verified_links)
+            daohe_md = root / "daohe.md"
+            daohe_md.write_text(
+                "# 道和时尚测试\n\n![封面](imgs/cover.svg)\n\n"
+                "## 产品与申请\n\n查看 [产品矩阵](https://daohefashion.com/products)、"
+                "[品牌研发](https://daohefashion.com/news/daohe-brand-rd-certifications) 与 "
+                "[申请体验](https://daohefashion.com/contact?type=trial#form)。\n",
+                encoding="utf-8",
+            )
+            daohe_out = root / "daohe.html"
+            p_daohe = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(daohe_md), "--site", "daohe", "--out", str(daohe_out)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(p_daohe.returncode, 0, f"daohe site build failed: {p_daohe.stdout}\n{p_daohe.stderr}")
+            self.assertIn("daohe-article", daohe_out.read_text(encoding="utf-8"))
+
+            # 2. Built-in --site huaxia & standalone --theme presets
+            huaxia_md = root / "huaxia.md"
+            huaxia_md.write_text(
+                "# 华厦测试\n\n![封面](imgs/cover.svg)\n\n"
+                "## 工厂能力\n\n查看 [制造能力](https://huaxia-cosmetic.com/zh/capabilities/)、"
+                "[FAQ](https://huaxia-cosmetic.com/zh/faq/) 与 "
+                "[联系评估](https://huaxia-cosmetic.com/zh/contact/)。\n",
+                encoding="utf-8",
+            )
+            huaxia_out = root / "huaxia.html"
+            p_huaxia = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(huaxia_md), "--site", "huaxia", "--out", str(huaxia_out)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(p_huaxia.returncode, 0, f"huaxia site build failed: {p_huaxia.stdout}\n{p_huaxia.stderr}")
+            self.assertIn("hx-article", huaxia_out.read_text(encoding="utf-8"))
+
+            for preset, accent in (("daohefashion", "#84592E"), ("huaxia-cosmetic", "#C5A500")):
+                out_f = root / f"{preset}.html"
+                p_pre = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(daohe_md), "--theme", preset, "--out", str(out_f)],
+                    capture_output=True, text=True, encoding="utf-8",
+                )
+                self.assertEqual(p_pre.returncode, 0, f"preset {preset} failed: {p_pre.stdout}\n{p_pre.stderr}")
+                self.assertIn(accent, out_f.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

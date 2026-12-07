@@ -23,6 +23,9 @@ import sys
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
+
+configure_utf8_stdio()
 
 BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
@@ -189,7 +192,7 @@ def main() -> int:
             cmd.extend(["--kb", rec["kb"]])
         if args.force:
             cmd.append("--force")
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = run_utf8(cmd)
         if proc.returncode != 0:
             print(f"ERROR initializing '{rec['slug']}': {proc.stderr.strip() or proc.stdout.strip()}", file=sys.stderr)
             return proc.returncode

@@ -28,6 +28,9 @@ from audit_helpers import (  # noqa: E402
     resolve_referenced_assets,
 )
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
+
+configure_utf8_stdio()
 
 DEFAULT_PANEL_BY_AUTHOR_VENDOR = {
     "google": ["gpt-6.2-sol", "claude-opus-5-5-medium"],
@@ -265,7 +268,7 @@ def run_herdr_reviewer(
     if fallback:
         cmd.append("--fallback")
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_sec + 30)
+        proc = run_utf8(cmd, timeout=timeout_sec + 30)
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired:
         rc, out, err = 124, "", f"Hard timeout after {timeout_sec + 30}s"

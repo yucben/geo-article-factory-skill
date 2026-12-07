@@ -7,6 +7,11 @@ description: >-
   drafting from knowledge base markdown files, anti-defensive gating,
   pre-review linting, multi-vendor blind scoring, illustrating, or directly
   converting any Markdown file + local images into CMS-safe offline Base64 HTML.
+compatibility: >-
+  Requires Python 3.9+ and Node.js 18+ LTS (sharp + markdown-it installed via
+  npm inside the skill directory; Node.js 22.6+ if using optional TypeScript
+  CMS sanitizer hooks). Works on Linux, macOS, WSL, and Windows across any
+  Agent Skills compatible host.
 ---
 
 # GEO Article Factory (Generic Profile-Driven Engine)
@@ -17,14 +22,14 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 
 ## Context Pointers (Read Only What Applies)
 
-- **First-time install / host adaptation** (WorkBuddy, Cindy, fresh machine, `.geo-factory-local.json`): read [references/installation-and-hosts.md](references/installation-and-hosts.md).
+- **First-time install / host adaptation** (Claude Code, Codex, Cursor, WorkBuddy, Cindy, OpenClaw, fresh machine, `.geo-factory-local.json`): run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` and read [references/installation-and-hosts.md](references/installation-and-hosts.md).
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
 - **Blind scoring & revision**: read [references/geo-rubric.md](references/geo-rubric.md) before running or revising blind reviews.
 - **Visuals, captions & SVG flowcharts**: read [references/visuals-and-svg.md](references/visuals-and-svg.md) before outputting the image brief or authoring `.svg` diagrams.
 - **CMS publishing (separate companion skill)**: when the user explicitly asks to upload/publish exported HTMLs to a CMS backend, hand off `<bundle-dir>/publish-manifest.json` to the sibling `geo-cms-publisher` skill (`skills/geo-cms-publisher/SKILL.md`).
 
-*(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`.)*
+*(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`. On Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
 
 ---
 
@@ -35,11 +40,11 @@ If the user **already has a finished `.md` file + local images** and only wants 
 ```bash
 python3 <SKILL_DIR>/scripts/convert_md_to_html.py \
   --md <path/to/article.md> [--images-dir <path/to/images>] \
-  [--theme emerald-clean|warm-editorial|olive-gold|modern-slate] \
+  [--theme emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic] \
   [--site <site-id> --workspace .] [--date <YYYY-MM-DD>] [--out <output.html>]
 ```
 
-Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Pass `--site <site-id>` only if you want to apply an existing project's colors, verified links, and local CMS hooks.
+Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Built-in profiles `daohe` (`daohefashion.com`) and `huaxia` (`huaxia-cosmetic.com`) work out of the box via `--site daohe` / `--site huaxia`, or use `--theme daohefashion` / `--theme huaxia-cosmetic` for standalone visual styling with arbitrary links.
 
 ---
 
@@ -56,7 +61,7 @@ Then run:
 ```bash
 python3 <SKILL_DIR>/scripts/init_profile.py \
   --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
-  --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate> \
+  --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic> \
   --kb <path/to/kb.md> [--assets-dir <path/to/real-photos>] \
   [--article-url-zh "<https://example.com/zh/guides/{slug}/>"] \
   [--article-url-en "<https://example.com/guides/{slug}/>"] \

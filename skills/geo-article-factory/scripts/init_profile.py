@@ -19,6 +19,9 @@ import xml.etree.ElementTree as ET
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from profile_loader import PROFILE_ID_RE, save_site_local_hooks, validate_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
+
+configure_utf8_stdio()
 
 ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|ico|pdf|xml|zip|css|js|woff2?)$", re.I)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif"}
@@ -83,6 +86,43 @@ THEME_PRESETS = {
         "cta_btn_bg": "#2563EB",
         "cta_btn_ink": "#FFFFFF",
         "max_width_px": 1120,
+    },
+    "daohefashion": {
+        "layout": "sidebar-toc",
+        "bg": "#FDF9F3",
+        "surface": "#FFFFFF",
+        "tint": "#F5EBDD",
+        "ink": "#332D29",
+        "muted": "#6B5E53",
+        "border": "rgba(51, 45, 41, 0.14)",
+        "accent": "#84592E",
+        "cta_bg": "#F5EBDD",
+        "cta_ink": "#332D29",
+        "cta_btn_bg": "#84592E",
+        "cta_btn_ink": "#FFFFFF",
+        "max_width_px": 1120,
+        "fonts_by_lang": {
+            "zh": "\"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", system-ui, -apple-system, sans-serif",
+        },
+    },
+    "huaxia-cosmetic": {
+        "layout": "single-column",
+        "bg": "#F6F5EC",
+        "surface": "#FFFFFF",
+        "tint": "#EFECE0",
+        "ink": "#2A2C21",
+        "muted": "#555847",
+        "border": "rgba(42, 44, 33, 0.16)",
+        "accent": "#C5A500",
+        "cta_bg": "#2A2C21",
+        "cta_ink": "#F6F5EC",
+        "cta_btn_bg": "#C5A500",
+        "cta_btn_ink": "#1E2017",
+        "max_width_px": 880,
+        "fonts_by_lang": {
+            "zh": "\"Source Sans 3\", \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+            "en": "\"Source Sans 3\", \"Segoe UI\", Arial, sans-serif",
+        },
     },
 }
 

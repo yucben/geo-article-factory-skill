@@ -26,6 +26,9 @@ from audit_helpers import (  # noqa: E402
     resolve_referenced_assets,
 )
 from profile_loader import load_profile  # noqa: E402
+from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
+
+configure_utf8_stdio()
 
 
 def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str], list[str], set[str]]:
@@ -146,10 +149,11 @@ def lint_language(
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
-    allowed = set(profile.get("verified_links") or []) | extra_allowed
+    allowed_raw = set(profile.get("verified_links") or []) | extra_allowed
+    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
     enforce_links = not bool(profile.get("allow_any_links"))
     if enforce_links and allowed:
-        unverified = sorted({u for u in urls if u not in allowed})
+        unverified = sorted({u for u in urls if u not in allowed and u.split("#", 1)[0] not in allowed})
         if unverified:
             errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}")
 
@@ -184,7 +188,7 @@ def lint_language(
     if not skip_defensive_copy:
         cdc_bin = shutil.which("check-defensive-copy")
         if cdc_bin:
-            proc = subprocess.run([cdc_bin, str(draft_path)], capture_output=True, text=True, check=False)
+            proc = run_utf8([cdc_bin, str(draft_path)])
             if proc.returncode != 0:
                 defensive_status = "failed"
                 detail = (proc.stdout.strip() or proc.stderr.strip())[-500:]
