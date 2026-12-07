@@ -25,9 +25,14 @@ python3 <SKILL_DIR>/scripts/init_profile.py \
   --term "SOC 2 Type II audited"
 ```
 
-This creates:
-- `profiles/acme-cloud/profile.json` — languages, default authors, tokenized CSS palette/fonts, auto-extracted `verified_links`, `compliance_redlines`, `terminology_locks`, scoring thresholds, and CMS byte/image constraints.
+This creates a self-contained project folder `profiles/acme-cloud/` (zero symlinks):
+- `profiles/acme-cloud/profile.json` — languages, default authors, tokenized CSS palette/fonts, curated `verified_links`, `compliance_redlines`, `terminology_locks`, `terminology_rules`, `lang_url_rules`, `article_url_template`, scoring thresholds, and CMS byte/image constraints.
 - `profiles/acme-cloud/editorial-guide.md` — protagonist voice, Pass 1 vs Pass 2 KB slicing instructions, and domain terminology rules.
+- `profiles/acme-cloud/publish-guide.md` — private CMS backend guide for `geo-cms-publisher` (admin URL & field mapping, zero credentials).
+- `profiles/acme-cloud/knowledge-base/` — copied `.md` knowledge base files belonging to this project.
+- `profiles/acme-cloud/assets/` — copied vetted real photos + `asset-library.json` (tags + `blocked_files` blacklist preventing AI-rendered fake photos from being selected).
+- `profiles/acme-cloud/sitemap-links.json` — auto-synced live sitemap URLs created by `sync_sitemap.py` (merged automatically at runtime without overwriting `profile.json`).
+- `profiles/acme-cloud/batches/` — batch `cluster-links.json` contracts and on-demand `audit_site_links.py` reports.
 
 ## Theme Tokens (`profile.json → theme`)
 

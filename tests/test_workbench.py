@@ -133,6 +133,14 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertIn("https://aurora-laser.example/products", aurora["verified_links"])
         self.assertIn("https://aurora-laser.example/quote", aurora["verified_links"])
 
+        # 6. /api/profiles includes default_kb_info with filename & mtime
+        code, plist2 = self._req("GET", "/api/profiles")
+        self.assertEqual(code, 200)
+        aurora2 = next(p for p in plist2["profiles"] if p["id"] == "aurora-laser")
+        self.assertTrue(aurora2["default_kb_info"]["exists"])
+        self.assertEqual(aurora2["default_kb_info"]["name"], "极光激光知识库.md")
+        self.assertTrue(bool(aurora2["default_kb_info"]["mtime"]))
+
     def test_full_lifecycle_optimistic_lock_upload_build_and_download(self) -> None:
         # 1. Health & cold-start empty list
         code, health = self._req("GET", "/api/health")
@@ -247,7 +255,12 @@ class WorkbenchServerTest(unittest.TestCase):
         out_folder = Path(exp["folder"])
         self.assertTrue(out_folder.is_dir())
         exported_files = sorted(p.name for p in out_folder.iterdir())
-        self.assertEqual(exported_files, ["2026-12-04_wb-e2e-sumu-zh.html"])
+        self.assertEqual(exported_files, ["2026-12-04_wb-e2e-sumu-zh.html", "publish-manifest.json"])
+        manifest = json.loads((out_folder / "publish-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["article_count"], 1)
+        self.assertEqual(manifest["articles"][0]["slug"], "wb-e2e-sumu")
+        self.assertEqual(manifest["articles"][0]["publish_date"], "2026-12-04")
+        self.assertEqual(manifest["articles"][0]["html_file"], "2026-12-04_wb-e2e-sumu-zh.html")
 
         code, empty_exp = self._req("POST", "/api/export-html-folder", {"site": "nonexistent-site"})
         self.assertEqual(code, 400)
@@ -261,6 +274,24 @@ class WorkbenchServerTest(unittest.TestCase):
         resolved = workbench.resolve_export_root(self.ws, explicit_export_dir="", site_id="example-brand-cn")
         self.assertEqual(resolved, custom_dir.resolve())
         self.assertTrue(resolved.is_dir())
+
+    def test_ensure_running_workbench_reuses_instance(self) -> None:
+        import os
+        import signal
+        with tempfile.TemporaryDirectory() as iso_tmp:
+            iso_ws = Path(iso_tmp)
+            started = workbench.ensure_running_workbench(iso_ws, port=0, open_browser=False)
+            pid = started["pid"]
+            try:
+                self.assertEqual(started["status"], "started")
+                reused = workbench.ensure_running_workbench(iso_ws, port=0, open_browser=False)
+                self.assertEqual(reused["status"], "already_running")
+                self.assertEqual(reused["port"], started["port"])
+            finally:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

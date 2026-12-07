@@ -12,15 +12,16 @@ description: >-
 
 Two-phase, resumable workflow that turns **any project's** knowledge-base `.md` files + title + GEO intent + plug-and-play **Site Profile** into CMS-verified, offline self-contained Base64 WebP static HTML articles.
 
-Every article lives in `<workspace>/articles/<slug>/`. Every project/website configuration lives in `<workspace>/profiles/<site-id>/` (overriding built-in starter examples). Machine-local CMS hooks and export paths live in `<workspace>/.geo-factory-local.json`. Never mutate source knowledge base files.
+Every article lives in `<workspace>/articles/<slug>/`. Every project/website lives in its own self-contained folder `<workspace>/profiles/<site-id>/` (containing `profile.json`, `editorial-guide.md`, `sitemap-links.json`, `knowledge-base/`, `assets/`, `batches/`, and `publish-guide.md`—real files, no symlinks). Machine-local CMS validator hooks live in `<workspace>/.geo-factory-local.json`. Never mutate source knowledge base files outside the workspace.
 
 ## Context Pointers (Read Only What Applies)
 
 - **First-time install / host adaptation** (WorkBuddy, Cindy, fresh machine, `.geo-factory-local.json`): read [references/installation-and-hosts.md](references/installation-and-hosts.md).
-- **Onboarding a new site** (themes, `terminology_rules`, `lang_url_rules`, redlines): read [references/site-profiles.md](references/site-profiles.md).
+- **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
 - **Blind scoring & revision**: read [references/geo-rubric.md](references/geo-rubric.md) before running or revising blind reviews.
 - **Visuals, captions & SVG flowcharts**: read [references/visuals-and-svg.md](references/visuals-and-svg.md) before outputting the image brief or authoring `.svg` diagrams.
+- **CMS publishing (separate companion skill)**: when the user explicitly asks to upload/publish exported HTMLs to a CMS backend, hand off `<bundle-dir>/publish-manifest.json` to the sibling `geo-cms-publisher` skill (`skills/geo-cms-publisher/SKILL.md`).
 
 *(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`.)*
 
@@ -28,30 +29,56 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website con
 
 ## Step 0: Onboard Any New Project (One-Time Per Website, ~3 Minutes)
 
-If `<workspace>/profiles/<site-id>/profile.json` does not exist yet, create it from a knowledge base `.md` (and optional `sitemap.xml`):
+If `<workspace>/profiles/<site-id>/profile.json` does not exist yet, **always ask the user for 4 inputs first**:
+1. **Site name, primary URL, and languages** (`zh`, `en`, or `zh,en`) plus article URL template (e.g., `https://example.com/guides/{slug}/`),
+2. **Knowledge base `.md` file location**,
+3. **Vetted real photo / asset library directory** (optional, copied into `profiles/<site-id>/assets/` with zero symlinks),
+4. **Local CMS validator path** (optional, saved privately into `.geo-factory-local.json`).
+
+Then run:
 
 ```bash
 python3 <SKILL_DIR>/scripts/init_profile.py \
   --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
   --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate> \
-  --kb <path/to/kb.md> [--sitemap <sitemap.xml>]
+  --kb <path/to/kb.md> [--assets-dir <path/to/real-photos>] \
+  [--article-url-zh "<https://example.com/zh/guides/{slug}/>"] \
+  [--article-url-en "<https://example.com/guides/{slug}/>"] \
+  [--cms-python-dir <dir>] [--cms-ts-sanitizer <file.ts>]
 ```
 
-Review the generated `profiles/<site-id>/profile.json` and `editorial-guide.md` with the user (colors, verified internal links, `terminology_rules`, `lang_url_rules`, compliance redlines, locked terminology). Profiles can also be created directly in the local workbench UI.
+This creates a self-contained project folder `profiles/<site-id>/` (`profile.json`, `editorial-guide.md`, `publish-guide.md`, `knowledge-base/`, `assets/asset-library.json`, `batches/`). Never symlink external folders.
 
 ---
 
-## Phase 1: Draft → Deterministic Lint → Multi-Vendor Score → Preview & Visual Brief
+## Phase 1: Auto-Workbench → Sync Sitemap → Draft → Pre-Lint → Blind Score → Preview
 
-Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Article title** (plus English title for bilingual profiles), **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
+Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Article title(s)**, **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
 
-### Step 1.1: Initialize workspace & lock verbatim `fact-sheet.md`
-1. Run:
+### Step 1.0: Auto-Open Workbench & Sync Live Sitemap (Before Every Run)
+1. Automatically ensure the local workbench is running and open it in the browser (reuses an existing instance cleanly):
+   ```bash
+   python3 <SKILL_DIR>/scripts/workbench.py --workspace . --ensure-running --open
+   ```
+2. Refresh live site URLs into `profiles/<site-id>/sitemap-links.json` (kept separate from `profile.json`; auto-merged at runtime; also lists `published_slugs` to avoid duplicate topics):
+   ```bash
+   python3 <SKILL_DIR>/scripts/sync_sitemap.py --workspace . --site <site-id>
+   ```
+
+### Step 1.1: Initialize Workspace (Single or Batch) & Lock Verbatim `fact-sheet.md`
+1. **Single article**:
    ```bash
    python3 <SKILL_DIR>/scripts/init_article.py \
      --workspace . --site <site-id> --slug <slug> --title "<title>" \
-     --date <YYYY-MM-DD> --purpose "<geo-purpose>" --kb "<kb-path>" [--en-title "<en-title>"]
+     --date <YYYY-MM-DD> --purpose "<geo-purpose>" [--kb "<kb-path>"] [--en-title "<en-title>"]
    ```
+   **Multi-article weekly batch (zero-404 interlinking)**:
+   ```bash
+   python3 <SKILL_DIR>/scripts/init_batch.py \
+     --workspace . --site <site-id> --spec <batch.json> [--link-mode auto|same_day_mesh|staggered_dag]
+   ```
+   - `same_day_mesh` (recommended when publishing a 3–5 article cluster on the same day): full mutual interlinking with zero 404s.
+   - `staggered_dag` (auto-selected when dates span multiple days): only links to live site pages and earlier-dated articles—blocks accidental links to future unpublished posts. Sibling links are optional contextual recommendations; weave site product/capability/FAQ/older-guide URLs freely.
 2. **Verbatim Fact-Sheet Protocol**: Read the **positive fact sections** of the KB and populate `articles/<slug>/fact-sheet.md` by **quoting figures, certifications, capacity vs. output wording, regulatory scopes, and URLs verbatim** from the source KB. Preserve every scope qualifier (e.g., "factory-side technical files", "annual capacity", "key stages", "most destination markets")—never compress or paraphrase away boundaries.
 3. List any required missing facts under `## Missing Facts`. If critical claims lack source evidence, stop and ask the user before drafting.
 
@@ -103,17 +130,23 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 ### Step 1.5: Secondary Language Localization (For Bilingual Profiles)
 If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `pre_review_lint.py` + multi-vendor blind review on `draft.en.md`.
 
-### Step 1.6: Preview Folder & Image Brief (Phase Break)
-1. Write/update `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json`.
-2. Build local preview HTML:
+### Step 1.6: Visual Processing, Preview Folder & Image Brief (Phase Break)
+1. Process any new/AI-generated photos and self-check SVG diagrams with `asset_tool.mjs` (never write ad-hoc `node -e sharp` scripts):
+   ```bash
+   node <SKILL_DIR>/scripts/asset_tool.mjs ingest \
+     --article-dir articles/<slug> --input <photo> --slot <slot-id> --source <real_photo|ai_generated>
+   node <SKILL_DIR>/scripts/asset_tool.mjs rasterize-svg --input articles/<slug>/assets/<diagram>.svg
+   ```
+2. Write/update `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json`.
+3. Build local preview HTML:
    ```bash
    node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
    ```
-3. Set `state.json` phase to `awaiting_human_assets`, explicitly label every visual in your handoff as **Real Photo** vs **AI-Generated** vs **AI SVG**, and **STOP** for human review / human-sourced photos.
+4. Set `state.json` phase to `awaiting_human_assets`, explicitly label every visual in your handoff as **Real Photo** vs **AI-Generated** vs **AI SVG**, and **STOP** for human review / human-sourced photos.
 
 ---
 
-## Phase 2: Deterministic Base64 HTML Build → Hard Contract Verification
+## Phase 2: Deterministic Base64 HTML Build → Hard Contract Verification → Export Bundle
 
 ### Step 2.1: Compile Self-Contained Base64 Static HTML
 ```bash
@@ -125,19 +158,28 @@ Compresses photos (≤1800px WebP, never upscaling), rasterizes `.svg` at 192 DP
 ```bash
 python3 <SKILL_DIR>/scripts/verify_html.py --article-dir articles/<slug> --require-review-gate
 ```
-Verifies:
-- Blind review pass (`pass_target_85` / `pass_fallback_80`), zero open P0s, and **SHA-256 match** for `draft.<lang>.md` & referenced `.svg` files (`STALE_DRAFT_AFTER_REVIEW` / `STALE_SVG_AFTER_REVIEW` blocks unreviewed edits).
-- Scoped container class, single H1, confirmed publish date `<time>`, Base64 WebP cover & non-empty `alt`, zero `<script>`/`<iframe>`/`<svg>`/remote resources, resolved `#anchor` links, allowlisted URLs, bilingual `lang_url_rules`, table scroll wrappers, byte cap, and any local CMS validator configured in `<workspace>/.geo-factory-local.json`.
-- Automatically updates `state.json` `phase` to `completed` when all checks pass.
+Verifies blind review pass + SHA-256 anti-stale lock, scoped container class, single H1, confirmed publish date `<time>`, Base64 WebP cover & non-empty `alt`, zero forbidden tags/remote resources, resolved `#anchor` links, allowlisted URLs (merged from `profile.json`, `sitemap-links.json`, and batch `cluster-links.json`), bilingual `lang_url_rules`, byte cap, and any local CMS validator in `.geo-factory-local.json`. Automatically advances `state.json` `phase` to `completed`.
+
+### Step 2.3: Export Bundle for CMS Publishing (Optional Hand-Off to `geo-cms-publisher`)
+```bash
+python3 <SKILL_DIR>/scripts/export_publish_bundle.py --workspace . --site <site-id> [--slugs <s1> <s2>]
+```
+Outputs a clean folder containing only compiled `.html` files plus `publish-manifest.json` (locking exact `slug`, `publish_date`, `title`, `lang`, and `expected_url`). When the user explicitly asks to publish, delegate this bundle to the companion `geo-cms-publisher` skill.
+
+### On-Demand Post-Deploy Live Audit (Run After Server Deploy Settles)
+```bash
+python3 <SKILL_DIR>/scripts/audit_site_links.py --workspace . --site <site-id> [--manifest <publish-manifest.json>] [--full-site]
+```
+Checks first-party HTTP 200 pages/links/images, `#anchors`, and bilingual routing (ERROR on failure) plus third-party outbound links (WARNING only).
 
 ---
 
 ## Companion Local Workbench UI
 
 ```bash
-python3 <SKILL_DIR>/scripts/workbench.py --workspace . --open
-# Or from the skill repo root:
+python3 <SKILL_DIR>/scripts/workbench.py --workspace . --ensure-running --open
+# Or foreground mode:
 npm run workbench
 ```
 
-Auto-loads per-site CMS hooks and export directories from `<workspace>/.geo-factory-local.json`. Supports dynamic Site Profiles, native `.md` KB picker, `.xlsx`/`.csv` title-bank import, side-by-side editing with SHA-256 optimistic lock (`409 Conflict`), 4-second auto-syncing sidebar, 4-dimension score bars + manual relay drawer, drag-and-drop asset slots, desktop & 375px mobile preview, and one-click HTML folder export.
+Auto-loads per-site CMS hooks and export directories from `<workspace>/.geo-factory-local.json`, displays the active site's bound KB filename and last-modified time, auto-syncs the sidebar every 4 seconds, and exports `.html` + `publish-manifest.json` folders in one click.

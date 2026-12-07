@@ -247,11 +247,34 @@ def _atomic_write_json(path: Path, data: dict) -> None:
         raise
 
 
+def _load_batch_allowed_urls(state: dict, slug: str, lang: str) -> set[str]:
+    cp_str = str(state.get("cluster_links_path") or "").strip()
+    if not cp_str or not Path(cp_str).is_file():
+        return set()
+    try:
+        data = json.loads(Path(cp_str).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    out: set[str] = set()
+    if isinstance(data, dict):
+        if isinstance(data.get("allowed"), list):
+            out.update(str(u).strip() for u in data["allowed"] if str(u).strip())
+        if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
+            out.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
+        abs_map = data.get("allowed_by_slug")
+        if isinstance(abs_map, dict):
+            entry = abs_map.get(slug)
+            if isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                out.update(str(u).strip() for u in entry[lang] if str(u).strip())
+    return out
+
+
 def audit_file(
     html_path: Path,
     profile: dict,
     lang: str = "zh",
     article_dir: Path | None = None,
+    extra_allowed_links: set[str] | None = None,
     allow_any_links: bool = False,
     cms_python_dir: Path | None = None,
     cms_ts_sanitizer: Path | None = None,
@@ -293,7 +316,7 @@ def audit_file(
         errors.append(f"Broken in-page anchors: {broken_anchors}")
 
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
-    allowed = set(profile.get("verified_links") or [])
+    allowed = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
     warnings: list[str] = []
     if enforce_links and allowed:
         unverified_links = [u for u in auditor.external_links if u not in allowed]
@@ -416,6 +439,7 @@ def main() -> int:
             profile,
             lang=lang,
             article_dir=article_dir,
+            extra_allowed_links=_load_batch_allowed_urls(state, slug, lang),
             allow_any_links=args.allow_any_links,
             cms_python_dir=py_dir,
             cms_ts_sanitizer=ts_san,

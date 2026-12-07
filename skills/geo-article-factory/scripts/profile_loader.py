@@ -125,6 +125,48 @@ def _search_roots(workspace: Path | None) -> list[tuple[str, Path]]:
     return roots
 
 
+def _attach_profile_meta_and_sitemap(data: dict, pf: Path, scope: str) -> dict:
+    pdir = pf.parent
+    guide = pdir / "editorial-guide.md"
+    sitemap_cache = pdir / "sitemap-links.json"
+    kb_dir = pdir / "knowledge-base"
+    assets_dir = pdir / "assets"
+    asset_lib = assets_dir / "asset-library.json"
+    publish_guide = pdir / "publish-guide.md"
+    batches_dir = pdir / "batches"
+
+    sitemap_urls: list[str] = []
+    sitemap_synced_at = ""
+    if sitemap_cache.is_file():
+        try:
+            sc = json.loads(sitemap_cache.read_text(encoding="utf-8"))
+            if isinstance(sc, dict):
+                sitemap_urls = [str(u).strip() for u in (sc.get("urls") or []) if str(u).strip()]
+                sitemap_synced_at = str(sc.get("synced_at") or "")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if sitemap_urls:
+        merged = list(dict.fromkeys([*(data.get("verified_links") or []), *sitemap_urls]))
+        data["verified_links"] = merged
+
+    data["_meta"] = {
+        "scope": scope,
+        "profile_dir": str(pdir),
+        "profile_path": str(pf),
+        "editorial_guide_path": str(guide) if guide.is_file() else "",
+        "sitemap_links_path": str(sitemap_cache) if sitemap_cache.is_file() else "",
+        "sitemap_synced_at": sitemap_synced_at,
+        "sitemap_url_count": len(sitemap_urls),
+        "kb_dir": str(kb_dir) if kb_dir.is_dir() else "",
+        "assets_dir": str(assets_dir) if assets_dir.is_dir() else "",
+        "asset_library_path": str(asset_lib) if asset_lib.is_file() else "",
+        "publish_guide_path": str(publish_guide) if publish_guide.is_file() else "",
+        "batches_dir": str(batches_dir) if batches_dir.is_dir() else "",
+    }
+    return data
+
+
 def list_profiles(workspace: Path | None = None) -> list[dict]:
     found: dict[str, dict] = {}
     for scope, root in _search_roots(workspace):
@@ -136,14 +178,7 @@ def list_profiles(workspace: Path | None = None) -> list[dict]:
             pid = data["id"]
             if pid in found:
                 continue  # workspace overrides builtin
-            guide = p / "editorial-guide.md"
-            data["_meta"] = {
-                "scope": scope,
-                "profile_dir": str(p),
-                "profile_path": str(pf),
-                "editorial_guide_path": str(guide) if guide.is_file() else "",
-            }
-            found[pid] = data
+            found[pid] = _attach_profile_meta_and_sitemap(data, pf, scope)
     return sorted(found.values(), key=lambda x: (0 if x["_meta"]["scope"] == "workspace" else 1, x["id"]))
 
 
@@ -153,14 +188,7 @@ def load_profile(profile_id: str, workspace: Path | None = None, profile_path: P
         if not pf.is_file():
             raise FileNotFoundError(f"Profile file not found: {pf}")
         data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
-        guide = pf.parent / "editorial-guide.md"
-        data["_meta"] = {
-            "scope": "explicit",
-            "profile_dir": str(pf.parent),
-            "profile_path": str(pf),
-            "editorial_guide_path": str(guide) if guide.is_file() else "",
-        }
-        return data
+        return _attach_profile_meta_and_sitemap(data, pf, "explicit")
 
     if not PROFILE_ID_RE.fullmatch(profile_id):
         raise ValueError(f"Invalid profile id: '{profile_id}'")
@@ -168,14 +196,7 @@ def load_profile(profile_id: str, workspace: Path | None = None, profile_path: P
         pf = root / profile_id / "profile.json"
         if pf.is_file():
             data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
-            guide = pf.parent / "editorial-guide.md"
-            data["_meta"] = {
-                "scope": scope,
-                "profile_dir": str(pf.parent),
-                "profile_path": str(pf),
-                "editorial_guide_path": str(guide) if guide.is_file() else "",
-            }
-            return data
+            return _attach_profile_meta_and_sitemap(data, pf, scope)
     available = [p["id"] for p in list_profiles(workspace)]
     raise FileNotFoundError(f"Site profile '{profile_id}' not found. Available profiles: {available}")
 
@@ -209,3 +230,32 @@ def resolve_site_local_hooks(workspace: Path | None, site_id: str = "") -> dict[
         "cms_ts_sanitizer": _pick("cms_ts_sanitizer"),
         "export_dir": _pick("export_dir"),
     }
+
+
+def save_site_local_hooks(
+    workspace: Path,
+    site_id: str,
+    cms_python_dir: str = "",
+    cms_ts_sanitizer: str = "",
+    export_dir: str = "",
+) -> Path:
+    """Upsert per-site machine-local CMS hooks into <workspace>/.geo-factory-local.json."""
+    ws = workspace.expanduser().resolve()
+    cfg_path = ws / ".geo-factory-local.json"
+    cfg = load_local_config(ws)
+    sites = cfg.get("sites")
+    if not isinstance(sites, dict):
+        sites = {}
+        cfg["sites"] = sites
+    entry = sites.get(site_id)
+    if not isinstance(entry, dict):
+        entry = {}
+        sites[site_id] = entry
+    if cms_python_dir.strip():
+        entry["cms_python_dir"] = str(Path(cms_python_dir.strip()).expanduser().resolve())
+    if cms_ts_sanitizer.strip():
+        entry["cms_ts_sanitizer"] = str(Path(cms_ts_sanitizer.strip()).expanduser().resolve())
+    if export_dir.strip():
+        entry["export_dir"] = str(Path(export_dir.strip()).expanduser().resolve())
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return cfg_path

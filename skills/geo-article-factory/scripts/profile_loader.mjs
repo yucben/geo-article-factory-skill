@@ -68,6 +68,16 @@ export function resolveProfile(state, articleDir, explicitProfilePath = '') {
   for (const cand of candidates) {
     if (fs.existsSync(cand)) {
       const raw = JSON.parse(fs.readFileSync(cand, 'utf8'));
+      const sitemapCache = path.join(path.dirname(cand), 'sitemap-links.json');
+      if (fs.existsSync(sitemapCache)) {
+        try {
+          const sc = JSON.parse(fs.readFileSync(sitemapCache, 'utf8'));
+          if (sc && Array.isArray(sc.urls) && sc.urls.length) {
+            const baseLinks = Array.isArray(raw.verified_links) ? raw.verified_links : [];
+            raw.verified_links = [...new Set([...baseLinks, ...sc.urls.map((u) => String(u).trim()).filter(Boolean)])];
+          }
+        } catch {}
+      }
       return normalizeProfile(raw);
     }
   }

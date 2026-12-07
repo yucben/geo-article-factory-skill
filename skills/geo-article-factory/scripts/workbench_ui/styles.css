@@ -110,6 +110,16 @@ html, body {
   gap: 6px;
 }
 
+.profile-kb-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: -4px;
+  padding: 0 2px;
+}
+
 .profile-filter-select {
   flex: 1;
   min-width: 0;

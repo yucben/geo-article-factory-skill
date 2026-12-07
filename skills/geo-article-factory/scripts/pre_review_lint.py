@@ -49,6 +49,13 @@ def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str],
             extra_allowed.update(str(u).strip() for u in data["allowed"] if str(u).strip())
         if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
             extra_allowed.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
+        abs_map = data.get("allowed_by_slug")
+        if isinstance(abs_map, dict):
+            entry = abs_map.get(slug)
+            if isinstance(entry, list):
+                extra_allowed.update(str(u).strip() for u in entry if str(u).strip())
+            elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                extra_allowed.update(str(u).strip() for u in entry[lang] if str(u).strip())
         req_map = data.get("required_by_slug")
         if isinstance(req_map, dict):
             entry = req_map.get(slug)
@@ -206,13 +213,17 @@ def main() -> int:
     langs = [args.lang] if args.lang else (state.get("languages") or profile["languages"])
     slug = state["slug"]
 
+    cluster_path = args.cluster_links.strip()
+    if not cluster_path and state.get("cluster_links_path") and Path(state["cluster_links_path"]).is_file():
+        cluster_path = str(state["cluster_links_path"])
+
     reports = [
         lint_language(
             article_dir=article_dir,
             profile=profile,
             slug=slug,
             lang=lang,
-            cluster_links_path=args.cluster_links,
+            cluster_links_path=cluster_path,
             skip_defensive_copy=args.skip_defensive_copy,
         )
         for lang in langs
