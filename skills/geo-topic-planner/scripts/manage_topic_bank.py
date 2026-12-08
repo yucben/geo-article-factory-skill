@@ -26,9 +26,12 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from planner_common import (  # noqa: E402
     DEFAULT_CANNIBAL_BLOCK,
     DEFAULT_CANNIBAL_WARN,
+    SEVEN_DIMENSIONS,
     check_cannibalization,
     configure_utf8_stdio,
+    dimension_label,
     load_site_context,
+    normalize_dimension,
     read_text_auto,
     write_csv_bom,
     write_json,
@@ -105,6 +108,21 @@ def _compute_lift_summary(questions: list[dict[str, Any]]) -> dict[str, Any]:
     t30_c, t30_c_n = _unpaired("t30", "brand_cited")
     p_t0_m, p_t30_m, p_m_n = _paired("brand_mentioned")
     p_t0_c, p_t30_c, p_c_n = _paired("brand_cited")
+
+    by_dimension: dict[str, dict[str, Any]] = {}
+    for code, info in SEVEN_DIMENSIONS.items():
+        subset = [q for q in questions if normalize_dimension(q.get("dimension")) == code]
+        if not subset:
+            continue
+        t0_sub = [q.get("baseline_probes", {}).get("t0", {}).get("brand_mentioned") for q in subset if isinstance(q.get("baseline_probes", {}).get("t0", {}).get("brand_mentioned"), bool)]
+        t30_sub = [q.get("baseline_probes", {}).get("t30", {}).get("brand_mentioned") for q in subset if isinstance(q.get("baseline_probes", {}).get("t30", {}).get("brand_mentioned"), bool)]
+        by_dimension[code] = {
+            "label": info["zh"],
+            "count": len(subset),
+            "t0_mention_rate": round(100.0 * sum(1 for v in t0_sub if v) / len(t0_sub), 1) if t0_sub else None,
+            "t30_mention_rate": round(100.0 * sum(1 for v in t30_sub if v) / len(t30_sub), 1) if t30_sub else None,
+        }
+
     return {
         "t0_probed_count": max(t0_m_n, t0_c_n),
         "t30_probed_count": max(t30_m_n, t30_c_n),
@@ -117,6 +135,7 @@ def _compute_lift_summary(questions: list[dict[str, Any]]) -> dict[str, Any]:
         "paired_t30_mention_rate": p_t30_m,
         "paired_t0_citation_rate": p_t0_c,
         "paired_t30_citation_rate": p_t30_c,
+        "by_dimension": by_dimension,
     }
 
 
@@ -125,12 +144,14 @@ def _write_core_bank_views(bank_dir: Path, bank: dict[str, Any]) -> None:
     items = bank.get("questions") or []
     write_csv_bom(
         bank_dir / "core-questions.csv",
-        ["id", "month_added", "status", "form", "pillar", "question", "target_audience", "weighted_score", "kb_files", "matched_slug", "search_gap"],
+        ["id", "month_added", "status", "dimension", "dimension_label", "form", "pillar", "question", "target_audience", "weighted_score", "kb_files", "matched_slug", "search_gap"],
         [
             {
                 "id": q.get("id", ""),
                 "month_added": q.get("month_added", ""),
                 "status": q.get("status", "active"),
+                "dimension": q.get("dimension", ""),
+                "dimension_label": dimension_label(q.get("dimension", "")),
                 "form": q.get("form", "short"),
                 "pillar": q.get("pillar") or q.get("intent_cluster") or "",
                 "question": q.get("question", ""),
@@ -149,13 +170,13 @@ def _write_core_bank_views(bank_dir: Path, bank: dict[str, Any]) -> None:
         f"- **Updated**: {bank.get('updated_at')}",
         f"- **Total Questions**: {len(items)} (Active: {sum(1 for x in items if x.get('status') == 'active')}, Covered: {sum(1 for x in items if x.get('status') == 'covered')})",
         "",
-        "| ID | Month | Status | Score | Pillar | GEO Short Question | KB Files | Covered Slug |",
-        "| :--- | :---: | :---: | :---: | :--- | :--- | :--- | :--- |",
+        "| ID | Month | Status | Dim | Score | Pillar | GEO Short Question | KB Files | Covered Slug |",
+        "| :--- | :---: | :---: | :---: | :---: | :--- | :--- | :--- | :--- |",
     ]
     for q in items:
         kbs = ", ".join(q.get("kb_files") or []) or "-"
         lines.append(
-            f"| {q.get('id')} | {q.get('month_added')} | `{q.get('status')}` | {q.get('weighted_score', '')} | "
+            f"| {q.get('id')} | {q.get('month_added')} | `{q.get('status')}` | `{q.get('dimension') or '-'}` | {q.get('weighted_score', '')} | "
             f"{q.get('pillar') or q.get('intent_cluster') or '-'} | {q.get('question')} | {kbs} | {q.get('matched_slug') or '-'} |"
         )
     (bank_dir / "core-questions.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -168,13 +189,15 @@ def _write_monthly_views(samples_dir: Path, month: str, sheet: dict[str, Any]) -
     write_csv_bom(
         samples_dir / f"{month}.csv",
         [
-            "rank", "id", "question", "weighted_score", "kb_files", "t0_web_search", "t0_brand_mentioned",
+            "rank", "id", "dimension", "dimension_label", "question", "weighted_score", "kb_files", "t0_web_search", "t0_brand_mentioned",
             "t0_brand_cited", "t0_competitors", "t30_brand_mentioned", "t30_brand_cited", "t30_cited_urls",
         ],
         [
             {
                 "rank": idx,
                 "id": q.get("id", ""),
+                "dimension": q.get("dimension", ""),
+                "dimension_label": dimension_label(q.get("dimension", "")),
                 "question": q.get("question", ""),
                 "weighted_score": q.get("weighted_score", ""),
                 "kb_files": ", ".join(q.get("kb_files") or []),
@@ -203,14 +226,14 @@ def _write_monthly_views(samples_dir: Path, month: str, sheet: dict[str, Any]) -
         )
     lines.extend([
         "",
-        "| Rank | ID | Score | GEO Short Question | KB Files | T0 Mentioned | T0 Cited | T+30d Mentioned | T+30d Cited |",
-        "| :---: | :--- | :---: | :--- | :--- | :---: | :---: | :---: | :---: |",
+        "| Rank | ID | Dim | Score | GEO Short Question | KB Files | T0 Mentioned | T0 Cited | T+30d Mentioned | T+30d Cited |",
+        "| :---: | :--- | :---: | :---: | :--- | :--- | :---: | :---: | :---: | :---: |",
     ])
     for idx, q in enumerate(rows, start=1):
         t0 = q.get("baseline_probes", {}).get("t0") or {}
         t30 = q.get("baseline_probes", {}).get("t30") or {}
         lines.append(
-            f"| {idx} | {q.get('id')} | {q.get('weighted_score', '')} | {q.get('question')} | "
+            f"| {idx} | {q.get('id')} | `{q.get('dimension') or '-'}` | {q.get('weighted_score', '')} | {q.get('question')} | "
             f"{', '.join(q.get('kb_files') or []) or '-'} | {t0.get('brand_mentioned', '-')} | {t0.get('brand_cited', '-')} | "
             f"{t30.get('brand_mentioned', '-')} | {t30.get('brand_cited', '-')} |"
         )
@@ -289,6 +312,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         status = "covered" if cann.get("status") == "covered" else "active"
         key = q_text.lower()
         cand_id = str(item.get("id") or "").strip()
+        dim_code = normalize_dimension(item.get("dimension") or item.get("dim") or item.get("维度"))
 
         if key in existing_by_text:
             rec = existing_by_text[key]
@@ -296,6 +320,8 @@ def cmd_promote(args: argparse.Namespace) -> int:
             rec["last_sampled_month"] = month
             if cand_id:
                 rec["source_candidate_id"] = cand_id
+            if dim_code:
+                rec["dimension"] = dim_code
             if kb_files:
                 rec["kb_files"] = kb_files
             updated += 1
@@ -308,6 +334,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
                 "month_added": month,
                 "last_sampled_month": month,
                 "status": status,
+                "dimension": dim_code,
                 "form": str(item.get("form") or ("long" if len(q_text) > 22 else "short")),
                 "pillar": str(item.get("pillar") or item.get("intent_cluster") or ""),
                 "question": q_text,
@@ -352,6 +379,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         monthly_rows.append({
             "id": rec["id"],
             "source_candidate_id": rec.get("source_candidate_id", ""),
+            "dimension": rec.get("dimension", ""),
             "question": q_text,
             "weighted_score": rec["weighted_score"],
             "kb_files": rec["kb_files"],

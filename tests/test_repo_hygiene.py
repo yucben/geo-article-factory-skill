@@ -89,6 +89,7 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             GEO_SKILL / "references" / "visuals-and-svg.md",
             SKILLS_ROOT / "geo-cms-publisher" / "SKILL.md",
             SKILLS_ROOT / "geo-topic-planner" / "SKILL.md",
+            SKILLS_ROOT / "geo-topic-planner" / "references" / "seven-dimensions.md",
             SKILLS_ROOT / "geo-topic-planner" / "references" / "scoring-rubrics.md",
             SKILLS_ROOT / "geo-topic-planner" / "references" / "gateway-and-providers.md",
         ]

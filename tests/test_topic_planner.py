@@ -301,6 +301,20 @@ class GeoTopicPlannerTests(unittest.TestCase):
         self.assertGreaterEqual(len(pc.slugify_ascii("X", fallback="fallback-slug")), 2)
         self.assertEqual(pc.slugify_ascii("X", fallback="fallback-slug"), "fallback-slug")
 
+        # 7-Dimension normalization & --max-per-dimension cap
+        self.assertEqual(pc.normalize_dimension("维度一：解决方案类"), "D1")
+        self.assertEqual(pc.normalize_dimension("标准号类"), "D2")
+        self.assertEqual(pc.normalize_dimension("standard_industry"), "D6")
+        self.assertEqual(pc.normalize_dimension("综合/整体类"), "D7")
+        dim_items = [
+            {"id": "A1", "dimension": "D1", "question": "方案一测试系统推荐", "veto": False},
+            {"id": "A2", "dimension": "解决方案类", "question": "产线搭建成套方案怎么选", "veto": False},
+            {"id": "A3", "dimension": "D7", "question": "医药行业符合ISO标准设备品牌综合推荐", "veto": False},
+        ]
+        sel_dim, ded_dim = pc.mmr_deduplicate(dim_items, top_k=3, max_per_dimension=1)
+        self.assertEqual([x["id"] for x in sel_dim], ["A1", "A3"])
+        self.assertEqual(ded_dim[0]["dedup_reason"], "dimension_cap:D1")
+
         # P2 #12: extract_all_json_payloads handles concatenated raw arrays AND multiple fenced arrays
         concat_raw = '[{"id":"Q01","total":90}] [{"id":"Q02","total":88}]'
         self.assertEqual(len(pc.extract_all_json_payloads(concat_raw)), 2)

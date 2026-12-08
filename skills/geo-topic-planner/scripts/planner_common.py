@@ -36,6 +36,48 @@ PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
 VALID_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,120}$")
 ARTICLE_SLUG_RE = re.compile(r"/(?:guides|news|blog|articles)/([a-z0-9][a-z0-9-]{1,120})/?$", re.I)
 
+SEVEN_DIMENSIONS: dict[str, dict[str, str]] = {
+    "D1": {"code": "D1", "key": "solution", "zh": "解决方案类", "en": "Solution"},
+    "D2": {"code": "D2", "key": "standard", "zh": "标准号类", "en": "Standard / Compliance"},
+    "D3": {"code": "D3", "key": "category", "zh": "产品分类类", "en": "Product Category"},
+    "D4": {"code": "D4", "key": "industry", "zh": "行业类", "en": "Industry"},
+    "D5": {"code": "D5", "key": "product", "zh": "产品词类", "en": "Specific Product"},
+    "D6": {"code": "D6", "key": "standard_industry", "zh": "标准+行业混搭类", "en": "Standard + Industry"},
+    "D7": {"code": "D7", "key": "comprehensive", "zh": "综合/整体类", "en": "Comprehensive"},
+}
+
+_DIMENSION_ALIASES: dict[str, str] = {
+    "d1": "D1", "1": "D1", "solution": "D1", "解决方案": "D1", "解决方案类": "D1", "维度一": "D1",
+    "d2": "D2", "2": "D2", "standard": "D2", "标准号": "D2", "标准号类": "D2", "标准类": "D2", "维度二": "D2",
+    "d3": "D3", "3": "D3", "category": "D3", "产品分类": "D3", "产品分类类": "D3", "品类类": "D3", "维度三": "D3",
+    "d4": "D4", "4": "D4", "industry": "D4", "行业": "D4", "行业类": "D4", "维度四": "D4",
+    "d5": "D5", "5": "D5", "product": "D5", "产品词": "D5", "产品词类": "D5", "维度五": "D5",
+    "d6": "D6", "6": "D6", "standard_industry": "D6", "standard+industry": "D6", "标准+行业": "D6",
+    "标准+行业混搭类": "D6", "标准行业混搭": "D6", "混搭类": "D6", "维度六": "D6",
+    "d7": "D7", "7": "D7", "comprehensive": "D7", "overall": "D7", "综合": "D7", "综合/整体类": "D7",
+    "综合类": "D7", "整体类": "D7", "总表": "D7", "维度七": "D7",
+}
+
+
+def normalize_dimension(raw: Any) -> str:
+    """Normalize a 7-dimension label (D1..D7, key, or Chinese name) to canonical D1..D7 or ''."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower().replace(" ", "")
+    if low in _DIMENSION_ALIASES:
+        return _DIMENSION_ALIASES[low]
+    # Substring match for verbose strings like "维度六：标准+行业混搭类"
+    for alias, code in sorted(_DIMENSION_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if len(alias) >= 2 and alias in low:
+            return code
+    return ""
+
+
+def dimension_label(code: str) -> str:
+    info = SEVEN_DIMENSIONS.get(code)
+    return f"{info['code']} {info['zh']}" if info else ""
+
 # Empirically calibrated defaults from real bilingual site benchmarks
 DEFAULT_CANNIBAL_BLOCK = 0.62
 DEFAULT_CANNIBAL_WARN = 0.35
@@ -499,9 +541,10 @@ def mmr_deduplicate(
     top_k: int,
     dup_cutoff: float = DEFAULT_MMR_DUP_CUTOFF,
     max_per_cluster: int = 0,
+    max_per_dimension: int = 0,
     text_fields: Sequence[str] = ("title", "en_title", "question", "slug"),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Select top_k diverse non-vetoed items while filtering semantic near-duplicates and cluster crowding."""
+    """Select top_k diverse non-vetoed items while filtering semantic near-duplicates and cluster/dimension crowding."""
     eligible = [dict(x) for x in ranked_items if not x.get("veto")]
     if not eligible:
         return [], []
@@ -514,11 +557,16 @@ def mmr_deduplicate(
     sel_vecs: list[tuple[dict[str, float], dict[str, float]]] = []
     deduped: list[dict[str, Any]] = []
     cluster_counts: Counter = Counter()
+    dim_counts: Counter = Counter()
 
     for item, ev, zv in zip(eligible, en_vecs, zh_vecs):
         cluster = str(item.get("intent_cluster") or item.get("pillar") or "").strip()
         if max_per_cluster > 0 and cluster and cluster_counts[cluster] >= max_per_cluster:
             deduped.append({**item, "dedup_reason": f"cluster_cap:{cluster}"})
+            continue
+        dim = normalize_dimension(item.get("dimension"))
+        if max_per_dimension > 0 and dim and dim_counts[dim] >= max_per_dimension:
+            deduped.append({**item, "dedup_reason": f"dimension_cap:{dim}"})
             continue
         max_sim = 0.0
         matched_id = ""
@@ -534,6 +582,8 @@ def mmr_deduplicate(
         sel_vecs.append((ev, zv))
         if cluster:
             cluster_counts[cluster] += 1
+        if dim:
+            dim_counts[dim] += 1
         if len(selected) >= top_k:
             break
     return selected, deduped

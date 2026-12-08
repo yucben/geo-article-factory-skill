@@ -28,7 +28,9 @@ from planner_common import (  # noqa: E402
     check_cannibalization,
     check_kb_grounding,
     configure_utf8_stdio,
+    dimension_label,
     load_site_context,
+    normalize_dimension,
     read_text_auto,
     run_utf8,
     slugify_ascii,
@@ -180,8 +182,11 @@ def main() -> int:
         else:
             kb_field = resolved_default_kb
 
+        dim_code = normalize_dimension(item.get("dimension") or item.get("dim") or item.get("维度"))
         accepted.append({
             "source_id": str(item.get("id") or f"T{idx:03d}"),
+            "dimension": dim_code,
+            "dimension_label": dimension_label(dim_code),
             "slug": slug,
             "title": title,
             "en_title": en_title,
@@ -235,18 +240,18 @@ def main() -> int:
         f"- **Articles Scheduled**: {len(accepted)} | **Skipped**: {len(skipped)} | **Cadence**: `{args.cadence}`",
         f"- **Factory Handoff**: `python3 <GEO_FACTORY_SKILL_DIR>/scripts/init_batch.py --workspace \"{ws}\" --site {ctx['site_id']} --spec \"{out_path}\"`",
         "",
-        "| # | Publish Date | Locked Slug | Title | EN Title | Score | KB File |",
-        "| :---: | :---: | :--- | :--- | :--- | :---: | :--- |",
+        "| # | Publish Date | Dim | Locked Slug | Title | EN Title | Score | KB File |",
+        "| :---: | :---: | :---: | :--- | :--- | :--- | :---: | :--- |",
     ]
     for i, a in enumerate(accepted, start=1):
         md_lines.append(
-            f"| {i} | {a['date']} | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
+            f"| {i} | {a['date']} | `{a.get('dimension') or '-'}` | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
             f"{a['weighted_score']} | {', '.join(a['kb_files']) or '-'} |"
         )
     out_path.with_suffix(".md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     write_csv_bom(
         out_path.with_suffix(".csv"),
-        ["date", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
+        ["date", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
         accepted,
     )
 

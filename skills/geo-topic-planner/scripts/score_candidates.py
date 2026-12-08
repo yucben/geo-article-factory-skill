@@ -36,14 +36,17 @@ from planner_common import (  # noqa: E402
     DEFAULT_CANNIBAL_BLOCK,
     DEFAULT_CANNIBAL_WARN,
     DEFAULT_MMR_DUP_CUTOFF,
+    SEVEN_DIMENSIONS,
     call_openai_compat,
     check_cannibalization,
     check_kb_grounding,
     configure_utf8_stdio,
+    dimension_label,
     extract_all_json_payloads,
     load_local_config,
     load_site_context,
     mmr_deduplicate,
+    normalize_dimension,
     read_text_auto,
     write_csv_bom,
     write_json,
@@ -126,6 +129,9 @@ def _load_candidates(path: Path, stage: str) -> list[dict[str, Any]]:
         seen_ids.add(cid)
         row = dict(it)
         row["id"] = cid
+        dim_code = normalize_dimension(it.get("dimension") or it.get("dim") or it.get("维度"))
+        row["dimension"] = dim_code
+        row["dimension_label"] = dimension_label(dim_code)
         if stage == "questions":
             row["question"] = str(it.get("question") or it.get("text") or it.get("title") or "").strip()
             if not row["question"]:
@@ -165,16 +171,19 @@ def _format_batch_prompt(site_block: str, batch: list[dict[str, Any]], stage: st
         kb_files = ", ".join(kb_info.get("matched_files") or []) or "未匹配到站内KB文件"
         cann = it.get("cannibalization") or {}
         cann_note = f"撞题风险:{cann.get('status', 'new')}({cann.get('max_sim', 0):.2f} {cann.get('matched_slug', '')})"
+        dim_lbl = str(it.get("dimension_label") or "").strip()
+        dim_tag = f"维度:{dim_lbl}" if dim_lbl else ""
         if stage == "questions":
             anchor = str(it.get("kb_evidence_anchor") or it.get("kb_hint") or "").strip()
-            extra = f" | 证据线索:{anchor}" if anchor else ""
-            lines.append(f"- {it['id']}: {it['question']}  [KB:{kb_files}{extra} | {cann_note}]")
+            parts = [x for x in (dim_tag, f"KB:{kb_files}", f"证据线索:{anchor}" if anchor else "", cann_note) if x]
+            lines.append(f"- {it['id']}: {it['question']}  [{' | '.join(parts)}]")
         else:
             en_t = f" / EN: {it['en_title']}" if it.get("en_title") else ""
             ai_pos = str(it.get("ai_citation_angle") or it.get("purpose") or "").strip()
             conv = str(it.get("conversion_intent") or "").strip()
             src_q = str(it.get("source_question") or it.get("question") or "").strip()
             meta = " | ".join(x for x in [
+                dim_tag,
                 f"对应短问:{src_q}" if src_q else "",
                 f"AI引用定位:{ai_pos}" if ai_pos else "",
                 f"转化意图:{conv}" if conv else "",
@@ -335,6 +344,7 @@ def _aggregate_rankings(
     top_k: int,
     dup_cutoff: float,
     max_per_cluster: int,
+    max_per_dimension: int = 0,
     exclude_covered: bool,
     primary_floor: float = 75.0,
     divergence_gap: float = 15.0,
@@ -422,7 +432,21 @@ def _aggregate_rankings(
         top_k=top_k,
         dup_cutoff=dup_cutoff,
         max_per_cluster=max_per_cluster,
+        max_per_dimension=max_per_dimension,
     )
+    dim_counts = {code: 0 for code in SEVEN_DIMENSIONS}
+    untagged_dim = 0
+    for item in selected:
+        dc = normalize_dimension(item.get("dimension"))
+        if dc in dim_counts:
+            dim_counts[dc] += 1
+        else:
+            untagged_dim += 1
+    dimension_coverage = {
+        "counts": dim_counts,
+        "untagged": untagged_dim,
+        "missing_dimensions": [f"{c} {SEVEN_DIMENSIONS[c]['zh']}" for c, n in dim_counts.items() if n == 0],
+    }
     vetoed_list = [x for x in scored_all if x["veto"]]
     unscored_excluded = [x for x in scored_all if x["unscored"]]
     covered_excluded = [
@@ -439,6 +463,7 @@ def _aggregate_rankings(
         "active_judges": active_judges,
         "primary_judges": primary_judges,
         "score_spread": spread,
+        "dimension_coverage": dimension_coverage,
         "selected_top_k": selected,
         "deduped_near_duplicates": deduped,
         "covered_excluded": covered_excluded,
@@ -468,11 +493,12 @@ def _render_markdown_report(result: dict[str, Any], stage: str) -> str:
         f"- **Active Judges**: {', '.join(agg['active_judges']) or '(none)'} (Primary: {', '.join(agg['primary_judges'])})",
         f"- **Score Spread**: min={agg['score_spread']['min']}, max={agg['score_spread']['max']}, stdev={agg['score_spread']['stdev']}",
         f"- **Selected**: {len(agg['selected_top_k'])} | **Near-Dup Filtered**: {len(agg['deduped_near_duplicates'])} | **Covered Excluded**: {len(agg['covered_excluded'])} | **Vetoed**: {len(agg['vetoed'])}",
+        f"- **7-Dimension Coverage**: " + ", ".join(f"{c}:{n}" for c, n in (agg.get("dimension_coverage") or {}).get("counts", {}).items()),
         "",
         "## Selected Top Candidates",
         "",
-        "| Rank | ID | Score | Judges | Cannibalization | KB Files | Candidate | Alerts |",
-        "| :---: | :--- | :---: | :--- | :--- | :--- | :--- | :--- |",
+        "| Rank | ID | Dim | Score | Judges | Cannibalization | KB Files | Candidate | Alerts |",
+        "| :---: | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |",
     ]
     for rank, item in enumerate(agg["selected_top_k"], start=1):
         label = item.get("question") if stage == "questions" else item.get("title")
@@ -480,7 +506,8 @@ def _render_markdown_report(result: dict[str, Any], stage: str) -> str:
         cann = (item.get("cannibalization") or {}).get("status", "new")
         kbs = ", ".join((item.get("kb_grounding") or {}).get("matched_files") or []) or "-"
         alerts = "; ".join(item.get("alerts") or []) or "-"
-        lines.append(f"| {rank} | {item['id']} | **{item['weighted_score']}** | {j_str} | {cann} | {kbs} | {label} | {alerts} |")
+        dim_s = item.get("dimension") or "-"
+        lines.append(f"| {rank} | {item['id']} | `{dim_s}` | **{item['weighted_score']}** | {j_str} | {cann} | {kbs} | {label} | {alerts} |")
 
     if agg["deduped_near_duplicates"]:
         lines.extend(["", "## Filtered Near-Duplicates / Cluster Caps", ""])
@@ -511,6 +538,7 @@ def main() -> int:
     parser.add_argument("--top-k", type=int, default=0, help="Number of top candidates to select (default: 15 for questions, 20 for titles)")
     parser.add_argument("--dup-cutoff", type=float, default=DEFAULT_MMR_DUP_CUTOFF, help="MMR near-duplicate similarity cutoff")
     parser.add_argument("--max-per-cluster", type=int, default=0, help="Optional cap per intent_cluster/pillar (0=unlimited)")
+    parser.add_argument("--max-per-dimension", type=int, default=0, help="Optional cap per D1-D7 dimension for balanced 7-dimension coverage (0=unlimited)")
     parser.add_argument("--block-threshold", type=float, default=DEFAULT_CANNIBAL_BLOCK)
     parser.add_argument("--warn-threshold", type=float, default=DEFAULT_CANNIBAL_WARN)
     parser.add_argument("--include-covered", action="store_true", help="Allow already-covered topics into Top K (e.g. for refresh planning)")
@@ -584,8 +612,8 @@ def main() -> int:
             shuffled = list(enriched)
             random.Random(20261208).shuffle(shuffled)
             per_judge_shuf, _ = _run_gateway_scoring(shuffled, site_block, args.stage, panel, providers, args.batch_size)
-            agg1 = _aggregate_rankings(enriched, per_judge, panel, top_k=top_k, dup_cutoff=args.dup_cutoff, max_per_cluster=args.max_per_cluster, exclude_covered=not args.include_covered)
-            agg2 = _aggregate_rankings(enriched, per_judge_shuf, panel, top_k=top_k, dup_cutoff=args.dup_cutoff, max_per_cluster=args.max_per_cluster, exclude_covered=not args.include_covered)
+            agg1 = _aggregate_rankings(enriched, per_judge, panel, top_k=top_k, dup_cutoff=args.dup_cutoff, max_per_cluster=args.max_per_cluster, max_per_dimension=args.max_per_dimension, exclude_covered=not args.include_covered)
+            agg2 = _aggregate_rankings(enriched, per_judge_shuf, panel, top_k=top_k, dup_cutoff=args.dup_cutoff, max_per_cluster=args.max_per_cluster, max_per_dimension=args.max_per_dimension, exclude_covered=not args.include_covered)
             ids1 = [x["id"] for x in agg1["all_ranked"]]
             ids2 = [x["id"] for x in agg2["all_ranked"]]
             tk1 = {x["id"] for x in agg1["selected_top_k"]}
@@ -619,6 +647,7 @@ def main() -> int:
         top_k=top_k,
         dup_cutoff=args.dup_cutoff,
         max_per_cluster=args.max_per_cluster,
+        max_per_dimension=args.max_per_dimension,
         exclude_covered=not args.include_covered,
     )
 
@@ -646,11 +675,13 @@ def main() -> int:
     scored_md.write_text(_render_markdown_report(result, args.stage), encoding="utf-8")
     write_csv_bom(
         scored_csv,
-        ["rank", "id", "selected", "weighted_score", "veto", "veto_roles", "cannibalization_status", "matched_slug", "kb_files", "text", "en_title", "alerts", "judge_scores"],
+        ["rank", "id", "dimension", "dimension_label", "selected", "weighted_score", "veto", "veto_roles", "cannibalization_status", "matched_slug", "kb_files", "text", "en_title", "alerts", "judge_scores"],
         [
             {
                 "rank": idx,
                 "id": item["id"],
+                "dimension": item.get("dimension") or "",
+                "dimension_label": item.get("dimension_label") or "",
                 "selected": item["id"] in {x["id"] for x in ranking["selected_top_k"]},
                 "weighted_score": item["weighted_score"],
                 "veto": item["veto"],
@@ -678,6 +709,7 @@ def main() -> int:
         "deduped_count": len(ranking["deduped_near_duplicates"]),
         "unscored_count": unscored_count,
         "score_spread": ranking["score_spread"],
+        "dimension_coverage": ranking["dimension_coverage"],
         "calibration": calibration,
         "gateway_errors": gateway_meta.get("errors") or [],
         "out_json": str(scored_json),

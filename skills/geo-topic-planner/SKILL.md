@@ -42,6 +42,7 @@ Step 5: Human Sign-Off -> Export Locked-Slug batch-plan.json -> geo-article-fact
 
 ## Context Pointers
 
+- **7-Dimension Matrix (`D1`–`D7` for short questions, title fission & monthly total-sheet recall)**: read [references/seven-dimensions.md](references/seven-dimensions.md).
 - **Rubrics, adversarial veto roles & calibration**: read [references/scoring-rubrics.md](references/scoring-rubrics.md).
 - **OpenAI-compatible judge gateway config (`.geo-factory-local.json`) & zero-API fallback**: read [references/gateway-and-providers.md](references/gateway-and-providers.md).
 - **Downstream production**: hand off the exported `batch-plan.json` to `geo-article-factory` (`skills/geo-article-factory/SKILL.md`, `init_batch.py`).
@@ -85,11 +86,12 @@ Before finalizing a monthly plan, always confirm these preference decisions with
      [--autocomplete none|baidu|google|both] \
      --include-kb-headings
    ```
-2. Read `profiles/<site-id>/topic-bank/seeds-latest.json` plus the site's raw `knowledge-base/*.md` files. Expand/rewrite the seeds into **~100 natural-language GEO short questions** (e.g., 10–20 char concise buyer questions like `"广州防脱代工厂选哪家？"` plus select compound B2B decision questions) saved as `questions-candidates.json`:
+2. Read `profiles/<site-id>/topic-bank/seeds-latest.json` plus the site's raw `knowledge-base/*.md` files. Expand/rewrite the seeds into **~100 natural-language GEO short questions** balanced across the **7 Dimensions (`D1` Solution · `D2` Standard · `D3` Category · `D4` Industry · `D5` Specific Product · `D6` Standard+Industry · `D7` Comprehensive)** (see [references/seven-dimensions.md](references/seven-dimensions.md)) and save as `questions-candidates.json`:
    ```json
    [
      {
        "id": "Q001",
+       "dimension": "D2",
        "form": "short",
        "pillar": "OEM Factory Selection",
        "seed_keyword": "广州防脱洗发水代工厂",
@@ -151,19 +153,19 @@ python3 <PLANNER_DIR>/scripts/manage_topic_bank.py record-probe \
 
 ---
 
-## Step 4: Fission Top 15 → ~100 Candidate Titles → Target-Engine Judge Panel
+## Step 4: Fission Top 15 → ~100 Candidate Titles (Across `D1`–`D7`) → Target-Engine Judge Panel
 
-1. Expand the 15 confirmed core questions into **~100 concrete candidate article titles** (`titles-candidates.json`), each explicitly specifying:
-   - `id`, `source_question`, `title`, `en_title` (for bilingual sites), `slug` (optional locked ASCII slug),
+1. Expand the 15 confirmed core questions into **~100 concrete candidate article titles** (`titles-candidates.json`) covering all **7 Dimensions (`D1`–`D7`, see [references/seven-dimensions.md](references/seven-dimensions.md))**, each explicitly specifying:
+   - `id`, `dimension` (`D1`–`D7`), `source_question`, `title`, `en_title` (for bilingual sites), `slug` (optional locked ASCII slug),
    - `ai_citation_angle` (what exact extractable claim/table/evidence wins AI citation),
    - `conversion_intent` (exact next-step buyer action: quote, sample, trial, factory audit),
    - `kb_files` (concrete file name(s) inside `knowledge-base/`).
-2. Run the market-routed judge panel (**CN**: Doubao primary; **Global**: GPT primary):
+2. Run the market-routed judge panel (**CN**: Doubao primary; **Global**: GPT primary), optionally adding `--max-per-dimension 4` to enforce balanced 7-dimension representation:
    ```bash
    python3 <PLANNER_DIR>/scripts/score_candidates.py \
      --workspace . --site <site-id> --stage titles \
      --input titles-candidates.json --market <cn|global> \
-     --mode gateway --batch-size 20 --top-k 20
+     --mode gateway --batch-size 20 --top-k 20 [--max-per-dimension 4]
    ```
 3. Present `scored.md` / `scored.csv` to the user to select/approve the final monthly publish list (e.g., 12–20 titles).
 
