@@ -6,3 +6,4 @@ __pycache__/
 articles/
 .pytest_cache/
 dist-test/
+.geo-factory-local.json

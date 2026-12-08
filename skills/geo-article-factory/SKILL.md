@@ -27,6 +27,7 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
 - **Blind scoring & revision**: read [references/geo-rubric.md](references/geo-rubric.md) before running or revising blind reviews.
 - **Visuals, captions & SVG flowcharts**: read [references/visuals-and-svg.md](references/visuals-and-svg.md) before outputting the image brief or authoring `.svg` diagrams.
+- **Upstream topic planning (separate companion skill)**: when selecting monthly high-intent GEO short questions, maintaining the Core Question Bank / Monthly Sampling Sheet, or scoring candidate titles via market-routed AI judges (Doubao/GPT), use the sibling `geo-topic-planner` skill (`skills/geo-topic-planner/SKILL.md`) to generate `batch-plan.json` for `init_batch.py`.
 - **CMS publishing (separate companion skill)**: when the user explicitly asks to upload/publish exported HTMLs to a CMS backend, hand off `<bundle-dir>/publish-manifest.json` to the sibling `geo-cms-publisher` skill (`skills/geo-cms-publisher/SKILL.md`).
 
 *(Replace `<SKILL_DIR>` below with the directory containing this `SKILL.md`. On Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
