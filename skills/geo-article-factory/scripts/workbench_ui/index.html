@@ -51,7 +51,7 @@
           </div>
         </div>
 
-        <button type="button" class="btn btn-primary btn-sm" id="btnTopPrimary">保存草稿</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnTopPrimary">保存草稿 <kbd class="kbd kbd-inv">⌘S</kbd></button>
       </div>
     </header>
 
@@ -87,7 +87,7 @@
                   <button type="button" class="popover-item" id="btnSyncSitemap">同步 Sitemap 白名单</button>
                 </div>
               </div>
-              <button type="button" class="btn btn-primary btn-sm" id="btnOpenScoreDrawer">发起评审打分</button>
+              <button type="button" class="btn btn-quiet btn-sm" id="btnOpenScoreDrawer">发起评审打分</button>
             </div>
           </header>
 
@@ -209,10 +209,10 @@
             <!-- Hidden compat anchor for hdrTitle (real editable H1 lives inside manuscript) -->
             <h1 id="hdrTitle" class="sr-only">—</h1>
 
-            <!-- STEP 1: Draft & Fact Sheet (iA Writer Paper Manuscript + Visible Image Strip) -->
+            <!-- STEP 1: Draft & Fact Sheet (Swiss Proof Sheet, Single Scroll, Zero Step-1 Images) -->
             <section class="step-panel step-panel-draft" id="panel-draft">
-              <div class="manuscript-scroll">
-                <div class="manuscript-col">
+              <div class="manuscript-desk" id="manuscriptDesk">
+                <article class="manuscript-sheet">
                   <div class="manuscript-top-meta">
                     <div class="seg-group" id="draftLangToggle"></div>
                     <div class="manuscript-date-row">
@@ -220,15 +220,11 @@
                         <span class="faint">排期</span>
                         <input type="date" id="inpMetaDate">
                       </label>
-                      <button type="button" class="btn btn-ghost btn-xs" id="btnSaveMeta">保存标题/日期</button>
-                      <button type="button" class="btn btn-primary btn-xs" id="btnSaveDraft">保存草稿 <kbd class="kbd kbd-inv">⌘S</kbd></button>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btnSaveMeta">更新标题/日期</button>
                     </div>
                   </div>
 
-                  <input type="text" id="inpMetaTitle" class="manuscript-h1" placeholder="输入文章主标题 (H1)">
-
-                  <!-- Visible Article Image Strip: always see real images right while writing! -->
-                  <div class="draft-asset-strip" id="draftAssetStrip" hidden></div>
+                  <textarea id="inpMetaTitle" class="manuscript-h1" rows="1" spellcheck="false" placeholder="输入文章主标题 (H1)" aria-label="文章主标题"></textarea>
 
                   <div class="copy-gate-box" id="copyGateBox" hidden></div>
 
@@ -237,7 +233,7 @@
                       <textarea id="draftTextarea" class="md-editor" spellcheck="false" placeholder="Agent 尚未生成该语言草稿，可先点击右上角「复制 Agent 指令」开工，或直接在此输入 Markdown…"></textarea>
                     </div>
                   </div>
-                </div>
+                </article>
               </div>
 
               <!-- Pinned 36px Engineering Status Bar (keeps editor clean & uncluttered) -->

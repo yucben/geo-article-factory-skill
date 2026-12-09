@@ -8,20 +8,24 @@
    ========================================================================== */
 
 :root {
-  --paper: #FFFCF0;
-  --paper-50: #F2F0E5;
-  --paper-100: #E6E4D9;
-  --paper-150: #DAD8CE;
-  --paper-200: #CECDC3;
+  /* Surface 3: Swiss Proof Neutral Paper Materiality (0-shadow architectural proof sheet) */
+  --paper: #FDFCF9;        /* Elevated archival ivory proof sheet */
+  --chrome: #F4F3EF;       /* Quiet topbar / subbar / status bar */
+  --desk: #EAE8E1;         /* Recessed neutral stone desk */
+  --paper-50: #ECEBE5;     /* Borderless recessed queue / subtle well */
+  --paper-100: #E3E1D8;    /* Hover tint */
+  --paper-150: #D6D3C9;
+  --paper-200: #C8C4B8;
 
   --ink: #100F0F;
   --ink-2: #57564F;
   --ink-3: #87857E;
   --ink-4: #9F9D96;
 
-  --rule: #DAD8CE;
-  --rule-subtle: #E6E4D9;
-  --rule-strong: #B7B5AC;
+  --rule: #D6D3C9;
+  --rule-subtle: #E6E4DC;
+  --rule-strong: #B7B4A8;
+  --sheet-edge: #CFCBC0;
 
   --accent: #BC5215;
   --accent-soft: #F7ECE2;
@@ -35,16 +39,16 @@
   --err-bg: #FBE9E7;
   --link-ink: #205EA6;
 
-  /* Compat aliases for any inline style refs */
-  --bg-canvas: var(--paper);
+  /* Compat aliases */
+  --bg-canvas: var(--desk);
   --bg-subtle: var(--paper-50);
   --ink-primary: var(--ink);
   --ink-secondary: var(--ink-2);
   --ink-muted: var(--ink-3);
   --border-subtle: var(--rule-subtle);
 
-  --r-sm: 3px;
-  --r-md: 5px;
+  --r-sm: 2px;
+  --r-md: 4px;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
@@ -321,7 +325,7 @@ input:focus, select:focus, textarea:focus {
 .paper-topbar {
   height: 48px;
   flex-shrink: 0;
-  background: var(--paper);
+  background: var(--chrome);
   border-bottom: 1px solid var(--rule);
   display: flex;
   align-items: center;
@@ -575,12 +579,16 @@ input:focus, select:focus, textarea:focus {
 
 .planner-shell {
   overflow-y: auto;
-  padding: 24px 32px 48px;
+  background: var(--desk);
+  padding: 20px 28px 48px;
 }
 
 .paper-sheet {
   max-width: 1160px;
   margin: 0 auto;
+  background: var(--paper);
+  border: 1px solid var(--sheet-edge);
+  padding: 24px 32px 28px;
 }
 
 .page-head {
@@ -778,9 +786,9 @@ input:focus, select:focus, textarea:focus {
 .score-pill.warn { color: var(--accent); }
 .score-pill.muted { color: var(--ink-4); }
 
-/* Right 1fr Paper Editor Canvas */
+/* Right 1fr Desk hosting elevated Swiss Proof Sheet */
 .editor-stage {
-  background: var(--paper);
+  background: var(--desk);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -811,7 +819,8 @@ input:focus, select:focus, textarea:focus {
   height: 44px;
   flex-shrink: 0;
   padding: 0 20px;
-  border-bottom: 1px solid var(--rule-subtle);
+  background: var(--chrome);
+  border-bottom: 1px solid var(--rule);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -840,9 +849,10 @@ input:focus, select:focus, textarea:focus {
 }
 .step-tab:hover { background: var(--paper-50); color: var(--ink); }
 .step-tab.active {
-  background: var(--paper-100);
+  background: var(--paper);
   color: var(--ink);
   font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--rule);
 }
 .step-num { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); }
 .step-dot {
@@ -872,32 +882,40 @@ input:focus, select:focus, textarea:focus {
 
 .step-panel-scroll {
   overflow-y: auto;
+  background: var(--desk);
   padding: 20px 28px 40px;
 }
 
 .paper-inner-col {
   width: 100%;
-  max-width: 860px;
+  max-width: 900px;
   margin: 0 auto;
+  background: var(--paper);
+  border: 1px solid var(--sheet-edge);
+  padding: 22px 28px 28px;
 }
 .paper-inner-wide {
-  max-width: 1120px;
+  max-width: 1140px;
 }
 
-/* Step 1: Manuscript Column + Visible Image Strip + Pinned Status Bar */
-.manuscript-scroll {
+/* Step 1: Neutral Stone Desk + Elevated Archival Proof Sheet (Single Scroll, 0 Nested Scrollbar) */
+.manuscript-desk {
   flex: 1;
   min-height: 0;
+  background: var(--desk);
   overflow-y: auto;
-  padding: 18px 28px 24px;
+  padding: 22px 32px 44px;
 }
 
-.manuscript-col {
-  max-width: 820px;
+.manuscript-sheet {
+  max-width: 840px;
   margin: 0 auto;
+  background: var(--paper);
+  border: 1px solid var(--sheet-edge);
+  border-radius: 0;
+  padding: 26px 46px 48px;
   display: flex;
   flex-direction: column;
-  min-height: 100%;
 }
 
 .manuscript-top-meta {
@@ -906,7 +924,9 @@ input:focus, select:focus, textarea:focus {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--rule-subtle);
 }
 
 .manuscript-date-row {
@@ -935,113 +955,47 @@ input:focus, select:focus, textarea:focus {
   border: none !important;
   background: transparent !important;
   font-family: var(--font-serif) !important;
-  font-size: 23px !important;
+  font-size: 24px !important;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.42;
   color: var(--ink);
-  padding: 0 0 10px !important;
-  margin: 0 0 10px;
+  padding: 0 0 14px !important;
+  margin: 0 0 18px;
   border-bottom: 1px solid var(--rule-subtle) !important;
   border-radius: 0 !important;
   letter-spacing: -0.015em;
-}
-
-/* Visible Article Image Thumbnail Strip right inside Step 1! */
-.draft-asset-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 0 12px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--rule-subtle);
-}
-
-.draft-thumb-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px 4px 4px;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-sm);
-  background: var(--paper-50);
-  cursor: pointer;
-  flex-shrink: 0;
-  color: var(--ink);
-  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
-}
-.draft-thumb-item:hover {
-  border-color: var(--rule-strong);
-  background: var(--paper);
-}
-.draft-thumb-img {
-  width: 64px;
-  height: 44px;
-  object-fit: cover;
-  border-radius: 2px;
-  background: var(--paper-100);
-  display: block;
-}
-.draft-thumb-missing {
-  width: 64px;
-  height: 44px;
-  border-radius: 2px;
-  border: 1px dashed var(--rule-strong);
-  display: grid;
-  place-items: center;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--ink-3);
-}
-.draft-thumb-meta {
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  max-width: 132px;
-}
-.draft-thumb-name {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink);
+  resize: none;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.draft-thumb-role {
-  font-size: 10.5px;
-  color: var(--ink-3);
 }
 
 .editor-grid {
-  flex: 1;
   display: flex;
   flex-direction: column;
 }
 .editor-pane {
-  flex: 1;
   display: flex;
   flex-direction: column;
 }
 
 .md-editor {
   width: 100%;
-  min-height: 480px;
-  flex: 1;
+  min-height: 520px;
   border: none !important;
   background: transparent !important;
-  padding: 4px 0 !important;
+  padding: 0 !important;
   font-family: var(--font-sans) !important;
   font-size: 15px !important;
-  line-height: 1.85;
+  line-height: 1.88;
   color: var(--ink);
   resize: none;
+  overflow: hidden;
 }
 
 .ws-status-bar {
   height: 36px;
   flex-shrink: 0;
-  border-top: 1px solid var(--rule-subtle);
-  background: var(--paper);
+  border-top: 1px solid var(--rule);
+  background: var(--chrome);
   padding: 0 22px;
   display: flex;
   align-items: center;
@@ -1397,7 +1351,7 @@ input:focus, select:focus, textarea:focus {
   flex-shrink: 0;
   padding: 16px 24px 0;
   border-bottom: 1px solid var(--rule);
-  background: var(--paper);
+  background: var(--chrome);
 }
 
 .publish-top-head {
@@ -1436,6 +1390,7 @@ input:focus, select:focus, textarea:focus {
   display: grid;
   grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
   overflow: hidden;
+  background: var(--paper);
 }
 
 .publish-pane {

@@ -331,6 +331,28 @@ function renderEnvModal() {
 }
 
 /* Articles List */
+function autoGrow(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+function updateTopPrimaryButton() {
+  const topBtn = $('#btnTopPrimary');
+  if (!topBtn) return;
+  if (state.activeMode === 'planner') {
+    topBtn.textContent = '发起评审';
+  } else if (state.activeMode === 'publish') {
+    topBtn.textContent = '导出 HTML';
+  } else if (state.activeStep === 'assets') {
+    topBtn.textContent = '保存配图';
+  } else if (state.activeStep === 'preview') {
+    topBtn.textContent = '编译验收 HTML';
+  } else {
+    topBtn.innerHTML = '保存草稿 <kbd class="kbd kbd-inv">⌘S</kbd>';
+  }
+}
+
 function syncModeVisibility() {
   const mode = state.activeMode;
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
@@ -341,16 +363,17 @@ function syncModeVisibility() {
     const hasArts = state.articles.length > 0;
     $('#emptyState').hidden = hasArts;
     $('#workspaceView').hidden = !hasArts;
+    if (hasArts && state.activeStep === 'draft') {
+      requestAnimationFrame(() => {
+        autoGrow($('#inpMetaTitle'));
+        autoGrow($('#draftTextarea'));
+      });
+    }
   } else {
     $('#emptyState').hidden = true;
     $('#workspaceView').hidden = true;
   }
-  const topBtn = $('#btnTopPrimary');
-  if (topBtn) {
-    if (mode === 'planner') topBtn.textContent = '发起评审';
-    else if (mode === 'publish') topBtn.textContent = '导出 HTML';
-    else topBtn.textContent = '保存草稿';
-  }
+  updateTopPrimaryButton();
 }
 
 async function switchMode(mode) {
@@ -621,45 +644,6 @@ function renderInternalLinksBar() {
   });
 }
 
-function renderDraftAssetStrip() {
-  const d = state.detail;
-  const strip = $('#draftAssetStrip');
-  if (!d || !strip) return;
-  const slots = d.slots || [];
-  if (!slots.length) {
-    strip.hidden = true;
-    strip.innerHTML = '';
-    return;
-  }
-  const cacheBust = `?t=${Date.now()}`;
-  strip.hidden = false;
-  strip.innerHTML = [
-    ...slots.map((s) => {
-      const roleTxt = s.role === 'cover' ? '封面首图' : s.source === 'ai_svg' ? 'SVG 图表' : '正文配图';
-      const thumb = s.exists
-        ? `<img class="draft-thumb-img" src="${esc(s.url)}${cacheBust}" alt="${esc(s.alt_zh || s.file || '')}">`
-        : `<span class="draft-thumb-missing">待补图</span>`;
-      return `
-        <button type="button" class="draft-thumb-item" data-thumb-url="${s.exists ? esc(s.url + cacheBust) : ''}" data-thumb-cap="${esc((s.file || s.id || '') + (s.alt_zh ? ' · ' + s.alt_zh : ''))}" title="${s.exists ? '点击查看大图' : '点击前往配图工位上传'}">
-          ${thumb}
-          <span class="draft-thumb-meta">
-            <span class="draft-thumb-name">${esc(s.file || s.id || '')}</span>
-            <span class="draft-thumb-role">${roleTxt}${s.exists ? ` · ${fmtBytes(s.bytes)}` : ' · 缺失'}</span>
-          </span>
-        </button>`;
-    }),
-    `<button type="button" class="btn btn-ghost btn-xs" id="btnJumpToAssets" style="flex-shrink:0">管理配图 (${slots.filter((s) => s.exists).length}/${slots.length}) →</button>`,
-  ].join('');
-
-  strip.querySelectorAll('.draft-thumb-item').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (btn.dataset.thumbUrl) openLightbox(btn.dataset.thumbUrl, btn.dataset.thumbCap);
-      else switchStep('assets');
-    });
-  });
-  $('#btnJumpToAssets')?.addEventListener('click', () => switchStep('assets'));
-}
-
 function renderDraftStep() {
   const d = state.detail;
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
@@ -670,13 +654,18 @@ function renderDraftStep() {
   });
   const draft = d.drafts?.[state.draftLang] || { content: '', exists: false };
   $('#draftFilenameLabel').textContent = `draft.${state.draftLang}.md`;
-  $('#draftTextarea').value = draft.content || '';
+  const ta = $('#draftTextarea');
+  ta.value = draft.content || '';
   $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
-  $('#inpMetaTitle').value = d.state.titles?.[state.draftLang] || '';
+  const titleEl = $('#inpMetaTitle');
+  titleEl.value = d.state.titles?.[state.draftLang] || '';
   $('#inpMetaDate').value = d.state.publish_date || '';
   $('#factsContent').textContent = d.fact_sheet?.content || '尚未生成 fact-sheet.md';
   $('#copyGateBox').hidden = true;
-  renderDraftAssetStrip();
+  requestAnimationFrame(() => {
+    autoGrow(titleEl);
+    autoGrow(ta);
+  });
   renderInternalLinksBar();
 }
 
@@ -1036,11 +1025,12 @@ function switchStep(step) {
   state.activeStep = step;
   $$('.step-tab').forEach((t) => t.classList.toggle('active', t.dataset.step === step));
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
-  const topBtn = $('#btnTopPrimary');
-  if (topBtn && state.activeMode === 'articles') {
-    if (step === 'assets') topBtn.textContent = '保存配图';
-    else if (step === 'preview') topBtn.textContent = '编译验收 HTML';
-    else topBtn.textContent = '保存草稿';
+  updateTopPrimaryButton();
+  if (step === 'draft') {
+    requestAnimationFrame(() => {
+      autoGrow($('#inpMetaTitle'));
+      autoGrow($('#draftTextarea'));
+    });
   }
 }
 
@@ -1281,13 +1271,25 @@ function bindEvents() {
   $('#btnSyncRefresh').addEventListener('click', () => state.activeSlug && selectArticle(state.activeSlug));
   $('#btnCopyAgentPrompt').addEventListener('click', () => state.detail && copyText(state.detail.agent_prompt, '已复制 Agent 开工指令'));
 
-  // Step 1
+  // Step 1 (Single Continuous Paper Scroll autoGrow + single Primary CTA)
+  $('#inpMetaTitle').addEventListener('input', () => autoGrow($('#inpMetaTitle')));
+  $('#inpMetaTitle').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveMeta(); }
+  });
   $('#draftTextarea').addEventListener('input', () => {
     state.dirtyDraft = true;
-    $('#draftStatsLabel').textContent = `${$('#draftTextarea').value.length} 字符（未保存）`;
+    const ta = $('#draftTextarea');
+    $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+    autoGrow(ta);
     renderInternalLinksBar();
   });
-  $('#btnSaveDraft').addEventListener('click', saveDraft);
+  window.addEventListener('resize', () => {
+    if (state.activeMode === 'articles' && state.activeStep === 'draft') {
+      autoGrow($('#inpMetaTitle'));
+      autoGrow($('#draftTextarea'));
+    }
+  });
+  $('#btnSaveDraft')?.addEventListener('click', saveDraft);
   $('#btnSaveMeta').addEventListener('click', saveMeta);
   $('#btnCheckCopy').addEventListener('click', runCopyCheck);
   $('#btnToggleFactSheet').addEventListener('click', () => openDrawer('drawerFactSheet'));
