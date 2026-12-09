@@ -1,3 +1,6 @@
+import { initPlannerModule } from './planner.js';
+import { initPublishModule } from './publish.js';
+
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
 const state = {
@@ -6,6 +9,7 @@ const state = {
   knowledgeBases: [],
   articles: [],
   siteFilter: 'all',
+  activeMode: 'articles',
   activeSlug: null,
   detail: null,
   activeStep: 'draft',
@@ -17,6 +21,10 @@ const state = {
   dirtyDraft: false,
   pollTimer: null,
 };
+
+let plannerMod = null;
+let publishMod = null;
+const trackedJobTimers = new Map();
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -240,6 +248,9 @@ function renderEnvModal() {
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
     row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
+    row('上游选题规划 Skill (geo-topic-planner)', Boolean(h.companion_planner_installed), '七大维度核心词库、市场路由多模型评审团与一键排期建篇'),
+    row('本机评审团配置 (.geo-factory-local.json)', Boolean(h.judge_panel_configured), '可接入 Magpie 或任意 OpenAI 兼容网关；未配置时可使用「仅导出 Prompt」零 API 模式'),
+    row('下游发布 Skill (geo-cms-publisher)', Boolean(h.companion_publisher_installed), '锁定 slug 发版与线上回填复测'),
     row('check-defensive-copy CLI（可选）', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；未装也不影响编辑与打包 HTML，需要时可安装 github.com/yucben/anti-defensive-copy-skill'),
   ].join('');
   const copyBtn = $('#btnCopyNodeCmd');
@@ -265,17 +276,97 @@ function renderEnvModal() {
 }
 
 /* Articles List */
+function syncModeVisibility() {
+  const mode = state.activeMode;
+  $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  $('#plannerView').hidden = mode !== 'planner';
+  $('#publishView').hidden = mode !== 'publish';
+  if (mode === 'articles') {
+    const hasArts = state.articles.length > 0;
+    $('#emptyState').hidden = hasArts;
+    $('#workspaceView').hidden = !hasArts;
+  } else {
+    $('#emptyState').hidden = true;
+    $('#workspaceView').hidden = true;
+  }
+}
+
+async function switchMode(mode) {
+  if (!['planner', 'articles', 'publish'].includes(mode)) return;
+  state.activeMode = mode;
+  syncModeVisibility();
+  if (mode === 'planner' && plannerMod) {
+    await plannerMod.loadOverview();
+  } else if (mode === 'publish' && publishMod) {
+    await publishMod.loadOverview();
+  }
+}
+
+function renderJobBar(job) {
+  const bar = $('#jobStatusBar');
+  if (!bar || !job) return;
+  bar.hidden = false;
+  bar.classList.remove('done', 'failed');
+  if (job.status === 'done') bar.classList.add('done');
+  if (job.status === 'failed') bar.classList.add('failed');
+  $('#jobStatusLabel').textContent = job.label || job.kind;
+  $('#jobStatusElapsed').textContent = `${job.elapsed_sec ?? 0}s`;
+  $('#jobStatusStage').textContent = job.error ? `失败：${job.error}` : (job.stage || job.status);
+  const logEl = $('#jobLogTail');
+  if (logEl) {
+    const lines = job.log_tail || [];
+    logEl.hidden = lines.length === 0;
+    logEl.textContent = lines.slice(-6).join('\n');
+  }
+}
+
+function trackJob(job, onComplete) {
+  if (!job?.id) return;
+  renderJobBar(job);
+  if (job.status === 'done' || job.status === 'failed') {
+    if (onComplete) onComplete(job);
+    return;
+  }
+  if (trackedJobTimers.has(job.id)) {
+    clearInterval(trackedJobTimers.get(job.id));
+  }
+  const timer = setInterval(async () => {
+    try {
+      const res = await api(`/api/jobs/${encodeURIComponent(job.id)}`);
+      const cur = res.job;
+      renderJobBar(cur);
+      if (cur.status === 'done' || cur.status === 'failed') {
+        clearInterval(timer);
+        trackedJobTimers.delete(job.id);
+        if (onComplete) await onComplete(cur);
+      }
+    } catch {
+      clearInterval(timer);
+      trackedJobTimers.delete(job.id);
+    }
+  }, 850);
+  trackedJobTimers.set(job.id, timer);
+}
+
+async function resumeActiveJobs() {
+  try {
+    const res = await api('/api/jobs');
+    const active = (res.jobs || []).find((j) => j.status === 'queued' || j.status === 'running');
+    if (active) {
+      trackJob(active, async (doneJob) => {
+        if (state.activeMode === 'planner' && plannerMod) await plannerMod.loadOverview();
+        if (doneJob.status === 'done') toast(`${doneJob.label} 已完成`);
+      });
+    }
+  } catch { /* ignore */ }
+}
+
 async function loadArticles(selectFirstIfNone = true) {
   const data = await api('/api/articles');
   state.articles = data.articles || [];
   renderArticleList();
-  if (state.articles.length === 0) {
-    $('#emptyState').hidden = false;
-    $('#workspaceView').hidden = true;
-    return;
-  }
-  $('#emptyState').hidden = true;
-  $('#workspaceView').hidden = false;
+  syncModeVisibility();
+  if (state.articles.length === 0) return;
   if (selectFirstIfNone && (!state.activeSlug || !state.articles.some((a) => a.slug === state.activeSlug))) {
     await selectArticle(state.articles[0].slug);
   }
@@ -296,17 +387,24 @@ function renderArticleList() {
       : `<span class="score-pill muted">未评</span>`;
     const title = a.titles?.zh || a.titles?.en || a.slug;
     const siteTag = a.profile_name || a.site;
+    const pubTag = a.publish?.status === 'published' ? ' · <span style="color:var(--ok-ink);font-weight:600">已发布</span>' : '';
     return `
-      <button type="button" class="article-item ${a.slug === state.activeSlug ? 'active' : ''}" data-slug="${esc(a.slug)}">
+      <button type="button" class="article-item ${a.slug === state.activeSlug && state.activeMode === 'articles' ? 'active' : ''}" data-slug="${esc(a.slug)}">
         <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}</span>
+          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}${pubTag}</span>
           ${scoreBadge}
         </div>
       </button>`;
   }).join('');
   $$('.article-item').forEach((btn) => {
-    btn.addEventListener('click', () => selectArticle(btn.dataset.slug));
+    btn.addEventListener('click', async () => {
+      if (state.activeMode !== 'articles') {
+        state.activeMode = 'articles';
+        syncModeVisibility();
+      }
+      await selectArticle(btn.dataset.slug);
+    });
   });
 }
 
@@ -890,10 +988,13 @@ async function exportHtmlFolder() {
 /* Wire Events */
 function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
+  $$('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
   $('#selSiteFilter').addEventListener('change', (e) => {
     state.siteFilter = e.target.value;
     renderSiteKbMeta();
     renderArticleList();
+    if (state.activeMode === 'planner' && plannerMod) plannerMod.loadOverview();
+    if (state.activeMode === 'publish' && publishMod) publishMod.loadOverview();
   });
   $('#btnExportHtmlFolder')?.addEventListener('click', exportHtmlFolder);
 
@@ -1214,7 +1315,34 @@ function bindEvents() {
 
 (async function init() {
   bindEvents();
+  plannerMod = initPlannerModule({
+    $, $$, esc, api, toast, readFileAsBase64,
+    getActiveSite: () => state.siteFilter,
+    getProfiles: () => state.profiles,
+    trackJob,
+    onArticlesCreated: async (firstSlug) => {
+      await loadArticles(false);
+      if (firstSlug) {
+        state.activeMode = 'articles';
+        syncModeVisibility();
+        await selectArticle(firstSlug);
+      }
+    },
+  });
+  publishMod = initPublishModule({
+    $, esc, api, toast, copyText,
+    getActiveSite: () => state.siteFilter,
+    onOpenArticle: async (slug) => {
+      state.activeMode = 'articles';
+      syncModeVisibility();
+      await selectArticle(slug);
+    },
+    onArticleUpdated: async () => {
+      await loadArticles(false);
+    },
+  });
   await Promise.all([loadProfiles(), loadKnowledgeBases(), loadHealth()]);
   await loadArticles(true);
+  await resumeActiveJobs();
   startRevisionPoll();
 })();

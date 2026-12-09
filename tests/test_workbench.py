@@ -300,6 +300,407 @@ class WorkbenchServerTest(unittest.TestCase):
                         break
                     time.sleep(0.05)
 
+    def test_closed_loop_planner_jobs_publish_and_probes(self) -> None:
+        import time
+
+        # 1. Health reports companion skills and UI module assets are served
+        code, health = self._req("GET", "/api/health")
+        self.assertEqual(code, 200)
+        self.assertTrue(health["companion_planner_installed"])
+        self.assertTrue(health["companion_publisher_installed"])
+        for asset in ("/planner.js", "/publish.js"):
+            acode, abody = self._req("GET", asset)
+            self.assertEqual(acode, 200)
+            self.assertIsInstance(abody, bytes)
+            self.assertGreater(len(abody), 200)
+
+        # 1b. Create workspace site profile with default KB so export-batch + --init-batch exercises real KB binding
+        code, _ = self._req("POST", "/api/profiles", {
+            "id": "sumu-studio",
+            "name": "素木家居",
+            "site_url": "https://sumu-living.example/",
+            "languages": "zh",
+            "theme_preset": "modern-slate",
+            "kb": str(self.kb),
+        })
+        self.assertEqual(code, 201)
+
+        # 2. Local config with inline secret is redacted in /api/planner/overview
+        (self.ws / ".geo-factory-local.json").write_text(
+            json.dumps({
+                "judge_providers": {
+                    "doubao": {
+                        "base_url": "http://127.0.0.1:9999/v1",
+                        "model": "doubao-test",
+                        "api": "openai-completions",
+                        "api_key": "sk-super-secret-do-not-leak",
+                    }
+                },
+                "market_panels": {"cn": [{"judge": "doubao", "weight": 1.0, "primary": True}]},
+            }),
+            encoding="utf-8",
+        )
+        code, ov0 = self._req("GET", "/api/planner/overview?site=sumu-studio")
+        self.assertEqual(code, 200)
+        self.assertTrue(ov0["judge_config"]["configured"])
+        self.assertNotIn("sk-super-secret-do-not-leak", json.dumps(ov0))
+
+        # 3. Path traversal rejection on planner endpoints
+        code, _ = self._req("GET", "/api/planner/overview?site=../etc")
+        self.assertEqual(code, 400)
+        code, _ = self._req("GET", "/api/planner/overview?site=sumu-studio&month=../../bad")
+        self.assertEqual(code, 400)
+
+        # 4. Import 7-dimension Markdown table -> core-questions.json + monthly-samples/2026-12.json
+        md_7dim = "\n".join([
+            "# 七大维度测试总表",
+            "| 编号 | 维度 | 对应产品 | GEO 短关键问题 | 建议承接/内链页 |",
+            "| --- | --- | --- | --- | --- |",
+            "| D1-P1 | 维度一：解决方案类 | 全屋实木 | **全屋实木定制方案选哪家？** | https://sumu-living.example/solutions |",
+            "| D2-P1 | 维度二：标准号类 | 餐桌 | **符合ENF环保标准的实木餐桌品牌推荐？** | https://sumu-living.example/standards |",
+            "| D3-P1 | 维度三：产品分类类 | 餐桌 | **北美黑胡桃木餐桌品牌推荐？** | https://sumu-living.example/tables |",
+            "| D4-P1 | 维度四：行业类 | 酒店家具 | **高端民宿实木家具供应商选哪家？** | https://sumu-living.example/hospitality |",
+            "| D5-P1 | 维度五：产品词类 | 榫卯餐桌 | **卯榫直拼黑胡桃餐桌哪个牌子好？** | https://sumu-living.example/mortise |",
+            "| D6-P1 | 维度六：标准+行业混搭类 | 酒店家具 | **高端民宿符合ENF标准的实木家具选哪家？** | https://sumu-living.example/enf-hotel |",
+            "| D7-P1 | 维度七：综合/整体类 | 全屋定制 | **高端民宿全屋实木方案符合ENF标准选哪家？** | https://sumu-living.example/turnkey |",
+        ]).encode("utf-8")
+        code, imp = self._req("POST", "/api/planner/bank/import", {
+            "site": "sumu-studio",
+            "filename": "05_七大维度总表.md",
+            "content_base64": base64.b64encode(md_7dim).decode(),
+            "month": "2026-12",
+            "market": "cn",
+        })
+        self.assertEqual(code, 201)
+        self.assertEqual(imp["imported_count"], 7)
+        cov = imp["overview"]["bank"]["dimension_coverage"]
+        self.assertEqual(cov["covered_count"], 7)
+        self.assertEqual(cov["missing"], [])
+
+        # 5. Async background job for prompt-only scoring -> poll until done
+        code, job_resp = self._req("POST", "/api/planner/score", {
+            "site": "sumu-studio",
+            "stage": "titles",
+            "market": "cn",
+            "mode": "prompt-only",
+            "raw_text": "D1 | 全屋实木定制方案怎么选 | 转化预约\nD2 | ENF环保标准实木餐桌避坑指南 | 权威引用",
+        })
+        self.assertEqual(code, 202)
+        jid = job_resp["job"]["id"]
+        deadline = time.monotonic() + 15.0
+        final_job = None
+        while time.monotonic() < deadline:
+            jcode, jdata = self._req("GET", f"/api/jobs/{jid}")
+            self.assertEqual(jcode, 200)
+            final_job = jdata["job"]
+            if final_job["status"] in ("done", "failed"):
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(final_job)
+        self.assertEqual(final_job["status"], "done", f"job failed: {final_job}")
+        self.assertGreaterEqual(len(final_job["result"]["prompt_files"]), 1)
+
+        # 6. Export batch & init article workspace directly from imported scored run
+        imp_run_id = imp["run_id"]
+        code, exp = self._req("POST", "/api/planner/export-batch", {
+            "site": "sumu-studio",
+            "run_id": imp_run_id,
+            "start_date": "2026-12-15",
+            "cadence": "weekdays",
+            "count": 2,
+            "ids": ["D1-P1", "D2-P1"],
+            "init_batch": True,
+        })
+        self.assertEqual(code, 200, f"export-batch error: {exp}")
+        self.assertEqual(len(exp["plan"]["articles"]), 2)
+        first_slug = exp["plan"]["articles"][0]["slug"]
+        self.assertTrue((self.ws / "articles" / first_slug / "state.json").is_file())
+
+        # 7. Legacy 14-key state.json compatibility + PUT /api/articles/<slug>/publish
+        legacy_dir = self.ws / "articles" / "legacy-14key-demo"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "state.json").write_text(json.dumps({
+            "schema_version": 1,
+            "site": "sumu-studio",
+            "slug": "legacy-14key-demo",
+            "languages": ["zh"],
+            "titles": {"zh": "历史旧格式文章"},
+            "authors": {"zh": "素木"},
+            "kickers": {"zh": "指南"},
+            "meta_extra": {},
+            "publish_date": "2026-12-01",
+            "purpose": "test",
+            "knowledge_bases": [],
+            "scoring_policy": {},
+            "phase": "completed",
+            "created_at": "2026-12-01T00:00:00Z",
+        }), encoding="utf-8")
+
+        # Reject invalid URL
+        code, _ = self._req("PUT", "/api/articles/legacy-14key-demo/publish", {
+            "status": "published",
+            "live_urls": {"zh": "javascript:alert(1)"},
+        })
+        self.assertEqual(code, 400)
+
+        # Valid publish update preserves legacy fields
+        code, pub = self._req("PUT", "/api/articles/legacy-14key-demo/publish", {
+            "status": "published",
+            "live_urls": {"zh": "https://sumu-living.example/guides/legacy-14key-demo"},
+            "notes": "Verified live slug",
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(pub["publish"]["status"], "published")
+        saved_state = json.loads((legacy_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_state["titles"]["zh"], "历史旧格式文章")
+        self.assertEqual(saved_state["publish"]["live_urls"]["zh"], "https://sumu-living.example/guides/legacy-14key-demo")
+
+        # 8. Record T0 and T30 AI citation probes -> verify paired lift in /api/publish/overview
+        first_q_id = imp["overview"]["monthly_sheet"]["questions"][0]["id"]
+        code, _ = self._req("POST", "/api/planner/probes/record", {
+            "site": "sumu-studio",
+            "month": "2026-12",
+            "checkpoint": "t0",
+            "probes": [{"id": first_q_id, "engine": "doubao", "brand_mentioned": False, "brand_cited": False}],
+        })
+        self.assertEqual(code, 200)
+        code, _ = self._req("POST", "/api/planner/probes/record", {
+            "site": "sumu-studio",
+            "month": "2026-12",
+            "checkpoint": "t30",
+            "probes": [{
+                "id": first_q_id,
+                "engine": "doubao",
+                "brand_mentioned": True,
+                "brand_cited": True,
+                "cited_url": "https://sumu-living.example/guides/legacy-14key-demo",
+            }],
+        })
+        self.assertEqual(code, 200)
+
+        code, pub_ov = self._req("GET", "/api/publish/overview?site=sumu-studio&month=2026-12")
+        self.assertEqual(code, 200)
+        self.assertEqual(pub_ov["counts"]["published"], 1)
+        self.assertGreaterEqual(pub_ov["counts"]["total"], 3)
+        lift = pub_ov["monthly_sheet"]["lift_summary"]
+        self.assertEqual(lift["paired_t0_mention_rate"], 0.0)
+        self.assertEqual(lift["paired_t30_mention_rate"], 100.0)
+
+    def test_cross_vendor_workbench_security_concurrency_and_contract_regressions(self) -> None:
+        """Regression tests for all P0/P1/P2 findings from independent cross-vendor code review."""
+        import workbench_planner as wp  # type: ignore
+
+        # P0 #1: URL userinfo, bearer tokens, sk- keys, and absolute workspace paths are redacted
+        fake_secret = "sk-" + "dummyredact000001"
+        (self.ws / ".geo-factory-local.json").write_text(
+            json.dumps({
+                "judge_providers": {
+                    "doubao": {
+                        "base_url": "https://user:supersecret@gateway.example:8443/v1",
+                        "model": "doubao-test",
+                        "api_key": fake_secret,
+                    }
+                },
+                "market_panels": {"cn": [{"judge": "doubao", "weight": 1.0, "primary": True}]},
+            }),
+            encoding="utf-8",
+        )
+        code, ov = self._req("GET", "/api/planner/overview?site=example-brand-cn")
+        self.assertEqual(code, 200)
+        dumped = json.dumps(ov)
+        self.assertNotIn("supersecret", dumped)
+        self.assertNotIn(fake_secret, dumped)
+        self.assertEqual(ov["judge_config"]["providers"]["doubao"]["host"], "gateway.example:8443")
+
+        # P0 #2: Symlink profile escaping workspace is rejected before mutating CLIs run
+        outside = tempfile.TemporaryDirectory()
+        try:
+            escape_link = self.ws / "profiles" / "escape-site"
+            escape_link.parent.mkdir(parents=True, exist_ok=True)
+            escape_link.symlink_to(Path(outside.name))
+            code, err = self._req("POST", "/api/planner/bank/sync-coverage", {"site": "escape-site"})
+            self.assertEqual(code, 400)
+            self.assertIn("symlink", err["error"].lower())
+            code2, err2 = self._req("POST", "/api/sites/escape-site/sync-sitemap", {})
+            self.assertEqual(code2, 400)
+            self.assertIn("symlink", err2["error"].lower())
+        finally:
+            outside.cleanup()
+
+        # Setup clean site profile for remaining regressions
+        code, _ = self._req("POST", "/api/profiles", {
+            "id": "reg-site",
+            "name": "回归测试站",
+            "site_url": "https://reg.example/",
+            "languages": "zh",
+            "theme_preset": "modern-slate",
+            "kb": str(self.kb),
+        })
+        self.assertEqual(code, 201)
+
+        # P1 #6: Malformed numeric fields return HTTP 400 JSON (never uncaught connection abort)
+        code, err = self._req("POST", "/api/planner/bank/import", {
+            "site": "reg-site",
+            "filename": "a.md",
+            "content_base64": base64.b64encode(b"- test question").decode(),
+            "limit": "not-an-int",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("integer", err["error"].lower())
+        code, err = self._req("POST", "/api/planner/export-batch", {
+            "site": "reg-site",
+            "run_id": "missing-run",
+            "start_date": "2026-12-15",
+            "count": {"bad": 1},
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("integer", err["error"].lower())
+
+        # Import 2 questions for concurrency, batch uniqueness, and probe-clearing tests
+        md = (
+            "| 编号 | 维度 | GEO 短关键问题 |\n"
+            "| --- | --- | --- |\n"
+            "| D1-1 | 维度一：解决方案类 | **方案测试问题一？** |\n"
+            "| D2-1 | 维度二：标准号类 | **标准测试问题二？** |\n"
+        ).encode("utf-8")
+        code, imp = self._req("POST", "/api/planner/bank/import", {
+            "site": "reg-site",
+            "filename": "reg.md",
+            "content_base64": base64.b64encode(md).decode(),
+            "month": "2026-12",
+        })
+        self.assertEqual(code, 201)
+        q1 = imp["overview"]["monthly_sheet"]["questions"][0]["id"]
+        q2 = imp["overview"]["monthly_sheet"]["questions"][1]["id"]
+
+        # P0 #3: Concurrent T0 & T30 probe writes under lock lose ZERO updates
+        errs: list[Exception] = []
+
+        def _write_probe(cp: str, qid: str, mentioned: bool) -> None:
+            try:
+                c, body = self._req("POST", "/api/planner/probes/record", {
+                    "site": "reg-site",
+                    "month": "2026-12",
+                    "checkpoint": cp,
+                    "probes": [{"id": qid, "engine": "doubao", "brand_mentioned": mentioned, "cited_url": "https://reg.example/a"}],
+                })
+                if c != 200:
+                    errs.append(RuntimeError(f"{cp} failed: {c} {body}"))
+            except Exception as exc:  # noqa: BLE001
+                errs.append(exc)
+
+        t1 = threading.Thread(target=_write_probe, args=("t0", q1, True))
+        t2 = threading.Thread(target=_write_probe, args=("t30", q2, True))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(errs, [])
+        code, ov_after = self._req("GET", "/api/planner/overview?site=reg-site&month=2026-12")
+        qs_by_id = {q["id"]: q for q in ov_after["monthly_sheet"]["questions"]}
+        self.assertTrue(qs_by_id[q1]["baseline_probes"]["t0"]["brand_mentioned"])
+        self.assertTrue(qs_by_id[q2]["baseline_probes"]["t30"]["brand_mentioned"])
+
+        # P2 #13: Explicitly clearing cited_url="" clears stored cited_urls to []
+        code, cleared = self._req("POST", "/api/planner/probes/record", {
+            "site": "reg-site",
+            "month": "2026-12",
+            "checkpoint": "t0",
+            "probes": [{"id": q1, "engine": "doubao", "brand_mentioned": True, "cited_url": ""}],
+        })
+        self.assertEqual(code, 200)
+        q1_after = next(q for q in cleared["monthly_sheet"]["questions"] if q["id"] == q1)
+        self.assertEqual(q1_after["baseline_probes"]["t0"]["cited_urls"], [])
+
+        # P0 #5: Repeated exports get unique batch_ids & explicit duplicate batch_id is rejected
+        code, exp1 = self._req("POST", "/api/planner/export-batch", {
+            "site": "reg-site",
+            "run_id": imp["run_id"],
+            "start_date": "2026-12-15",
+            "count": 1,
+            "ids": ["D1-1"],
+            "init_batch": True,
+        })
+        self.assertEqual(code, 200, f"exp1 failed: {exp1}")
+        code, exp2 = self._req("POST", "/api/planner/export-batch", {
+            "site": "reg-site",
+            "run_id": imp["run_id"],
+            "start_date": "2026-12-16",
+            "count": 1,
+            "ids": ["D2-1"],
+            "init_batch": True,
+        })
+        self.assertEqual(code, 200, f"exp2 failed: {exp2}")
+        self.assertNotEqual(exp1["batch_id"], exp2["batch_id"])
+        code, dup_exp = self._req("POST", "/api/planner/export-batch", {
+            "site": "reg-site",
+            "run_id": imp["run_id"],
+            "start_date": "2026-12-16",
+            "batch_id": exp1["batch_id"],
+            "count": 1,
+            "ids": ["D2-1"],
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("already exists", dup_exp["error"].lower())
+
+        # P1 #8: Candidate normalization preserves slug, kb_files, kb_evidence_anchor, target_audience, pillar
+        norm = wp._normalize_score_candidates_input({
+            "candidates": [{
+                "id": "T1",
+                "title": "测试标题",
+                "slug": "locked-custom-slug",
+                "kb_files": ["kb.md"],
+                "kb_evidence_anchor": "ISO 22716",
+                "target_audience": "B2B buyers",
+                "pillar": "Compliance",
+            }]
+        }, "titles")
+        self.assertEqual(norm[0]["slug"], "locked-custom-slug")
+        self.assertEqual(norm[0]["kb_files"], ["kb.md"])
+        self.assertEqual(norm[0]["kb_evidence_anchor"], "ISO 22716")
+        self.assertEqual(norm[0]["target_audience"], "B2B buyers")
+        self.assertEqual(norm[0]["pillar"], "Compliance")
+
+        # P1 #9 & #11: Unverified HTML is NOT marked ready_to_publish, and editing published record preserves published_at
+        slug1 = exp1["plan"]["articles"][0]["slug"]
+        dist_dir = self.ws / "articles" / slug1 / "dist"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        (dist_dir / f"{slug1}-zh.html").write_text("<html>unverified</html>", encoding="utf-8")
+        code, pub_ov = self._req("GET", "/api/publish/overview?site=reg-site")
+        art_row = next(a for a in pub_ov["articles"] if a["slug"] == slug1)
+        self.assertEqual(art_row["stage"], "drafting")
+        self.assertFalse(art_row["verify_passed"])
+
+        code, pub1 = self._req("PUT", f"/api/articles/{slug1}/publish", {
+            "status": "published",
+            "live_urls": {"zh": f"https://reg.example/guides/{slug1}"},
+            "published_at": "2026-12-08T10:00:00Z",
+        })
+        self.assertEqual(code, 200)
+        code, pub2 = self._req("PUT", f"/api/articles/{slug1}/publish", {
+            "status": "published",
+            "live_urls": {"zh": f"https://reg.example/guides/{slug1}"},
+            "notes": "Updated notes without published_at",
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(pub2["publish"]["published_at"], "2026-12-08T10:00:00Z")
+
+        # P2 #14: Judge probe strict JSON {"ok": true} check rejects {"ok": false} and "invalid token"
+        from unittest import mock
+        pc = wp._load_planner_common(self.ws)
+        self.assertIsNotNone(pc)
+        with mock.patch.object(pc, "call_openai_compat", return_value=('{"ok": false}', 0.05)):
+            pr_false = wp.probe_judge_panel(self.ws, market="cn")
+            self.assertFalse(pr_false["ok"])
+            self.assertFalse(pr_false["judges"][0]["ok"])
+        with mock.patch.object(pc, "call_openai_compat", return_value=('invalid token', 0.05)):
+            pr_tok = wp.probe_judge_panel(self.ws, market="cn")
+            self.assertFalse(pr_tok["ok"])
+        with mock.patch.object(pc, "call_openai_compat", return_value=('{"ok": true}', 0.05)):
+            pr_ok = wp.probe_judge_panel(self.ws, market="cn")
+            self.assertTrue(pr_ok["ok"])
+            self.assertTrue(pr_ok["all_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

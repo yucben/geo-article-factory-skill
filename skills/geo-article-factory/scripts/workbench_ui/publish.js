@@ -1,0 +1,273 @@
+// Downstream Publishing Board & t0/t30 AI Citation Probe Tracker
+
+export function initPublishModule(ctx) {
+  const { $, esc, api, toast, copyText, getActiveSite, onOpenArticle, onArticleUpdated } = ctx;
+
+  const pubState = {
+    site: 'all',
+    month: '',
+    overview: null,
+    editingSlug: null,
+  };
+
+  async function loadOverview(opts = {}) {
+    const site = opts.site ?? getActiveSite() ?? 'all';
+    pubState.site = site;
+    const params = new URLSearchParams({ site });
+    if (opts.month ?? pubState.month) params.set('month', opts.month ?? pubState.month);
+    try {
+      const data = await api(`/api/publish/overview?${params.toString()}`);
+      pubState.overview = data;
+      pubState.month = data.active_month || '';
+      render();
+    } catch (e) {
+      toast(`加载发布与复测台失败：${e.message}`, true);
+    }
+  }
+
+  function render() {
+    const ov = pubState.overview;
+    if (!ov) return;
+
+    const c = ov.counts || {};
+    const mSummary = ov.monthly_sheet?.lift_summary || {};
+    const t0Rate = mSummary.t0_mention_rate != null ? `${mSummary.t0_mention_rate}%` : '—';
+    const t30Rate = mSummary.t30_mention_rate != null ? `${mSummary.t30_mention_rate}%` : '—';
+    const pairedLift = (mSummary.paired_t30_mention_rate != null && mSummary.paired_t0_mention_rate != null)
+      ? Math.round((mSummary.paired_t30_mention_rate - mSummary.paired_t0_mention_rate) * 10) / 10
+      : null;
+    const lift = pairedLift != null
+      ? `${pairedLift >= 0 ? '+' : ''}${pairedLift}pp (${mSummary.paired_count || 0} 题配对)`
+      : '待录入';
+
+    $('#publishKpiStrip').innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">草稿 / 生产中</div><div class="kpi-value">${c.drafting ?? 0}</div></div>
+      <div class="kpi-card"><div class="kpi-label">待发布（已验收）</div><div class="kpi-value" style="color:var(--warn-ink)">${c.ready_to_publish ?? 0}</div></div>
+      <div class="kpi-card"><div class="kpi-label">已发布上线</div><div class="kpi-value" style="color:var(--ok-ink)">${c.published ?? 0}</div></div>
+      <div class="kpi-card"><div class="kpi-label">AI 引用率（T0 → T+30d）</div><div class="kpi-value">${esc(t0Rate)} → ${esc(t30Rate)}</div><div class="muted small">配对净提升：${esc(lift)}</div></div>
+    `;
+
+    renderArticleBoard(ov);
+    renderProbesPanel(ov);
+  }
+
+  function renderArticleBoard(ov) {
+    const tbody = $('#publishArticlesBody');
+    if (!tbody) return;
+    const rows = ov.articles || [];
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">当前筛选下暂无文章。</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = rows.map((a) => {
+      const title = a.titles?.zh || a.titles?.en || a.slug;
+      const stageBadge = a.stage === 'published'
+        ? `<span class="badge ok">已发布</span>`
+        : (a.stage === 'ready_to_publish'
+          ? `<span class="badge warn">待发布</span>`
+          : `<span class="badge">生产中</span>`);
+      const liveLinks = Object.entries(a.publish?.live_urls || {})
+        .map(([lang, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener" class="live-link-chip">${esc(lang.toUpperCase())} ↗</a>`)
+        .join(' ');
+      const guideReady = ov.publish_guides?.[a.site]?.exists;
+      const statusHint = a.verify_passed
+        ? '已通过正式校验，可导出发布包'
+        : (a.verify_reasons?.length ? `待校验：${a.verify_reasons[0]}` : '尚未编译正式版');
+      return `<tr>
+        <td>
+          <div style="font-weight:600">${esc(title)}</div>
+          <div class="mono-meta">${esc(a.site)} · ${esc(a.slug)}</div>
+        </td>
+        <td>${stageBadge}</td>
+        <td class="mono-meta">${esc(a.publish_date || '—')}</td>
+        <td>${liveLinks || `<span class="muted small" title="${esc((a.verify_reasons || []).join('; '))}">${esc(statusHint)}</span>`}</td>
+        <td>${guideReady ? `<span class="badge ok">已备指南</span>` : `<span class="muted small">未配置</span>`}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-pub" data-slug="${esc(a.slug)}">记录上线</button>
+            <button type="button" class="btn btn-ghost btn-sm btn-copy-pub-prompt" data-slug="${esc(a.slug)}">导出发布包并复制指令</button>
+            <button type="button" class="btn btn-ghost btn-sm btn-open-art" data-slug="${esc(a.slug)}">编辑</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-open-art').forEach((btn) => {
+      btn.addEventListener('click', () => onOpenArticle && onOpenArticle(btn.dataset.slug));
+    });
+
+    tbody.querySelectorAll('.btn-copy-pub-prompt').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const a = rows.find((x) => x.slug === btn.dataset.slug);
+        if (!a) return;
+        btn.disabled = true;
+        try {
+          const exp = await api('/api/export-html-folder', {
+            method: 'POST',
+            body: JSON.stringify({ site: a.site || 'all', slug: a.slug }),
+          });
+          const prompt = [
+            `请使用 geo-cms-publisher 技能发布已验收的发布包：`,
+            `- 目标站点：${a.site}`,
+            `- 锁定 Slug：${a.slug}（严格按 publish-manifest.json 原样使用，严禁改写）`,
+            `- 发布清单（publish-manifest.json）：${exp.manifest_path}`,
+            `- 发布包目录：${exp.display_path || exp.folder}`,
+            `- 请先读取 profiles/${a.site}/publish-guide.md 核对发版方式，并在上线后返回最终线上 URL，回填至工作台。`,
+          ].join('\n');
+          await copyText(prompt, '已导出验收发布包并复制 geo-cms-publisher 指令');
+        } catch (err) {
+          toast(`无法导出发布包（请先在步骤 4 编译并校验正式版）：${err.message}`, true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    tbody.querySelectorAll('.btn-edit-pub').forEach((btn) => {
+      btn.addEventListener('click', () => openPublishModal(rows.find((x) => x.slug === btn.dataset.slug)));
+    });
+  }
+
+  function openPublishModal(article) {
+    if (!article) return;
+    pubState.editingSlug = article.slug;
+    $('#pubModalSlugLabel').textContent = `${article.site} / ${article.slug}`;
+    $('#pubStatusSelect').value = article.publish?.status || (article.dist_ready ? 'published' : 'unpublished');
+    $('#pubUrlZh').value = article.publish?.live_urls?.zh || '';
+    $('#pubUrlEn').value = article.publish?.live_urls?.en || '';
+    $('#pubUrlEnWrap').hidden = !(article.languages || []).includes('en');
+    $('#pubNotesInput').value = article.publish?.notes || '';
+    $('#modalPublishRecord').hidden = false;
+  }
+
+  async function savePublishRecord(e) {
+    e.preventDefault();
+    const slug = pubState.editingSlug;
+    if (!slug) return;
+    const live_urls = {};
+    const zh = ($('#pubUrlZh')?.value || '').trim();
+    const en = ($('#pubUrlEn')?.value || '').trim();
+    if (zh) live_urls.zh = zh;
+    if (en) live_urls.en = en;
+    try {
+      await api(`/api/articles/${encodeURIComponent(slug)}/publish`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: $('#pubStatusSelect').value,
+          live_urls,
+          notes: $('#pubNotesInput').value || '',
+          slug_verified: Object.values(live_urls).some((u) => u.includes(slug)),
+        }),
+      });
+      $('#modalPublishRecord').hidden = true;
+      toast('已保存文章发布状态与线上链接');
+      await loadOverview();
+      if (onArticleUpdated) await onArticleUpdated();
+    } catch (err) {
+      toast(`保存发布状态失败：${err.message}`, true);
+    }
+  }
+
+  function renderProbesPanel(ov) {
+    const mSel = $('#publishMonthSelect');
+    if (mSel) {
+      const months = Array.from(new Set([ov.active_month, ...(ov.months || [])].filter(Boolean)));
+      mSel.innerHTML = months.length
+        ? months.map((m) => `<option value="${esc(m)}"${m === ov.active_month ? ' selected' : ''}>${esc(m)}</option>`).join('')
+        : `<option value="">暂无月度抽样表</option>`;
+    }
+
+    const siteTag = $('#publishProbeSiteTag');
+    if (siteTag) siteTag.textContent = ov.probe_site || '—';
+
+    const tbody = $('#publishProbesBody');
+    if (!tbody) return;
+    const items = ov.monthly_sheet?.questions || [];
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">当前月份暂无月度抽样表。请先在「1 选题规划」导入核心词库或晋升候选。</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = items.map((it) => {
+      const t0 = it.baseline_probes?.t0 || null;
+      const t30 = it.baseline_probes?.t30 || null;
+      const fmtProbe = (p) => {
+        if (!p || (p.brand_mentioned == null && p.brand_cited == null)) return `<span class="muted small">未测</span>`;
+        const m = p.brand_mentioned ? '提及✓' : '未提及';
+        const c = p.brand_cited ? ' · 引用✓' : '';
+        return `<span class="badge ${p.brand_mentioned ? 'ok' : 'warn'}">${m}${c}</span>`;
+      };
+      return `<tr>
+        <td class="mono-meta">${esc(it.id)}</td>
+        <td>${it.dimension ? `<span class="badge">${esc(it.dimension)}</span>` : '—'}</td>
+        <td><strong>${esc(it.question)}</strong></td>
+        <td>${fmtProbe(t0)}</td>
+        <td>${fmtProbe(t30)}</td>
+        <td>
+          <div style="display:flex;gap:4px">
+            <button type="button" class="btn btn-ghost btn-sm btn-probe-rec" data-id="${esc(it.id)}" data-cp="t0">录 T0</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-probe-rec" data-id="${esc(it.id)}" data-cp="t30">录 T+30</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-probe-rec').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = items.find((x) => x.id === btn.dataset.id);
+        if (!it) return;
+        const cp = btn.dataset.cp;
+        const existing = it.baseline_probes?.[cp] || {};
+        $('#probeModalTitle').textContent = `录入 ${cp.toUpperCase()} AI 引用复测 · ${it.id}`;
+        $('#probeQuestionPreview').textContent = it.question;
+        $('#probeItemId').value = it.id;
+        $('#probeCheckpoint').value = cp;
+        $('#probeEngine').value = existing.engine || (ov.probe_site === 'huaxia' ? 'gpt' : 'doubao');
+        $('#probeMentioned').checked = Boolean(existing.brand_mentioned);
+        $('#probeCited').checked = Boolean(existing.brand_cited);
+        $('#probeCitedUrl').value = (existing.cited_urls || [])[0] || '';
+        $('#probeNotes').value = existing.notes || '';
+        $('#modalProbeRecord').hidden = false;
+      });
+    });
+  }
+
+  async function saveProbeRecord(e) {
+    e.preventDefault();
+    const ov = pubState.overview;
+    if (!ov?.probe_site || !ov?.active_month) return;
+    try {
+      await api('/api/planner/probes/record', {
+        method: 'POST',
+        body: JSON.stringify({
+          site: ov.probe_site,
+          month: ov.active_month,
+          checkpoint: $('#probeCheckpoint').value,
+          probes: [{
+            id: $('#probeItemId').value,
+            engine: ($('#probeEngine').value || '').trim(),
+            brand_mentioned: $('#probeMentioned').checked,
+            brand_cited: $('#probeCited').checked,
+            cited_url: ($('#probeCitedUrl').value || '').trim(),
+            notes: ($('#probeNotes').value || '').trim(),
+          }],
+        }),
+      });
+      $('#modalProbeRecord').hidden = true;
+      toast('已记录 AI 引用复测并刷新月度提升指标');
+      await loadOverview();
+    } catch (err) {
+      toast(`记录复测失败：${err.message}`, true);
+    }
+  }
+
+  $('#publishMonthSelect')?.addEventListener('change', (e) => {
+    loadOverview({ month: e.target.value });
+  });
+  $('#btnRefreshPublish')?.addEventListener('click', () => loadOverview());
+  $('#formPublishRecord')?.addEventListener('submit', savePublishRecord);
+  $('#formProbeRecord')?.addEventListener('submit', saveProbeRecord);
+
+  return { loadOverview };
+}

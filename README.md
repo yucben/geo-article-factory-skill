@@ -146,7 +146,7 @@ python3 skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-r
 npm run workbench
 ```
 
-支持顶部站点筛选与绑定知识库文件名/修改时间显示、`.md` 知识库上传、`.xlsx`/`.csv` 选题导入、Markdown 微调与 `check-defensive-copy`、拖拽配图、桌面/375px 手机真机预览，以及一键导出含 `publish-manifest.json` 的纯净发稿目录。
+- 支持三段闭环视图切换（**1 选题规划**：七大维度 D1–D7 核心词库、词库导入、市场路由评审团探活与非阻塞后台打分、一键转排期建篇；**2 文章生产**：站点筛选、知识库管理、Markdown 微调与 `check-defensive-copy`、拖拽配图、桌面/375px 手机预览；**3 发布复测**：锁定 slug 上线链接登记、导出含 `publish-manifest.json` 的纯净发布包与月度 `T0 / T+30d` AI 引用复测回填）。
 
 ---
 
@@ -178,7 +178,7 @@ geo-article-factory-skill/
 │   │       ├── verify_html.py              # 离线契约验收 + 本地 CMS 校验钩子
 │   │       ├── export_publish_bundle.py    # 导出纯净 HTML + publish-manifest.json
 │   │       ├── audit_site_links.py         # 上线后按需全站/单批验活
-│   │       ├── workbench.py & workbench_ui/  # 本地伴生工作台
+│   │       ├── workbench.py & workbench_planner.py & workbench_ui/  # 三段闭环本地伴生工作台
 │   │       └── audit_helpers.py / net_safety.py
 │   └── geo-cms-publisher/
 │       └── SKILL.md                        # 宿主无关的伴生浏览器 CMS 发稿 Skill
