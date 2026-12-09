@@ -3,6 +3,6 @@ https://github.com/yucben/geo-article-factory-skill
 (Optional recommended companion CLI: https://github.com/yucben/anti-defensive-copy-skill)
 
 Follow skills/geo-article-factory/references/installation-and-hosts.md:
-1. Install both skills/geo-article-factory and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
+1. Install skills/geo-topic-planner, skills/geo-article-factory, and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
 2. Run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` (use `python` or `py -3` on Windows if needed) to verify Python/Node, install sharp + markdown-it inside the skill folder, detect multi-vendor review & browser publishing capabilities, and initialize `.geo-factory-local.json`.
 3. Report the detected review tier, whether `check-defensive-copy` is installed, how to convert Markdown + images directly to HTML (`convert_md_to_html.py`), how to onboard my first site profile (`init_profile.py`), and launch the local workbench.

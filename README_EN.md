@@ -2,7 +2,7 @@
 
 **A generic, plug-and-play two-phase GEO article production workflow, standalone Markdown + Images to Base64 HTML converter, local workbench, and host-agnostic CMS publisher skill—cross-platform (Linux / macOS / WSL / Windows) and compatible with Claude Code, Codex, Cursor, Antigravity, WorkBuddy, OpenClaw, and any Agent Skills host.**
 
-[中文说明](README.md) · [Core SKILL.md](skills/geo-article-factory/SKILL.md) · [Companion CMS Publisher](skills/geo-cms-publisher/SKILL.md) · [Install & Host Adaptation](skills/geo-article-factory/references/installation-and-hosts.md) · [Site Profiles Guide](skills/geo-article-factory/references/site-profiles.md) · [GEO Rubric](skills/geo-article-factory/references/geo-rubric.md)
+[中文说明](README.md) · [Topic Planner SKILL.md](skills/geo-topic-planner/SKILL.md) · [Core Factory SKILL.md](skills/geo-article-factory/SKILL.md) · [CMS Publisher SKILL.md](skills/geo-cms-publisher/SKILL.md) · [Install & Host Adaptation](skills/geo-article-factory/references/installation-and-hosts.md) · [Site Profiles Guide](skills/geo-article-factory/references/site-profiles.md) · [GEO Rubric](skills/geo-article-factory/references/geo-rubric.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -10,14 +10,18 @@
 
 ## Core Capabilities
 
-Zero company-specific, industry-specific, or single-vendor host logic lives in this repository. It ships **two focused skills**:
+Zero company-specific, industry-specific, or single-vendor host logic lives in this repository. It ships **three focused skills** covering the complete **Plan → Produce → Publish** lifecycle:
 
-1. **`skills/geo-article-factory`**:
+1. **`skills/geo-topic-planner`** (Upstream GEO Topic Funnel & Market-Routed Judge Panel):
+   - **Multi-Source Seed Intake (`collect_seeds.py`)**: Merges private `knowledge-base/` headings, buyer inquiry logs, GSC/SEO CSV exports, and optional free Baidu/Google autocomplete with dual-channel EN/ZH anti-cannibalization checks.
+   - **Calibrated Scoring + Adversarial Veto (`score_candidates.py`)**: Scores ~100 GEO short questions (Top 15) and ~100 candidate titles (Monthly Top N) with anchored rubrics, 3-role adversarial veto, MMR semantic deduplication, and market-routed primary judges (Doubao for CN, GPT for Global) over any OpenAI-compatible gateway (`/chat/completions` & `/responses`) or zero-API `prompt-only`/`ingest` relay.
+   - **Durable Assets & Direct Handoff (`manage_topic_bank.py` / `export_batch_plan.py`)**: Persists `core-questions` and `monthly-samples/YYYY-MM` (with `T0`/`T+30d` citation baseline slots) in JSON/MD/CSV and exports locked-slug `batch-plan.json` directly into `init_batch.py`.
+2. **`skills/geo-article-factory`**:
    - **Self-Contained Project Folders (Zero Symlinks)**: Each website lives under `<workspace>/profiles/<site-id>/` with `profile.json`, `editorial-guide.md`, `publish-guide.md`, `sitemap-links.json`, `knowledge-base/`, `assets/asset-library.json`, and `batches/`. Private machine paths live in `<workspace>/.geo-factory-local.json`.
    - **Fast-Path Direct Converter (`convert_md_to_html.py`)**: Already have a finished `.md` file + local images? Compile directly to a verified Base64 WebP static HTML file with zero `state.json` or project setup.
    - **Two-Phase GEO Engine + Zero-404 Batch Interlinking**: Sitemap sync (`sync_sitemap.py`), cluster planning (`init_batch.py` with `same_day_mesh` vs `staggered_dag`), deterministic pre-review lint (`pre_review_lint.py`), multi-vendor blind scoring with SHA-256 anti-stale locks (`run_panel_review.py`), deterministic asset CLI (`asset_tool.mjs`), Base64 WebP HTML build (`build_html.mjs`), contract gate (`verify_html.py`), publish bundler (`export_publish_bundle.py`), and on-demand live audit (`audit_site_links.py`).
    - **One-Command Environment Probe (`doctor.py`)**: Detects OS/WSL, Python/Node versions, `sharp` + `markdown-it` readiness, `check-defensive-copy`, multi-vendor review tier, and available browser drivers—plus `--install-deps --write-local` for zero-guesswork setup.
-2. **`skills/geo-cms-publisher`**:
+3. **`skills/geo-cms-publisher`**:
    - Reads verified `<bundle-dir>/publish-manifest.json` + `.html` files and uploads/publishes verbatim `title`, `slug`, `publish_date`, and `lang` into any CMS backend.
    - Host-agnostic browser driver selection: Playwright MCP, Chrome DevTools MCP, host built-in browser, `ego-browser`, or guided manual fallback. Never hardcodes credentials and never blocks on immediate live HTTP polling.
 
@@ -82,7 +86,7 @@ https://github.com/yucben/geo-article-factory-skill
 (Optional recommended companion CLI: https://github.com/yucben/anti-defensive-copy-skill)
 
 Follow skills/geo-article-factory/references/installation-and-hosts.md:
-1. Install both skills/geo-article-factory and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
+1. Install skills/geo-topic-planner, skills/geo-article-factory, and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
 2. Run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` (use `python` or `py -3` on Windows if needed) to verify Python/Node, install sharp + markdown-it inside the skill folder, detect multi-vendor review & browser publishing capabilities, and initialize `.geo-factory-local.json`.
 3. Report the detected review tier, whether `check-defensive-copy` is installed, how to convert Markdown + images directly to HTML (`convert_md_to_html.py`), how to onboard my first site profile (`init_profile.py`), and launch the local workbench.
 ```

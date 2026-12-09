@@ -2,7 +2,7 @@
 
 **从任意项目知识库 Markdown（或已有成品 `.md` + 本地配图）到单文件 Base64 自包含静态 HTML —— 跨 Windows / macOS / Linux，适配 Claude Code / Codex / Cursor / Antigravity / WorkBuddy / OpenClaw 的即插即用 Agent Skill**
 
-[English README](README_EN.md) · [Skill 主规范](skills/geo-article-factory/SKILL.md) · [伴生 CMS 发稿 Skill](skills/geo-cms-publisher/SKILL.md) · [安装与多宿主适配](skills/geo-article-factory/references/installation-and-hosts.md) · [站点配置规范](skills/geo-article-factory/references/site-profiles.md) · [中文安装提示词](prompts/install-and-adapt-prompt-zh.txt) · [中文写作提示词](prompts/quick-prompt-zh.txt) · [评分量表](skills/geo-article-factory/references/geo-rubric.md)
+[English README](README_EN.md) · [上游选题 Skill](skills/geo-topic-planner/SKILL.md) · [生产主规范](skills/geo-article-factory/SKILL.md) · [CMS 发稿 Skill](skills/geo-cms-publisher/SKILL.md) · [安装与多宿主适配](skills/geo-article-factory/references/installation-and-hosts.md) · [站点配置规范](skills/geo-article-factory/references/site-profiles.md) · [中文安装提示词](prompts/install-and-adapt-prompt-zh.txt) · [中文写作提示词](prompts/quick-prompt-zh.txt) · [评分量表](skills/geo-article-factory/references/geo-rubric.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -10,14 +10,18 @@
 
 ## 核心特性
 
-本仓库不含任何绑定特定公司、行业或单一 Agent 宿主的写死逻辑，由 **两个高内聚 Skill** 组成：
+本仓库不含任何绑定特定公司、行业或单一 Agent 宿主的写死逻辑，由 **三个高内聚 Skill** 组成完整闭环（**选题规划 → 生产编译 → CMS 发稿**）：
 
-1. **`skills/geo-article-factory`**（核心生产 + 独立转换 + 本地工作台）：
+1. **`skills/geo-topic-planner`**（上游 GEO 选题规划、核心词库与市场路由评审团）：
+   - **多源种子归集（`collect_seeds.py`）**：合并站点 `knowledge-base/`、业务询盘原话、GSC/5118/Ahrefs CSV 与免费百度/Google 下拉联想，自动前置双通道中英文防撞题检测与知识库证据核验。
+   - **四步漏斗 + 三角色对抗否决（`score_candidates.py`）**：对 ~100 个自然语言 GEO 短问和 ~100 个候选标题执行分批锚点 100 分评审 + 三角色一票否决（买单决策者 / AI 搜索架构师 / 合规证据官）+ MMR 语义去重；按市场路由目标引擎主裁判（国内主评豆包、海外主评 GPT），原生支持本地 OpenAI 兼容反代网关（同时兼容 `/chat/completions` 与 `/responses`）与零 API `prompt-only`/`ingest` 兜底。
+   - **长期资产沉淀 + 一键进产线（`manage_topic_bank.py` / `export_batch_plan.py`）**：沉淀 `core-questions.{json,md,csv}` 与带 `T0 / T+30d` 引用率复测位的 `monthly-samples/YYYY-MM.{json,md,csv}`，并一键导出锁 slug、零撞题的 `batch-plan.json` 直接喂给 `init_batch.py`。
+2. **`skills/geo-article-factory`**（核心生产 + 独立转换 + 本地工作台）：
    - **独立项目文件夹架构（零软链）**：每个网站在 `<workspace>/profiles/<site-id>/` 下自成一体，包含 `profile.json`、`editorial-guide.md`、`publish-guide.md`、`sitemap-links.json`、`knowledge-base/`、`assets/asset-library.json` 与 `batches/`；机器私有的 CMS 校验路径放在 `<workspace>/.geo-factory-local.json`。
    - **Fast-Path 直转模式（零初始化）**：已有写好的 `.md` + 本地图片，直接运行 `convert_md_to_html.py` 一键生成 Base64 WebP 静态 HTML 并过契约验收，无需建 `state.json` 或站点配置。
    - **两阶段 GEO 生产 + 零 404 批量互链**：支持 `sync_sitemap.py` 自动同步线上内链、`init_batch.py` 自动区分同日互链（`same_day_mesh`）与错日防 404（`staggered_dag`）、`pre_review_lint.py` 盲评前确定性预检、跨厂商盲评 + SHA-256 防改稿过时门禁，以及 `asset_tool.mjs` 统一图片与 SVG 处理。
    - **跨平台单命令自检（`doctor.py`）**：自动识别 Windows / macOS / Linux / WSL、Python / Node 版本、`sharp` / `markdown-it` 安装状态、可用盲评层级与浏览器驱动，并支持 `--install-deps --write-local` 一键就绪。
-2. **`skills/geo-cms-publisher`**（宿主无关的伴生 CMS 发稿 Skill）：
+3. **`skills/geo-cms-publisher`**（宿主无关的伴生 CMS 发稿 Skill）：
    - 读取 `export_publish_bundle.py` 或工作台导出的 `publish-manifest.json` + `.html`，按 `slug`/`publish_date`/`title`/`lang` 原样锁定防漂移；
    - 自动适配当前宿主可用的任意浏览器驱动（Playwright MCP / Chrome DevTools MCP / 宿主内置浏览器 / `ego-browser` / 人工粘贴引导），不绑定特定私有浏览器工具，且不强制上线后立即轮询。
 
@@ -92,7 +96,7 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
 
 请按仓库内 skills/geo-article-factory/references/installation-and-hosts.md 自动完成：
-1. 将 skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
+1. 将 skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
 2. 运行 doctor.py（python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local，Windows 若无 python3 用 python 或 py -3）自动检查 Python/Node、在 skill 目录内安装 sharp 和 markdown-it，并探测你当前环境实际可用的多厂商盲评与浏览器发稿能力，写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
 3. 验证通过后，告诉我已启用的盲评适配模式、如何直接把已有 MD+图片转成 HTML（convert_md_to_html.py）、如何用 3 分钟新建站点 Profile（init_profile.py），以及启动本地小工作台的命令。
 ```

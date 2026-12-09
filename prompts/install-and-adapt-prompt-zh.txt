@@ -2,6 +2,6 @@
 并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
 
 请按仓库内 skills/geo-article-factory/references/installation-and-hosts.md 自动完成：
-1. 将 skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
+1. 将 skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
 2. 运行 doctor.py（python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local，Windows 若无 python3 用 python 或 py -3）自动检查 Python/Node、在 skill 目录内安装 sharp 和 markdown-it，并探测你当前环境实际可用的多厂商盲评与浏览器发稿能力，写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
 3. 验证通过后，告诉我已启用的盲评适配模式、如何直接把已有 MD+图片转成 HTML（convert_md_to_html.py）、如何用 3 分钟新建站点 Profile（init_profile.py），以及启动本地小工作台的命令。

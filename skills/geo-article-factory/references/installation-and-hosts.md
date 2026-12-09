@@ -29,7 +29,7 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 Then run `doctor.py --workspace . --install-deps --write-local` once to install `sharp` + `markdown-it` inside the plugin's skill folder.
 
 ### Option 3: Manual Copy / Copy-Paste Prompt (WorkBuddy, Cindy, Fresh Machine, Zero-Terminal Users)
-Copy `skills/geo-article-factory` and `skills/geo-cms-publisher` as real folders (no symlinks) into your host's skills directory (e.g., `.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, or `.codex/skills/`), then run:
+Copy `skills/geo-topic-planner`, `skills/geo-article-factory`, and `skills/geo-cms-publisher` as real folders (no symlinks) into your host's skills directory (e.g., `.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, or `.codex/skills/`), then run:
 ```bash
 python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 ```
@@ -78,7 +78,7 @@ Keep private machine paths (local CMS validators and default HTML export directo
 并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
 
 请按仓库内 skills/geo-article-factory/references/installation-and-hosts.md 自动完成：
-1. 将 skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
+1. 将 skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
 2. 运行 doctor.py（python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local，Windows 若无 python3 用 python 或 py -3）自动检查 Python/Node、安装 sharp 与 markdown-it，并探测你当前环境实际可用的多厂商盲评与浏览器发稿能力，写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
 3. 验证通过后，告诉我已启用的盲评适配模式、如何直接把已有 MD+图片转成 HTML（convert_md_to_html.py）、如何为新项目建档（init_profile.py）以及如何打开本地工作台。
 ```
@@ -91,7 +91,7 @@ https://github.com/yucben/geo-article-factory-skill
 (Optional recommended companion CLI: https://github.com/yucben/anti-defensive-copy-skill)
 
 Follow skills/geo-article-factory/references/installation-and-hosts.md:
-1. Install both skills/geo-article-factory and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
+1. Install skills/geo-topic-planner, skills/geo-article-factory, and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
 2. Run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` (use `python` or `py -3` on Windows if needed) to verify Python/Node, install sharp + markdown-it inside the skill folder, detect multi-vendor review & browser publishing capabilities, and initialize `.geo-factory-local.json`.
 3. Report the detected review tier, whether `check-defensive-copy` is installed, how to convert Markdown + images directly to HTML (`convert_md_to_html.py`), how to onboard my first site profile (`init_profile.py`), and launch the local workbench.
 ```

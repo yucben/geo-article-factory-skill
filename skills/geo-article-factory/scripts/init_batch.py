@@ -104,13 +104,20 @@ def main() -> int:
         if not slug or not pub_date or not str(it.get("title") or "").strip():
             print(f"ERROR: Each batch item requires 'slug', 'title', and 'date': {it}", file=sys.stderr)
             return 2
+        raw_kb = it.get("kb")
+        if isinstance(raw_kb, list):
+            kb_list = [str(x).strip() for x in raw_kb if str(x).strip()]
+        elif isinstance(raw_kb, str) and raw_kb.strip():
+            kb_list = [raw_kb.strip()]
+        else:
+            kb_list = []
         article_records.append({
             "slug": slug,
             "date": pub_date,
             "title": str(it["title"]).strip(),
             "en_title": str(it.get("en_title") or "").strip(),
             "purpose": str(it.get("purpose") or "GEO authority article").strip(),
-            "kb": str(it.get("kb") or "").strip(),
+            "kb": kb_list,
             "urls": _build_article_urls(slug, langs, templates),
         })
 
@@ -189,7 +196,8 @@ def main() -> int:
         if rec["en_title"]:
             cmd.extend(["--en-title", rec["en_title"]])
         if rec["kb"]:
-            cmd.extend(["--kb", rec["kb"]])
+            for kb_item in rec["kb"]:
+                cmd.extend(["--kb", kb_item])
         if args.force:
             cmd.append("--force")
         proc = run_utf8(cmd)

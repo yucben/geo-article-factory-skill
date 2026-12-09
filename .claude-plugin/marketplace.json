@@ -7,7 +7,7 @@
     {
       "name": "geo-article-factory",
       "source": "./",
-      "description": "Generic profile-driven GEO article production engine, standalone Markdown + Images to Base64 HTML converter, and host-agnostic CMS publisher skill."
+      "description": "End-to-end 3-skill GEO content suite: upstream topic planner & market-routed judge panel, profile-driven GEO article production engine + MD-to-Base64-HTML converter, and host-agnostic CMS publisher."
     }
   ]
 }

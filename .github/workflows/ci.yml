@@ -33,7 +33,7 @@ jobs:
       - name: Syntax check all Python and Node scripts
         shell: bash
         run: |
-          node scripts/run_py.mjs -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for p in sorted(pathlib.Path('skills/geo-article-factory/scripts').glob('*.py')) + sorted(pathlib.Path('tests').glob('*.py'))]"
+          node scripts/run_py.mjs -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for p in sorted(pathlib.Path('skills').glob('*/scripts/*.py')) + sorted(pathlib.Path('tests').glob('*.py'))]"
           for f in skills/geo-article-factory/scripts/*.mjs skills/geo-article-factory/scripts/workbench_ui/app.js scripts/run_py.mjs; do
             node --check "$f"
           done

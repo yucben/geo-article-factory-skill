@@ -118,6 +118,7 @@ def diagnose(workspace: Path) -> dict:
     install_cmd = f'npm --prefix "{SKILL_DIR}" install --no-audit --no-fund'
 
     review = _detect_review_tier(home)
+    companion_planner = SKILL_DIR.parent / "geo-topic-planner" / "SKILL.md"
     companion_publisher = SKILL_DIR.parent / "geo-cms-publisher" / "SKILL.md"
 
     next_actions: list[str] = []
@@ -136,6 +137,7 @@ def diagnose(workspace: Path) -> dict:
         "is_wsl": _is_wsl(),
         "skill_dir": str(SKILL_DIR),
         "workspace": str(ws),
+        "companion_planner_installed": companion_planner.is_file(),
         "companion_publisher_installed": companion_publisher.is_file(),
         "python": {
             "executable": sys.executable,

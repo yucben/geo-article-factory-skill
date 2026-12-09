@@ -27,7 +27,7 @@ import verify_html  # noqa: E402
 class RepoHygieneAndCompatTests(unittest.TestCase):
     def test_agentskills_frontmatter_contract(self) -> None:
         skill_files = sorted(SKILLS_ROOT.glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(skill_files), 2)
+        self.assertGreaterEqual(len(skill_files), 3)
         for sf in skill_files:
             txt = sf.read_text(encoding="utf-8")
             m = re.match(r"^---\n(.*?)\n---\n", txt, re.S)
@@ -72,6 +72,10 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         self.assertTrue(market.get("plugins"))
         self.assertEqual(market["plugins"][0].get("name"), "geo-article-factory")
 
+        # .geo-factory-local.json (which may hold private hooks/judge endpoints) must be gitignored
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn(".geo-factory-local.json", gitignore)
+
     def test_docs_links_and_prompts_not_stale(self) -> None:
         docs = [
             REPO_ROOT / "README.md",
@@ -84,6 +88,10 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             GEO_SKILL / "references" / "geo-rubric.md",
             GEO_SKILL / "references" / "visuals-and-svg.md",
             SKILLS_ROOT / "geo-cms-publisher" / "SKILL.md",
+            SKILLS_ROOT / "geo-topic-planner" / "SKILL.md",
+            SKILLS_ROOT / "geo-topic-planner" / "references" / "seven-dimensions.md",
+            SKILLS_ROOT / "geo-topic-planner" / "references" / "scoring-rubrics.md",
+            SKILLS_ROOT / "geo-topic-planner" / "references" / "gateway-and-providers.md",
         ]
         skill_md = (GEO_SKILL / "SKILL.md").read_text(encoding="utf-8")
         for f in docs:
@@ -226,7 +234,7 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
 
     def test_python_39_to_311_fstring_compatibility(self) -> None:
         """Guard against PEP 701 backslashes inside f-string expressions (SyntaxError on Python < 3.12)."""
-        py_files = sorted(SCRIPTS.glob("*.py")) + sorted((REPO_ROOT / "tests").glob("*.py"))
+        py_files = sorted(SKILLS_ROOT.glob("*/scripts/*.py")) + sorted((REPO_ROOT / "tests").glob("*.py"))
         for pf in py_files:
             src = pf.read_text(encoding="utf-8")
             tree = ast.parse(src, filename=str(pf))
