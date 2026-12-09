@@ -25,6 +25,53 @@ const state = {
 let plannerMod = null;
 let publishMod = null;
 const trackedJobTimers = new Map();
+let linksSearchQuery = '';
+let cmdIndex = 0;
+
+/* Shared Paper Drawers, Lightbox, Popovers & Instant ⌘K Command Palette */
+function closeAllPopovers() {
+  $$('.paper-popover').forEach((p) => { p.hidden = true; });
+  $$('[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+
+function closeAllDrawers() {
+  $$('.paper-drawer').forEach((d) => { d.hidden = true; });
+  const bd = $('#drawerBackdrop');
+  if (bd) bd.hidden = true;
+}
+
+function openDrawer(drawerId) {
+  closeAllPopovers();
+  closeAllDrawers();
+  const el = $(`#${drawerId}`);
+  const bd = $('#drawerBackdrop');
+  if (!el) return;
+  if (bd) bd.hidden = false;
+  el.hidden = false;
+}
+
+function openLightbox(url, caption = '') {
+  const lb = $('#imageLightbox');
+  const img = $('#lightboxImg');
+  const cap = $('#lightboxCaption');
+  if (!lb || !img) return;
+  img.src = url;
+  img.alt = caption;
+  if (cap) cap.textContent = caption || url;
+  lb.hidden = false;
+}
+
+function closeLightbox() {
+  const lb = $('#imageLightbox');
+  if (lb) lb.hidden = true;
+  const img = $('#lightboxImg');
+  if (img) img.removeAttribute('src');
+}
+
+function closeCmdPalette() {
+  const bd = $('#cmdBackdrop');
+  if (bd) bd.hidden = true;
+}
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -118,11 +165,19 @@ async function loadHealth() {
   try {
     state.health = await api('/api/health');
     const ok = state.health.node_available && state.health.sharp_ok && state.health.markdown_it_ok;
-    $('#envStatusTrigger').textContent = ok
-      ? `环境就绪 · ${state.health.profiles_count} 个站点 · ${state.health.articles_count} 篇`
-      : '部分依赖未装 · 点此查看';
+    const txt = $('#envStatusText');
+    const dot = $('#envStatusDot');
+    if (txt) {
+      txt.textContent = ok
+        ? `${state.health.profiles_count} 站点 · ${state.health.articles_count} 篇`
+        : '环境缺失';
+    }
+    if (dot) dot.className = `status-dot ${ok ? 'dot-ok' : 'dot-warn'}`;
   } catch {
-    $('#envStatusTrigger').textContent = '连接异常';
+    const txt = $('#envStatusText');
+    const dot = $('#envStatusDot');
+    if (txt) txt.textContent = '连接异常';
+    if (dot) dot.className = 'status-dot dot-err';
   }
 }
 
@@ -138,6 +193,131 @@ async function loadKnowledgeBases() {
   renderKbSelects();
 }
 
+function renderSitePickerMenu() {
+  const labelEl = $('#sitePickerLabel');
+  const menuEl = $('#sitePickerPopover');
+  if (!labelEl || !menuEl) return;
+
+  const cur = state.siteFilter || 'all';
+  if (cur === 'all') {
+    labelEl.textContent = `全部站点 (${state.profiles.length})`;
+  } else {
+    const p = profileById(cur);
+    labelEl.textContent = p ? p.name : cur;
+  }
+
+  const workspaceSites = state.profiles.filter((p) => p._meta?.scope === 'workspace');
+  const exampleSites = state.profiles.filter((p) => p._meta?.scope !== 'workspace');
+
+  const renderOpt = (p) => {
+    const selected = p.id === cur;
+    const langs = (p.languages || ['zh']).join(' / ').toUpperCase();
+    const count = state.articles.filter((a) => a.site === p.id).length;
+    return `
+      <button type="button" class="site-option${selected ? ' selected' : ''}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-site-val="${esc(p.id)}">
+        <span class="site-option-main">
+          <span class="site-option-name">${esc(p.name)}</span>
+          <span class="site-option-sub">${esc(p.id)} · ${langs}${count ? ` · ${count} 篇` : ''}</span>
+        </span>
+        <span class="site-option-check">${selected ? '✓' : ''}</span>
+      </button>`;
+  };
+
+  menuEl.innerHTML = [
+    `<button type="button" class="site-option${cur === 'all' ? ' selected' : ''}" role="option" aria-selected="${cur === 'all' ? 'true' : 'false'}" data-site-val="all">
+      <span class="site-option-main">
+        <span class="site-option-name">全部站点</span>
+        <span class="site-option-sub">${state.profiles.length} 个站点 · ${state.articles.length} 篇文章</span>
+      </span>
+      <span class="site-option-check">${cur === 'all' ? '✓' : ''}</span>
+    </button>`,
+    workspaceSites.length ? `<div class="popover-sep"></div><div class="picker-group-label">工作区站点</div>${workspaceSites.map(renderOpt).join('')}` : '',
+    exampleSites.length ? `<div class="popover-sep"></div><div class="picker-group-label">内置示例</div>${exampleSites.map(renderOpt).join('')}` : '',
+    `<div class="popover-sep"></div>
+     <button type="button" class="popover-item" id="btnSitePickerNew">+ 新建站点 Profile</button>`,
+  ].join('');
+
+  menuEl.querySelectorAll('[data-site-val]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.siteVal;
+      closeAllPopovers();
+      const sel = $('#selSiteFilter');
+      if (sel) {
+        sel.value = val;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+  });
+  $('#btnSitePickerNew')?.addEventListener('click', () => {
+    closeAllPopovers();
+    $('#btnNewProfile')?.click();
+  });
+}
+
+function enhancePaperSelects() {
+  const chevron = '<svg class="chevron-svg" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  $$('select.paper-select-enhanced').forEach((sel) => {
+    if (sel.dataset.enhanced === '1') return;
+    sel.dataset.enhanced = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'popover-wrap paper-select-wrap';
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.hidden = true;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'paper-select-trigger';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.innerHTML = `<span class="paper-select-text">—</span>${chevron}`;
+    wrap.appendChild(btn);
+
+    const menu = document.createElement('div');
+    menu.className = 'paper-popover paper-select-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    wrap.appendChild(menu);
+
+    const sync = () => {
+      const opts = Array.from(sel.options);
+      const active = opts.find((o) => o.value === sel.value) || opts[0];
+      btn.querySelector('.paper-select-text').textContent = active ? active.textContent : '—';
+      menu.innerHTML = opts.map((o) => {
+        const isSel = o.value === sel.value;
+        return `<button type="button" class="paper-select-opt${isSel ? ' selected' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-opt-val="${esc(o.value)}">
+          <span>${esc(o.textContent)}</span>
+          <span class="site-option-check">${isSel ? '✓' : ''}</span>
+        </button>`;
+      }).join('');
+      menu.querySelectorAll('[data-opt-val]').forEach((item) => {
+        item.addEventListener('click', () => {
+          sel.value = item.dataset.optVal;
+          closeAllPopovers();
+          sync();
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      });
+    };
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      closeAllPopovers();
+      if (willOpen) {
+        sync();
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    sel.addEventListener('change', sync);
+    const mo = new MutationObserver(sync);
+    mo.observe(sel, { childList: true, subtree: true, attributes: true });
+    sync();
+  });
+}
+
 function renderProfileSelectors() {
   const filterSel = $('#selSiteFilter');
   const prevFilter = state.siteFilter;
@@ -146,6 +326,8 @@ function renderProfileSelectors() {
     ...state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`),
   ].join('');
   filterSel.value = state.profiles.some((p) => p.id === prevFilter) ? prevFilter : 'all';
+  state.siteFilter = filterSel.value;
+  renderSitePickerMenu();
   renderSiteKbMeta();
 
   const newSiteSel = $('#newSite');
@@ -276,19 +458,49 @@ function renderEnvModal() {
 }
 
 /* Articles List */
+function autoGrow(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+function updateTopPrimaryButton() {
+  const topBtn = $('#btnTopPrimary');
+  if (!topBtn) return;
+  if (state.activeMode === 'planner') {
+    topBtn.textContent = '发起评审';
+  } else if (state.activeMode === 'publish') {
+    topBtn.textContent = '导出 HTML';
+  } else if (state.activeStep === 'assets') {
+    topBtn.textContent = '保存配图';
+  } else if (state.activeStep === 'preview') {
+    topBtn.textContent = '编译验收 HTML';
+  } else {
+    topBtn.innerHTML = '保存草稿 <kbd class="kbd kbd-inv">⌘S</kbd>';
+  }
+}
+
 function syncModeVisibility() {
   const mode = state.activeMode;
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
   $('#plannerView').hidden = mode !== 'planner';
+  $('#articlesView').hidden = mode !== 'articles';
   $('#publishView').hidden = mode !== 'publish';
   if (mode === 'articles') {
     const hasArts = state.articles.length > 0;
     $('#emptyState').hidden = hasArts;
     $('#workspaceView').hidden = !hasArts;
+    if (hasArts && state.activeStep === 'draft') {
+      requestAnimationFrame(() => {
+        autoGrow($('#inpMetaTitle'));
+        autoGrow($('#draftTextarea'));
+      });
+    }
   } else {
     $('#emptyState').hidden = true;
     $('#workspaceView').hidden = true;
   }
+  updateTopPrimaryButton();
 }
 
 async function switchMode(mode) {
@@ -364,6 +576,7 @@ async function resumeActiveJobs() {
 async function loadArticles(selectFirstIfNone = true) {
   const data = await api('/api/articles');
   state.articles = data.articles || [];
+  renderSitePickerMenu();
   renderArticleList();
   syncModeVisibility();
   if (state.articles.length === 0) return;
@@ -375,6 +588,8 @@ async function loadArticles(selectFirstIfNone = true) {
 function renderArticleList() {
   const list = $('#articleList');
   const filtered = state.articles.filter((a) => state.siteFilter === 'all' || a.site === state.siteFilter);
+  const cntEl = $('#articleQueueCount');
+  if (cntEl) cntEl.textContent = String(filtered.length);
   if (!filtered.length) {
     list.innerHTML = `<p class="muted small" style="padding:12px 6px">该站点筛选下暂无文章。</p>`;
     return;
@@ -444,19 +659,19 @@ function renderWorkspace() {
   const prof = d.profile || profileById(st.profile_id || st.site);
 
   const siteBadge = $('#hdrSiteBadge');
-  siteBadge.textContent = prof?.name || st.profile_name || st.site;
-  siteBadge.className = 'badge accent';
-  if (prof?.theme?.tint && prof?.theme?.ink) {
-    siteBadge.style.background = prof.theme.tint;
-    siteBadge.style.color = prof.theme.ink;
-  } else {
+  if (siteBadge) {
+    siteBadge.textContent = prof?.name || st.profile_name || st.site;
+    siteBadge.className = 'status-text';
     siteBadge.style.background = '';
     siteBadge.style.color = '';
   }
 
   const pBadge = $('#hdrPhaseBadge');
-  pBadge.textContent = phaseLabel(st.phase);
-  pBadge.className = `badge ${st.phase === 'completed' ? 'ok' : 'warn'}`;
+  if (pBadge) {
+    const dotCls = st.phase === 'completed' ? 'dot-ok' : 'dot-warn';
+    pBadge.className = 'status-text';
+    pBadge.innerHTML = `<span class="status-dot ${dotCls}"></span>${esc(phaseLabel(st.phase))}`;
+  }
   $('#hdrDate').textContent = st.publish_date || '';
   $('#hdrTitle').textContent = st.titles?.zh || st.titles?.en || d.slug;
 
@@ -510,11 +725,13 @@ function insertLinkAtCursor(url) {
 function renderInternalLinksBar() {
   const d = state.detail;
   const bar = $('#internalLinksBar');
+  const countEl = $('#linksCountInline');
   if (!d || !bar) return;
   const prof = d.profile || profileById(d.state?.profile_id || d.state?.site);
   const allowed = prof?.verified_links || [];
   if (!allowed.length) {
-    bar.hidden = true;
+    if (countEl) countEl.textContent = '0/0';
+    bar.innerHTML = `<p class="muted small">当前站点未配置白名单内链，可在「01 选题规划 → 词库操作 → 同步 Sitemap」拉取。</p>`;
     return;
   }
   const md = $('#draftTextarea')?.value || '';
@@ -524,32 +741,32 @@ function renderInternalLinksBar() {
   const usedSet = new Set(usedVerified);
   const unverified = [...new Set(found.filter((u) => !allowedSet.has(u)))];
 
-  const countBadgeClass = usedVerified.length >= 3 ? 'ok' : 'warn';
-  const countTip = usedVerified.length >= 3
-    ? `已插白名单内链 ${usedVerified.length} 处（覆盖 ${usedSet.size}/${allowed.length} 个页面）`
-    : `已插白名单内链 ${usedVerified.length} 处（建议正文穿插 3–6 处强化论据）`;
-  const unverifiedHtml = unverified.length
-    ? `<span class="badge err" title="${esc(unverified.join(', '))}">含 ${unverified.length} 条非白名单链接</span>`
-    : '';
+  if (countEl) countEl.textContent = `${usedSet.size}/${allowed.length}`;
 
   let primaryHost = '';
   try { primaryHost = prof?.site_url ? new URL(prof.site_url).hostname : ''; } catch {}
-  const pills = allowed.map((u, idx) => {
-    const isUsed = usedSet.has(u);
-    return `<button type="button" class="link-pill ${isUsed ? 'used' : ''}" data-link-idx="${idx}" title="点击在光标处插入 ${esc(u)}">${isUsed ? '✓ ' : '+ '}${esc(shortUrlLabel(u, primaryHost))}</button>`;
-  }).join('');
+  const kw = linksSearchQuery.trim().toLowerCase();
+  const indexed = allowed
+    .map((u, idx) => ({ u, idx, label: shortUrlLabel(u, primaryHost), isUsed: usedSet.has(u) }))
+    .filter((item) => !kw || item.label.toLowerCase().includes(kw) || item.u.toLowerCase().includes(kw));
 
-  bar.hidden = false;
-  bar.innerHTML = `
-    <div class="links-bar-head">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>内链论据助手</strong>
-        <span class="badge ${countBadgeClass}">${esc(countTip)}</span>
-        ${unverifiedHtml}
-      </div>
-      <span class="muted small">点击下方白名单路径，在光标处一键插入 Markdown 内链</span>
+  const unverifiedHtml = unverified.length
+    ? `<span class="badge err" title="${esc(unverified.join(', '))}">含 ${unverified.length} 条非白名单</span>`
+    : '';
+
+  const rowsHtml = indexed.slice(0, 80).map((item) => `
+    <div class="link-drawer-row">
+      <span class="link-drawer-path${item.isUsed ? ' used' : ''}" title="${esc(item.u)}">${item.isUsed ? '✓ ' : '+ '}${esc(item.label)}</span>
+      <button type="button" class="btn btn-quiet btn-xs link-pill" data-link-idx="${item.idx}">插入</button>
     </div>
-    <div class="links-pill-wrap">${pills}</div>`;
+  `).join('');
+
+  bar.innerHTML = `
+    <div class="link-drawer-summary">
+      <span>已插 ${usedVerified.length} 处 · 覆盖 ${usedSet.size}/${allowed.length} 页${kw ? `（筛选出 ${indexed.length} 条）` : ''}</span>
+      ${unverifiedHtml}
+    </div>
+    ${rowsHtml || '<p class="muted small" style="padding:12px 0">无匹配白名单路径</p>'}`;
   bar.querySelectorAll('.link-pill').forEach((btn) => {
     btn.addEventListener('click', () => insertLinkAtCursor(allowed[Number(btn.dataset.linkIdx)]));
   });
@@ -565,12 +782,18 @@ function renderDraftStep() {
   });
   const draft = d.drafts?.[state.draftLang] || { content: '', exists: false };
   $('#draftFilenameLabel').textContent = `draft.${state.draftLang}.md`;
-  $('#draftTextarea').value = draft.content || '';
+  const ta = $('#draftTextarea');
+  ta.value = draft.content || '';
   $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
-  $('#inpMetaTitle').value = d.state.titles?.[state.draftLang] || '';
+  const titleEl = $('#inpMetaTitle');
+  titleEl.value = d.state.titles?.[state.draftLang] || '';
   $('#inpMetaDate').value = d.state.publish_date || '';
   $('#factsContent').textContent = d.fact_sheet?.content || '尚未生成 fact-sheet.md';
   $('#copyGateBox').hidden = true;
+  requestAnimationFrame(() => {
+    autoGrow(titleEl);
+    autoGrow(ta);
+  });
   renderInternalLinksBar();
 }
 
@@ -739,10 +962,13 @@ function renderAssetsStep() {
     const isEn = (d.state.languages || []).includes('en');
     return `
       <article class="slot-card" data-slot-index="${idx}" data-slot-id="${esc(s.id || '')}">
-        <label class="slot-dropzone" data-slot-id="${esc(s.id || '')}">
-          <input type="file" class="slot-file-input" data-slot-id="${esc(s.id || '')}" accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" hidden>
-          ${previewHtml}
-        </label>
+        <div class="slot-visual-wrap">
+          ${s.exists ? `<button type="button" class="slot-zoom-btn" data-zoom-url="${esc(s.url)}${cacheBust}" data-zoom-cap="${esc((s.file || s.id || '') + (s.alt_zh ? ' · ' + s.alt_zh : ''))}">查看大图 ↗</button>` : ''}
+          <label class="slot-dropzone" data-slot-id="${esc(s.id || '')}">
+            <input type="file" class="slot-file-input" data-slot-id="${esc(s.id || '')}" accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" hidden>
+            ${previewHtml}
+          </label>
+        </div>
         <div class="slot-body">
           <div class="slot-header-row">
             <div>${roleBadge} <code style="font-size:12px">${esc(s.file || '')}</code></div>
@@ -764,6 +990,14 @@ function renderAssetsStep() {
         </div>
       </article>`;
   }).join('');
+
+  grid.querySelectorAll('.slot-zoom-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openLightbox(btn.dataset.zoomUrl, btn.dataset.zoomCap);
+    });
+  });
 
   $$('.slot-file-input').forEach((inp) => {
     inp.addEventListener('change', async () => {
@@ -919,6 +1153,13 @@ function switchStep(step) {
   state.activeStep = step;
   $$('.step-tab').forEach((t) => t.classList.toggle('active', t.dataset.step === step));
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
+  updateTopPrimaryButton();
+  if (step === 'draft') {
+    requestAnimationFrame(() => {
+      autoGrow($('#inpMetaTitle'));
+      autoGrow($('#draftTextarea'));
+    });
+  }
 }
 
 function articlesSignature(list) {
@@ -985,18 +1226,175 @@ async function exportHtmlFolder() {
   }
 }
 
+function getCommandItems() {
+  const cmds = [
+    { cat: '阶段', label: '前往 01 选题规划台账', run: () => switchMode('planner') },
+    { cat: '阶段', label: '前往 02 文章生产双栏', run: () => switchMode('articles') },
+    { cat: '阶段', label: '前往 03 发布与 AI 引用复测分栏', run: () => switchMode('publish') },
+    { cat: '抽屉', label: '发起多模型评审打分', run: async () => { await switchMode('planner'); openDrawer('drawerPlannerScore'); } },
+    { cat: '抽屉', label: '查看并探活多模型评审团', run: async () => { await switchMode('planner'); openDrawer('drawerPlannerJudges'); } },
+    { cat: '抽屉', label: '查看历史评审结果与转建篇', run: async () => { await switchMode('planner'); openDrawer('drawerPlannerRuns'); } },
+    { cat: '写作', label: '检索白名单内链助手', run: () => { if (state.activeMode !== 'articles') switchMode('articles'); openDrawer('drawerInternalLinks'); $('#inpLinksSearch')?.focus(); } },
+    { cat: '写作', label: '打开 Fact Sheet 事实账本', run: () => { if (state.activeMode !== 'articles') switchMode('articles'); openDrawer('drawerFactSheet'); } },
+    { cat: '写作', label: '切换到 3 配图工位（查看/替换图片）', run: () => { if (state.activeMode !== 'articles') switchMode('articles'); switchStep('assets'); } },
+    { cat: '写作', label: '切换到 4 预览与导出 HTML', run: () => { if (state.activeMode !== 'articles') switchMode('articles'); switchStep('preview'); } },
+    { cat: '运维', label: '新建 GEO 文章任务', run: () => $('#btnNewArticle')?.click() },
+    { cat: '运维', label: '新建项目站点 Profile', run: () => $('#btnNewProfile')?.click() },
+    { cat: '运维', label: '导入选题规划表 (.xlsx/.csv)', run: () => $('#btnImportBank')?.click() },
+    { cat: '运维', label: '导出正式 HTML 文件夹', run: () => exportHtmlFolder() },
+    { cat: '运维', label: '本地运行环境自检', run: () => renderEnvModal() },
+  ];
+  for (const p of state.profiles) {
+    cmds.push({
+      cat: '站点',
+      label: `切换站点 → ${p.name} (${p.id})`,
+      run: () => {
+        const sel = $('#selSiteFilter');
+        if (sel) { sel.value = p.id; sel.dispatchEvent(new Event('change')); }
+      },
+    });
+  }
+  for (const a of state.articles.slice(0, 12)) {
+    cmds.push({
+      cat: '文章',
+      label: a.titles?.zh || a.titles?.en || a.slug,
+      run: async () => {
+        state.activeMode = 'articles';
+        syncModeVisibility();
+        await selectArticle(a.slug);
+      },
+    });
+  }
+  return cmds;
+}
+
+function renderCmdList() {
+  const inp = $('#cmdInput');
+  const listEl = $('#cmdList');
+  if (!inp || !listEl) return;
+  const kw = (inp.value || '').trim().toLowerCase();
+  const items = getCommandItems().filter((c) => !kw || `${c.cat} ${c.label}`.toLowerCase().includes(kw));
+  if (cmdIndex >= items.length) cmdIndex = Math.max(0, items.length - 1);
+  listEl.innerHTML = items.map((c, idx) => `
+    <button type="button" class="cmd-item${idx === cmdIndex ? ' selected' : ''}" data-cmd-idx="${idx}">
+      <span class="truncate">${esc(c.label)}</span>
+      <span class="cmd-cat">${esc(c.cat)}</span>
+    </button>
+  `).join('') || `<div class="muted small" style="padding:12px">没有匹配的命令</div>`;
+  listEl.querySelectorAll('[data-cmd-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const it = items[Number(btn.dataset.cmdIdx)];
+      closeCmdPalette();
+      if (it) it.run();
+    });
+  });
+}
+
+function openCmdPalette() {
+  closeAllPopovers();
+  const bd = $('#cmdBackdrop');
+  const inp = $('#cmdInput');
+  if (!bd || !inp) return;
+  cmdIndex = 0;
+  inp.value = '';
+  bd.hidden = false;
+  renderCmdList();
+  inp.focus();
+}
+
 /* Wire Events */
 function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
+  $('#btnMenuEnv')?.addEventListener('click', () => { closeAllPopovers(); renderEnvModal(); });
+  $('#btnMenuNewArticle')?.addEventListener('click', () => { closeAllPopovers(); $('#btnNewArticle')?.click(); });
+  $('#btnMenuImportBank')?.addEventListener('click', () => { closeAllPopovers(); $('#btnImportBank')?.click(); });
+
+  // Topbar & Planner popover menus
+  const bindPopover = (btnSel, popSel) => {
+    const btn = $(btnSel);
+    const pop = $(popSel);
+    if (!btn || !pop) return;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = pop.hidden;
+      closeAllPopovers();
+      pop.hidden = !willOpen;
+      btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+  };
+  bindPopover('#sitePickerBtn', '#sitePickerPopover');
+  bindPopover('#btnOpsMenu', '#opsPopover');
+  bindPopover('#btnPlannerOpsMenu', '#plannerOpsPopover');
+  enhancePaperSelects();
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.popover-wrap')) closeAllPopovers();
+  });
+
+  // Right-slide drawers triggers & backdrop
+  $('#btnOpenScoreDrawer')?.addEventListener('click', () => openDrawer('drawerPlannerScore'));
+  $('#btnOpenJudgesDrawer')?.addEventListener('click', () => openDrawer('drawerPlannerJudges'));
+  $('#btnOpenRunsDrawer')?.addEventListener('click', () => openDrawer('drawerPlannerRuns'));
+  $('#btnOpenLinksDrawer')?.addEventListener('click', () => {
+    openDrawer('drawerInternalLinks');
+    setTimeout(() => $('#inpLinksSearch')?.focus(), 60);
+  });
+  $('#jobStatusBar')?.addEventListener('click', () => openDrawer('drawerJobLog'));
+  $('#drawerBackdrop')?.addEventListener('click', closeAllDrawers);
+  $$('[data-close-drawer]').forEach((b) => b.addEventListener('click', closeAllDrawers));
+
+  // Search inside Internal Links Drawer
+  $('#inpLinksSearch')?.addEventListener('input', (e) => {
+    linksSearchQuery = e.target.value || '';
+    renderInternalLinksBar();
+  });
+
+  // Image Lightbox
+  $('#btnCloseLightbox')?.addEventListener('click', closeLightbox);
+  $('#imageLightbox')?.addEventListener('click', (e) => {
+    if (e.target === $('#imageLightbox')) closeLightbox();
+  });
+
+  // Instant ⌘K Command Palette
+  $('#btnOpenCmd')?.addEventListener('click', openCmdPalette);
+  $('#cmdBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === $('#cmdBackdrop')) closeCmdPalette();
+  });
+  $('#cmdInput')?.addEventListener('input', () => { cmdIndex = 0; renderCmdList(); });
+  $('#cmdInput')?.addEventListener('keydown', (e) => {
+    const items = $$('#cmdList .cmd-item');
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      cmdIndex = Math.min(items.length - 1, cmdIndex + 1);
+      renderCmdList();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      cmdIndex = Math.max(0, cmdIndex - 1);
+      renderCmdList();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      items[cmdIndex]?.click();
+    }
+  });
+
+  // Topbar stage-adaptive Primary CTA
+  $('#btnTopPrimary')?.addEventListener('click', () => {
+    if (state.activeMode === 'planner') openDrawer('drawerPlannerScore');
+    else if (state.activeMode === 'publish') exportHtmlFolder();
+    else if (state.activeStep === 'assets') saveManifest();
+    else if (state.activeStep === 'preview') runBuild('dist');
+    else saveDraft();
+  });
+
   $$('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
   $('#selSiteFilter').addEventListener('change', (e) => {
     state.siteFilter = e.target.value;
+    renderSitePickerMenu();
     renderSiteKbMeta();
     renderArticleList();
     if (state.activeMode === 'planner' && plannerMod) plannerMod.loadOverview();
     if (state.activeMode === 'publish' && publishMod) publishMod.loadOverview();
   });
-  $('#btnExportHtmlFolder')?.addEventListener('click', exportHtmlFolder);
+  $('#btnExportHtmlFolder')?.addEventListener('click', () => { closeAllPopovers(); exportHtmlFolder(); });
 
   $$('.step-tab').forEach((t) => t.addEventListener('click', () => switchStep(t.dataset.step)));
 
@@ -1004,32 +1402,47 @@ function bindEvents() {
   $('#btnSyncRefresh').addEventListener('click', () => state.activeSlug && selectArticle(state.activeSlug));
   $('#btnCopyAgentPrompt').addEventListener('click', () => state.detail && copyText(state.detail.agent_prompt, '已复制 Agent 开工指令'));
 
-  // Step 1
+  // Step 1 (Single Continuous Paper Scroll autoGrow + single Primary CTA)
+  $('#inpMetaTitle').addEventListener('input', () => autoGrow($('#inpMetaTitle')));
+  $('#inpMetaTitle').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveMeta(); }
+  });
   $('#draftTextarea').addEventListener('input', () => {
     state.dirtyDraft = true;
-    $('#draftStatsLabel').textContent = `${$('#draftTextarea').value.length} 字符（未保存）`;
+    const ta = $('#draftTextarea');
+    $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+    autoGrow(ta);
     renderInternalLinksBar();
   });
-  $('#btnSaveDraft').addEventListener('click', saveDraft);
+  window.addEventListener('resize', () => {
+    if (state.activeMode === 'articles' && state.activeStep === 'draft') {
+      autoGrow($('#inpMetaTitle'));
+      autoGrow($('#draftTextarea'));
+    }
+  });
+  $('#btnSaveDraft')?.addEventListener('click', saveDraft);
   $('#btnSaveMeta').addEventListener('click', saveMeta);
   $('#btnCheckCopy').addEventListener('click', runCopyCheck);
-  $('#btnToggleFactSheet').addEventListener('click', () => {
-    const pane = $('#factsPane');
-    pane.hidden = !pane.hidden;
-    $('#editorGrid').classList.toggle('with-facts', !pane.hidden);
-  });
-  $('#btnCloseFacts').addEventListener('click', () => {
-    $('#factsPane').hidden = true;
-    $('#editorGrid').classList.remove('with-facts');
-  });
+  $('#btnToggleFactSheet').addEventListener('click', () => openDrawer('drawerFactSheet'));
+  $('#btnCloseFacts').addEventListener('click', closeAllDrawers);
 
   document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if ($('#cmdBackdrop')?.hidden) openCmdPalette();
+      else closeCmdPalette();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-      if (state.activeStep === 'draft' && state.activeSlug) {
+      if (state.activeMode === 'articles' && state.activeStep === 'draft' && state.activeSlug) {
         e.preventDefault();
         saveDraft();
       }
     } else if (e.key === 'Escape') {
+      closeCmdPalette();
+      closeLightbox();
+      closeAllDrawers();
+      closeAllPopovers();
       $$('.modal-backdrop').forEach((m) => { m.hidden = true; });
     }
   });
@@ -1209,6 +1622,7 @@ function bindEvents() {
   $('#profRedlines').addEventListener('input', syncRedlineChipStates);
 
   $('#btnNewProfile').addEventListener('click', () => {
+    closeAllPopovers();
     $('#formNewProfile').reset();
     $('#profTheme').value = 'emerald-clean';
     $('#profLayout').value = 'sidebar-toc';
@@ -1320,6 +1734,8 @@ function bindEvents() {
     getActiveSite: () => state.siteFilter,
     getProfiles: () => state.profiles,
     trackJob,
+    openDrawer,
+    closeAllDrawers,
     onArticlesCreated: async (firstSlug) => {
       await loadArticles(false);
       if (firstSlug) {

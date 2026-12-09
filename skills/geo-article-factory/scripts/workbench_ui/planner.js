@@ -1,7 +1,7 @@
 // Upstream GEO Topic Planner module (geo-topic-planner thin-shell UI)
 
 export function initPlannerModule(ctx) {
-  const { $, $$, esc, api, toast, readFileAsBase64, getActiveSite, onArticlesCreated, trackJob } = ctx;
+  const { $, $$, esc, api, toast, readFileAsBase64, getActiveSite, onArticlesCreated, trackJob, openDrawer, closeAllDrawers } = ctx;
 
   const pState = {
     site: '',
@@ -94,18 +94,15 @@ export function initPlannerModule(ctx) {
 
     grid.innerHTML = [
       `<button type="button" class="dim-card${pState.dimFilter === 'all' ? ' active' : ''}" data-dim="all">
-        <div class="dim-code">ALL</div>
-        <div class="dim-name">全部核心词库</div>
-        <div class="dim-count">${total} 条</div>
+        <span>全部</span><span class="dim-count">${total}</span>
       </button>`,
       ...dims.map((d) => {
         const n = counts[d.code] || 0;
         const active = pState.dimFilter === d.code ? ' active' : '';
         const empty = n === 0 ? ' dim-empty' : '';
-        return `<button type="button" class="dim-card${active}${empty}" data-dim="${esc(d.code)}">
-          <div class="dim-code">${esc(d.code)}</div>
-          <div class="dim-name">${esc(d.name)}</div>
-          <div class="dim-count">${n} 条</div>
+        const shortName = String(d.name || '').replace(/类$/, '');
+        return `<button type="button" class="dim-card${active}${empty}" data-dim="${esc(d.code)}" title="${esc(d.name)}">
+          <span class="dim-code">${esc(d.code)}</span><span>${esc(shortName)}</span><span class="dim-count">${n}</span>
         </button>`;
       }),
     ].join('');
@@ -127,9 +124,22 @@ export function initPlannerModule(ctx) {
 
   function renderJudgePanel(ov) {
     const box = $('#plannerJudgeStatus');
-    if (!box) return;
     const jc = ov.judge_config || {};
     const providers = Object.values(jc.providers || {});
+    const sumEl = $('#plannerJudgeSummaryText');
+    const dotEl = $('#plannerJudgeDot');
+    if (sumEl) {
+      if (!providers.length) {
+        sumEl.textContent = '评审团未配置';
+        if (dotEl) dotEl.className = 'status-dot dot-warn';
+      } else {
+        const readyCount = providers.filter((p) => p.credential_ready).length;
+        const hasProbeErr = Boolean(pState.probeResult && !pState.probeResult.all_ok);
+        sumEl.textContent = hasProbeErr ? `评审团部分异常 (${readyCount}/${providers.length})` : `评审团 ${readyCount}/${providers.length} 就绪`;
+        if (dotEl) dotEl.className = `status-dot ${hasProbeErr ? 'dot-err' : (readyCount === providers.length ? 'dot-ok' : 'dot-warn')}`;
+      }
+    }
+    if (!box) return;
     if (!providers.length) {
       box.innerHTML = `
         <div class="alert-box warn">
@@ -172,6 +182,8 @@ export function initPlannerModule(ctx) {
   function renderRunResults(ov) {
     const runSel = $('#plannerRunSelect');
     const runs = ov.runs || [];
+    const runBadge = $('#plannerRunCountBadge');
+    if (runBadge) runBadge.textContent = String(runs.length);
     if (runSel) {
       if (!runs.length) {
         runSel.innerHTML = `<option value="">暂无评分记录</option>`;
@@ -311,22 +323,26 @@ export function initPlannerModule(ctx) {
     }
 
     tbody.innerHTML = list.map((q) => {
-      const cov = q.status || q.coverage_status || 'active';
-      const covCls = cov === 'covered' ? 'ok' : (cov === 'adjacent' ? 'warn' : '');
-      const dim = q.dimension ? `<span class="badge">${esc(q.dimension)}</span>` : `<span class="muted small">—</span>`;
-      const slugInfo = q.matched_slug ? `<div class="mono-meta">${esc(q.matched_slug)}</div>` : '';
+      const cov = q.matched_slug ? 'covered' : (q.status || q.coverage_status || 'new');
+      const covDot = cov === 'covered' ? 'dot-ok' : (cov === 'adjacent' ? 'dot-warn' : 'dot-muted');
+      const covLabel = cov === 'covered' ? '已覆盖' : (cov === 'adjacent' ? '相邻' : '未覆盖');
+      const dim = q.dimension ? `<span class="dim-code">${esc(q.dimension)}</span>` : `<span class="faint">—</span>`;
+      const slugInfo = q.matched_slug ? `<div class="mono-meta truncate">${esc(q.matched_slug)}</div>` : '';
       const qScore = q.weighted_score ?? q.latest_score;
+      const highCls = qScore != null && Number(qScore) >= 85 ? ' style="color:var(--accent);font-weight:600"' : '';
       return `<tr>
         <td class="mono-meta">${esc(q.id)}</td>
         <td>${dim}</td>
         <td>
-          <div style="font-weight:600">${esc(q.question)}</div>
-          ${(q.pillar || q.intent_cluster) ? `<div class="muted small">${esc(q.pillar || q.intent_cluster)}</div>` : ''}
+          <div class="truncate" style="font-weight:500" title="${esc(q.question)}">${esc(q.question)}</div>
+          ${(q.pillar || q.intent_cluster) ? `<div class="faint small truncate">${esc(q.pillar || q.intent_cluster)}</div>` : ''}
         </td>
-        <td class="mono-meta">${qScore != null ? Number(qScore).toFixed(1) : '—'}</td>
-        <td><span class="badge ${covCls}">${esc(cov)}</span>${slugInfo}</td>
+        <td class="mono-meta"${highCls}>${qScore != null ? Number(qScore).toFixed(1) : '—'}</td>
+        <td><span class="status-text"><span class="status-dot ${covDot}"></span>${covLabel}</span>${slugInfo}</td>
         <td>
-          <button type="button" class="btn btn-ghost btn-sm btn-copy-q-to-score" data-q="${esc(q.question)}" data-dim="${esc(q.dimension || '')}">送去评标题</button>
+          <div class="row-actions">
+            <button type="button" class="btn btn-link btn-xs hover-reveal btn-copy-q-to-score" data-q="${esc(q.question)}" data-dim="${esc(q.dimension || '')}">送去评标题 →</button>
+          </div>
         </td>
       </tr>`;
     }).join('');
@@ -337,8 +353,9 @@ export function initPlannerModule(ctx) {
         const line = btn.dataset.dim ? `${btn.dataset.dim} | ${btn.dataset.q}` : btn.dataset.q;
         if (ta) {
           ta.value = ta.value.trim() ? `${ta.value.trim()}\n${line}` : line;
+          if (openDrawer) openDrawer('drawerPlannerScore');
           ta.focus();
-          toast('已加入评审输入框');
+          toast('已加入评审抽屉');
         }
       });
     });
@@ -425,12 +442,14 @@ export function initPlannerModule(ctx) {
         }),
       });
       toast(res.created ? '评审团后台任务已启动，可继续操作其他页面' : '已有相同评审任务在运行中，已接管进度');
+      if (closeAllDrawers) closeAllDrawers();
       pState.activeJobId = res.job.id;
       trackJob(res.job, async (doneJob) => {
         if (doneJob.status === 'done') {
           const rid = doneJob.result?.run_id || '';
           pState.selectedRunIds.clear();
           await loadOverview({ runId: rid });
+          if (openDrawer) openDrawer('drawerPlannerRuns');
           toast(`评审完成：优选 ${doneJob.result?.selected_count ?? 0} 条`);
         } else {
           toast(`评审失败：${doneJob.error || '未知错误'}`, true);
