@@ -193,6 +193,131 @@ async function loadKnowledgeBases() {
   renderKbSelects();
 }
 
+function renderSitePickerMenu() {
+  const labelEl = $('#sitePickerLabel');
+  const menuEl = $('#sitePickerPopover');
+  if (!labelEl || !menuEl) return;
+
+  const cur = state.siteFilter || 'all';
+  if (cur === 'all') {
+    labelEl.textContent = `全部站点 (${state.profiles.length})`;
+  } else {
+    const p = profileById(cur);
+    labelEl.textContent = p ? p.name : cur;
+  }
+
+  const workspaceSites = state.profiles.filter((p) => p._meta?.scope === 'workspace');
+  const exampleSites = state.profiles.filter((p) => p._meta?.scope !== 'workspace');
+
+  const renderOpt = (p) => {
+    const selected = p.id === cur;
+    const langs = (p.languages || ['zh']).join(' / ').toUpperCase();
+    const count = state.articles.filter((a) => a.site === p.id).length;
+    return `
+      <button type="button" class="site-option${selected ? ' selected' : ''}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-site-val="${esc(p.id)}">
+        <span class="site-option-main">
+          <span class="site-option-name">${esc(p.name)}</span>
+          <span class="site-option-sub">${esc(p.id)} · ${langs}${count ? ` · ${count} 篇` : ''}</span>
+        </span>
+        <span class="site-option-check">${selected ? '✓' : ''}</span>
+      </button>`;
+  };
+
+  menuEl.innerHTML = [
+    `<button type="button" class="site-option${cur === 'all' ? ' selected' : ''}" role="option" aria-selected="${cur === 'all' ? 'true' : 'false'}" data-site-val="all">
+      <span class="site-option-main">
+        <span class="site-option-name">全部站点</span>
+        <span class="site-option-sub">${state.profiles.length} 个站点 · ${state.articles.length} 篇文章</span>
+      </span>
+      <span class="site-option-check">${cur === 'all' ? '✓' : ''}</span>
+    </button>`,
+    workspaceSites.length ? `<div class="popover-sep"></div><div class="picker-group-label">工作区站点</div>${workspaceSites.map(renderOpt).join('')}` : '',
+    exampleSites.length ? `<div class="popover-sep"></div><div class="picker-group-label">内置示例</div>${exampleSites.map(renderOpt).join('')}` : '',
+    `<div class="popover-sep"></div>
+     <button type="button" class="popover-item" id="btnSitePickerNew">+ 新建站点 Profile</button>`,
+  ].join('');
+
+  menuEl.querySelectorAll('[data-site-val]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.siteVal;
+      closeAllPopovers();
+      const sel = $('#selSiteFilter');
+      if (sel) {
+        sel.value = val;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+  });
+  $('#btnSitePickerNew')?.addEventListener('click', () => {
+    closeAllPopovers();
+    $('#btnNewProfile')?.click();
+  });
+}
+
+function enhancePaperSelects() {
+  const chevron = '<svg class="chevron-svg" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  $$('select.paper-select-enhanced').forEach((sel) => {
+    if (sel.dataset.enhanced === '1') return;
+    sel.dataset.enhanced = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'popover-wrap paper-select-wrap';
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.hidden = true;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'paper-select-trigger';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.innerHTML = `<span class="paper-select-text">—</span>${chevron}`;
+    wrap.appendChild(btn);
+
+    const menu = document.createElement('div');
+    menu.className = 'paper-popover paper-select-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    wrap.appendChild(menu);
+
+    const sync = () => {
+      const opts = Array.from(sel.options);
+      const active = opts.find((o) => o.value === sel.value) || opts[0];
+      btn.querySelector('.paper-select-text').textContent = active ? active.textContent : '—';
+      menu.innerHTML = opts.map((o) => {
+        const isSel = o.value === sel.value;
+        return `<button type="button" class="paper-select-opt${isSel ? ' selected' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-opt-val="${esc(o.value)}">
+          <span>${esc(o.textContent)}</span>
+          <span class="site-option-check">${isSel ? '✓' : ''}</span>
+        </button>`;
+      }).join('');
+      menu.querySelectorAll('[data-opt-val]').forEach((item) => {
+        item.addEventListener('click', () => {
+          sel.value = item.dataset.optVal;
+          closeAllPopovers();
+          sync();
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      });
+    };
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      closeAllPopovers();
+      if (willOpen) {
+        sync();
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    sel.addEventListener('change', sync);
+    const mo = new MutationObserver(sync);
+    mo.observe(sel, { childList: true, subtree: true, attributes: true });
+    sync();
+  });
+}
+
 function renderProfileSelectors() {
   const filterSel = $('#selSiteFilter');
   const prevFilter = state.siteFilter;
@@ -201,6 +326,8 @@ function renderProfileSelectors() {
     ...state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`),
   ].join('');
   filterSel.value = state.profiles.some((p) => p.id === prevFilter) ? prevFilter : 'all';
+  state.siteFilter = filterSel.value;
+  renderSitePickerMenu();
   renderSiteKbMeta();
 
   const newSiteSel = $('#newSite');
@@ -449,6 +576,7 @@ async function resumeActiveJobs() {
 async function loadArticles(selectFirstIfNone = true) {
   const data = await api('/api/articles');
   state.articles = data.articles || [];
+  renderSitePickerMenu();
   renderArticleList();
   syncModeVisibility();
   if (state.articles.length === 0) return;
@@ -1194,8 +1322,10 @@ function bindEvents() {
       btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     });
   };
+  bindPopover('#sitePickerBtn', '#sitePickerPopover');
   bindPopover('#btnOpsMenu', '#opsPopover');
   bindPopover('#btnPlannerOpsMenu', '#plannerOpsPopover');
+  enhancePaperSelects();
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.popover-wrap')) closeAllPopovers();
   });
@@ -1258,6 +1388,7 @@ function bindEvents() {
   $$('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
   $('#selSiteFilter').addEventListener('change', (e) => {
     state.siteFilter = e.target.value;
+    renderSitePickerMenu();
     renderSiteKbMeta();
     renderArticleList();
     if (state.activeMode === 'planner' && plannerMod) plannerMod.loadOverview();

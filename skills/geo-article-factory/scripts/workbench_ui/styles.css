@@ -374,25 +374,187 @@ input:focus, select:focus, textarea:focus {
   user-select: none;
 }
 
-.site-select-clean {
-  appearance: none;
+.site-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  max-width: 220px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
   background: transparent;
-  border: none;
+  color: var(--ink);
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.site-picker-btn:active { transform: scale(0.98); }
+@media (hover: hover) and (pointer: fine) {
+  .site-picker-btn:hover { background: var(--paper-100); }
+}
+.site-picker-btn[aria-expanded="true"] {
+  background: var(--paper);
+  border-color: var(--rule-strong);
+}
+.site-picker-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chevron-svg {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: transform 150ms var(--ease-out);
+}
+[aria-expanded="true"] > .chevron-svg {
+  transform: rotate(180deg);
+  color: var(--ink);
+}
+
+.paper-popover-left {
+  left: 0;
+  right: auto;
+  transform-origin: top left;
+}
+
+.site-picker-menu {
+  width: 300px;
+  max-width: 88vw;
+  padding: 5px;
+}
+
+.picker-group-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  padding: 6px 9px 3px;
+}
+
+.site-option {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  transition: background-color 100ms var(--ease-out);
+}
+.site-option:hover { background: var(--paper-50); }
+.site-option.selected { background: var(--paper-50); }
+.site-option-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.site-option-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-option-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-option-check {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent);
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+/* Custom Swiss Paper Select (replaces native Windows blue <select> dropdowns) */
+.paper-select-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.paper-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 9px;
+  min-width: 96px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 130ms var(--ease-out), border-color 130ms var(--ease-out);
+}
+.paper-select-trigger:hover { background: var(--paper-50); border-color: var(--rule-strong); }
+.paper-select-trigger[aria-expanded="true"] { border-color: var(--ink); background: var(--paper); }
+.paper-select-menu {
+  min-width: 100%;
+  width: max-content;
+  max-width: 260px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.paper-select-opt {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
   color: var(--ink);
   cursor: pointer;
-  padding: 4px 20px 4px 6px;
-  max-width: 210px;
-  border-radius: var(--r-sm);
-  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
-  background-position: calc(100% - 9px) 52%, calc(100% - 5px) 52%;
-  background-size: 4px 4px, 4px 4px;
-  background-repeat: no-repeat;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
 }
-.site-select-clean:hover, .site-select-clean:focus {
-  background-color: var(--paper-50);
-  border-color: transparent;
+.paper-select-opt:hover { background: var(--paper-50); }
+.paper-select-opt.selected { background: var(--paper-50); font-weight: 500; }
+
+/* Refined thin Swiss paper scrollbars (removes heavy gray Windows scrollbars) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--paper-200) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--paper-200);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--rule-strong);
 }
 
 .mode-switcher {

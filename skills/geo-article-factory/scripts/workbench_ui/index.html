@@ -18,7 +18,14 @@
           <span class="env-mini-text" id="envStatusText">检查中…</span>
         </button>
         <span class="top-slash" aria-hidden="true">/</span>
-        <select id="selSiteFilter" class="site-select-clean" aria-label="站点 Profile 筛选"></select>
+        <div class="popover-wrap site-picker-wrap" id="sitePickerWrap">
+          <button type="button" class="site-picker-btn" id="sitePickerBtn" aria-haspopup="listbox" aria-expanded="false">
+            <span class="site-picker-label" id="sitePickerLabel">全部站点</span>
+            <svg class="chevron-svg" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="paper-popover paper-popover-left site-picker-menu" id="sitePickerPopover" role="listbox" hidden></div>
+          <select id="selSiteFilter" hidden aria-label="站点 Profile 筛选"></select>
+        </div>
         <span class="top-slash" aria-hidden="true">/</span>
         <nav class="mode-switcher" aria-label="三段闭环工作台">
           <button type="button" class="mode-btn" data-mode="planner"><span class="mode-idx">01</span>选题规划</button>
@@ -68,7 +75,7 @@
               <h1 class="page-title">选题与核心词库台账</h1>
             </div>
             <div class="head-actions">
-              <select id="plannerMonthSelect" class="compact-select" aria-label="抽样月份"></select>
+              <select id="plannerMonthSelect" class="compact-select paper-select-enhanced" aria-label="抽样月份"></select>
               <button type="button" class="btn btn-ghost btn-sm" id="btnOpenJudgesDrawer">
                 <span class="status-dot dot-ok" id="plannerJudgeDot"></span>
                 <span id="plannerJudgeSummaryText">评审团状态</span>
@@ -103,7 +110,7 @@
               <div class="muted small" id="plannerBankCount">0 条</div>
               <div class="inline-filter-row">
                 <input type="search" id="plannerBankSearch" class="inline-search" placeholder="搜索问题 / 编号 / 意图簇…">
-                <select id="plannerBankStatusFilter" class="compact-select" aria-label="覆盖状态筛选">
+                <select id="plannerBankStatusFilter" class="compact-select paper-select-enhanced" aria-label="覆盖状态筛选">
                   <option value="all">全部覆盖态</option>
                   <option value="new">未覆盖 (new)</option>
                   <option value="adjacent">相邻 (adjacent)</option>
@@ -410,7 +417,7 @@
           <section class="publish-pane">
             <div class="pane-subhead">
               <span class="eyebrow">RIGHT · 月度 AI 引用抽测（<strong id="publishProbeSiteTag" style="color:var(--ink)">—</strong>）</span>
-              <select id="publishMonthSelect" class="compact-select" aria-label="复测月份"></select>
+              <select id="publishMonthSelect" class="compact-select paper-select-enhanced" aria-label="复测月份"></select>
             </div>
             <div class="pane-scroll">
               <table class="ledger-table dense-table">
