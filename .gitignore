@@ -7,3 +7,4 @@ articles/
 .pytest_cache/
 dist-test/
 .geo-factory-local.json
+.bank.lock
