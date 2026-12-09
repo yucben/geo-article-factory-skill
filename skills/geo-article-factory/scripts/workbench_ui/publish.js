@@ -56,38 +56,33 @@ export function initPublishModule(ctx) {
     if (!tbody) return;
     const rows = ov.articles || [];
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">当前筛选下暂无文章。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">当前筛选下暂无文章。</td></tr>`;
       return;
     }
 
     tbody.innerHTML = rows.map((a) => {
       const title = a.titles?.zh || a.titles?.en || a.slug;
-      const stageBadge = a.stage === 'published'
-        ? `<span class="badge ok">已发布</span>`
-        : (a.stage === 'ready_to_publish'
-          ? `<span class="badge warn">待发布</span>`
-          : `<span class="badge">生产中</span>`);
+      const stageDot = a.stage === 'published' ? 'dot-ok' : (a.stage === 'ready_to_publish' ? 'dot-warn' : 'dot-muted');
+      const stageLabel = a.stage === 'published' ? '已上线' : (a.stage === 'ready_to_publish' ? '待发布' : '生产中');
       const liveLinks = Object.entries(a.publish?.live_urls || {})
         .map(([lang, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener" class="live-link-chip">${esc(lang.toUpperCase())} ↗</a>`)
-        .join(' ');
-      const guideReady = ov.publish_guides?.[a.site]?.exists;
+        .join('');
       const statusHint = a.verify_passed
-        ? '已通过正式校验，可导出发布包'
-        : (a.verify_reasons?.length ? `待校验：${a.verify_reasons[0]}` : '尚未编译正式版');
+        ? '可导出发布包'
+        : (a.verify_reasons?.length ? `待校验` : '未编译');
       return `<tr>
         <td>
-          <div style="font-weight:600">${esc(title)}</div>
-          <div class="mono-meta">${esc(a.site)} · ${esc(a.slug)}</div>
+          <div class="truncate" style="font-weight:500" title="${esc(title)}">${esc(title)}</div>
+          <div class="mono-meta truncate">${esc(a.site)} · ${esc(a.slug)}</div>
         </td>
-        <td>${stageBadge}</td>
+        <td><span class="status-text"><span class="status-dot ${stageDot}"></span>${stageLabel}</span></td>
         <td class="mono-meta">${esc(a.publish_date || '—')}</td>
-        <td>${liveLinks || `<span class="muted small" title="${esc((a.verify_reasons || []).join('; '))}">${esc(statusHint)}</span>`}</td>
-        <td>${guideReady ? `<span class="badge ok">已备指南</span>` : `<span class="muted small">未配置</span>`}</td>
+        <td class="truncate">${liveLinks || `<span class="faint small" title="${esc((a.verify_reasons || []).join('; '))}">${esc(statusHint)}</span>`}</td>
         <td>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="btn btn-secondary btn-sm btn-edit-pub" data-slug="${esc(a.slug)}">记录上线</button>
-            <button type="button" class="btn btn-ghost btn-sm btn-copy-pub-prompt" data-slug="${esc(a.slug)}">导出发布包并复制指令</button>
-            <button type="button" class="btn btn-ghost btn-sm btn-open-art" data-slug="${esc(a.slug)}">编辑</button>
+          <div class="row-actions">
+            <button type="button" class="btn btn-quiet btn-xs btn-edit-pub" data-slug="${esc(a.slug)}">${a.stage === 'published' ? '链接' : '记录上线'}</button>
+            <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-copy-pub-prompt" data-slug="${esc(a.slug)}" title="导出 publish-manifest.json 并复制 geo-cms-publisher 指令">发布包</button>
+            <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-open-art" data-slug="${esc(a.slug)}">编辑</button>
           </div>
         </td>
       </tr>`;
@@ -185,7 +180,7 @@ export function initPublishModule(ctx) {
     if (!tbody) return;
     const items = ov.monthly_sheet?.questions || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">当前月份暂无月度抽样表。请先在「1 选题规划」导入核心词库或晋升候选。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px">当前月份暂无月度抽样表。请先在「01 选题规划」导入核心词库或晋升候选。</td></tr>`;
       return;
     }
 
@@ -193,21 +188,20 @@ export function initPublishModule(ctx) {
       const t0 = it.baseline_probes?.t0 || null;
       const t30 = it.baseline_probes?.t30 || null;
       const fmtProbe = (p) => {
-        if (!p || (p.brand_mentioned == null && p.brand_cited == null)) return `<span class="muted small">未测</span>`;
-        const m = p.brand_mentioned ? '提及✓' : '未提及';
-        const c = p.brand_cited ? ' · 引用✓' : '';
-        return `<span class="badge ${p.brand_mentioned ? 'ok' : 'warn'}">${m}${c}</span>`;
+        if (!p || (p.brand_mentioned == null && p.brand_cited == null)) return `<span class="faint mono-meta">待测</span>`;
+        const dot = p.brand_mentioned ? 'dot-ok' : 'dot-warn';
+        const txt = p.brand_mentioned ? (p.brand_cited ? '引用✓' : '提及✓') : '未提';
+        return `<span class="status-text"><span class="status-dot ${dot}"></span>${txt}</span>`;
       };
       return `<tr>
-        <td class="mono-meta">${esc(it.id)}</td>
-        <td>${it.dimension ? `<span class="badge">${esc(it.dimension)}</span>` : '—'}</td>
-        <td><strong>${esc(it.question)}</strong></td>
+        <td class="dim-code">${esc(it.dimension || '—')}</td>
+        <td class="truncate" title="${esc(it.question)}">${esc(it.question)}</td>
         <td>${fmtProbe(t0)}</td>
         <td>${fmtProbe(t30)}</td>
         <td>
-          <div style="display:flex;gap:4px">
-            <button type="button" class="btn btn-ghost btn-sm btn-probe-rec" data-id="${esc(it.id)}" data-cp="t0">录 T0</button>
-            <button type="button" class="btn btn-secondary btn-sm btn-probe-rec" data-id="${esc(it.id)}" data-cp="t30">录 T+30</button>
+          <div class="row-actions">
+            <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-probe-rec" data-id="${esc(it.id)}" data-cp="t0">T0</button>
+            <button type="button" class="btn btn-link btn-xs hover-reveal btn-probe-rec" data-id="${esc(it.id)}" data-cp="t30">T+30</button>
           </div>
         </td>
       </tr>`;
