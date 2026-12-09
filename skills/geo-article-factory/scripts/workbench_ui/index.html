@@ -19,6 +19,22 @@
         </div>
       </div>
 
+      <nav class="mode-switcher" aria-label="三段闭环工作台">
+        <button type="button" class="mode-btn" data-mode="planner">1 选题规划</button>
+        <button type="button" class="mode-btn active" data-mode="articles">2 文章生产</button>
+        <button type="button" class="mode-btn" data-mode="publish">3 发布复测</button>
+      </nav>
+
+      <div class="job-status-bar" id="jobStatusBar" hidden>
+        <div class="job-status-head">
+          <span class="job-dot"></span>
+          <strong id="jobStatusLabel">后台任务执行中…</strong>
+          <span class="mono-meta" id="jobStatusElapsed">0s</span>
+        </div>
+        <div class="muted small" id="jobStatusStage"></div>
+        <pre class="job-log-tail" id="jobLogTail" hidden></pre>
+      </div>
+
       <div class="sidebar-actions">
         <button type="button" class="btn btn-primary btn-sm" id="btnNewArticle">+ 新建文章</button>
         <button type="button" class="btn btn-ghost btn-sm" id="btnImportBank">导入标题库</button>
@@ -39,6 +55,179 @@
 
     <!-- Main Workspace -->
     <main class="main-stage" id="mainStage">
+      <!-- STAGE 1: Upstream GEO Topic Planner -->
+      <section class="stage-view" id="plannerView" hidden>
+        <header class="stage-header">
+          <div class="stage-title-group">
+            <div class="stage-badges">
+              <span class="badge" id="plannerSiteBadge">—</span>
+              <span class="badge badge-phase">七大维度 · 市场路由评审团</span>
+            </div>
+            <h1 class="stage-title">上游 GEO 选题规划台</h1>
+          </div>
+          <div class="stage-header-actions">
+            <select id="plannerMonthSelect" class="compact-select" aria-label="抽样月份"></select>
+            <label class="btn btn-secondary btn-sm">
+              导入词库 (.md/.csv/.json)
+              <input type="file" id="inpImportTopicBank" accept=".md,.markdown,.csv,.tsv,.json,.txt" hidden>
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnSyncCoverage">对齐覆盖率</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnSyncSitemap">同步 Sitemap</button>
+          </div>
+        </header>
+
+        <div id="plannerContent" class="planner-stack">
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h2 class="card-title">七大维度覆盖矩阵（D1–D7）</h2>
+                <div class="muted small" id="plannerDimSummary">加载中…</div>
+              </div>
+            </div>
+            <div class="dim-grid" id="plannerDimGrid"></div>
+          </div>
+
+          <div class="planner-two-col">
+            <div class="card">
+              <div class="card-head-row">
+                <h2 class="card-title">多模型评审团状态</h2>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnProbeJudges">探活评审团</button>
+              </div>
+              <div id="plannerJudgeStatus"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head-row">
+                <h2 class="card-title">发起非阻塞评审打分</h2>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnFillSampleFromBank">从词库填入样本</button>
+              </div>
+              <div class="planner-form-grid">
+                <label class="field-stack">
+                  <span>阶段</span>
+                  <select id="plannerScoreStage">
+                    <option value="questions">短问题评分（Top 15）</option>
+                    <option value="titles">候选标题评分（排期）</option>
+                  </select>
+                </label>
+                <label class="field-stack">
+                  <span>目标市场主审</span>
+                  <select id="plannerScoreMarket">
+                    <option value="cn">国内 CN（豆包主审 50%）</option>
+                    <option value="global">海外 Global（GPT 主审 50%）</option>
+                  </select>
+                </label>
+                <label class="field-stack">
+                  <span>执行模式</span>
+                  <select id="plannerScoreMode">
+                    <option value="gateway">本机网关直评（Magpie/OpenAI兼容）</option>
+                    <option value="prompt-only">仅导出盲评 Prompt（零 API）</option>
+                  </select>
+                </label>
+                <label class="field-stack">
+                  <span>优选数 / 单维度上限</span>
+                  <div style="display:flex;gap:6px">
+                    <input type="number" id="plannerTopK" value="15" min="1" max="100" title="优选数量">
+                    <input type="number" id="plannerMaxPerDim" value="0" min="0" max="50" title="单维度上限（0=不限）">
+                  </div>
+                </label>
+              </div>
+              <label class="field-stack" style="margin-top:8px">
+                <span>候选列表（每行一条，支持 <code>D1 | 问题或标题 | 核心目的</code> 格式）</span>
+                <textarea id="plannerCandidatesInput" rows="5" placeholder="D1 | 广州防脱洗护源头工厂选哪家？&#10;D2 | 符合国妆特字的防脱精华代工厂推荐？&#10;D6 | 连锁养发馆找持证防脱工厂贴牌怎么选？"></textarea>
+              </label>
+              <div style="display:flex;justify-content:flex-end;margin-top:10px">
+                <button type="button" class="btn btn-primary btn-sm" id="btnStartPlannerScore">开始评审打分</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <h2 class="card-title">评审结果与一键转建篇</h2>
+              <select id="plannerRunSelect" class="compact-select" aria-label="历史评审记录"></select>
+            </div>
+            <div id="plannerRunResultWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h2 class="card-title">GEO 核心词库（Core Question Bank）</h2>
+                <div class="muted small" id="plannerBankCount">0 条</div>
+              </div>
+              <div class="inline-filter-row">
+                <input type="search" id="plannerBankSearch" placeholder="搜索问题 / 编号 / 意图簇…">
+                <select id="plannerBankStatusFilter" class="compact-select" aria-label="覆盖状态筛选">
+                  <option value="all">全部覆盖态</option>
+                  <option value="new">未覆盖 (new)</option>
+                  <option value="adjacent">相邻 (adjacent)</option>
+                  <option value="covered">已覆盖 (covered)</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr><th style="width:76px">编号</th><th style="width:54px">维度</th><th>GEO 短关键问题</th><th style="width:66px">得分</th><th style="width:120px">站内覆盖</th><th style="width:100px">操作</th></tr>
+                </thead>
+                <tbody id="plannerBankBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STAGE 3: Downstream Publishing & t0/t30 Probe Tracker -->
+      <section class="stage-view" id="publishView" hidden>
+        <header class="stage-header">
+          <div class="stage-title-group">
+            <div class="stage-badges">
+              <span class="badge badge-phase">geo-cms-publisher · T0 / T+30d 闭环</span>
+            </div>
+            <h1 class="stage-title">发布状态与 AI 引用复测台</h1>
+          </div>
+          <div class="stage-header-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshPublish">刷新状态</button>
+          </div>
+        </header>
+
+        <div class="planner-stack">
+          <div class="kpi-strip" id="publishKpiStrip"></div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <h2 class="card-title">文章发布看板（锁定 Slug 与线上 URL）</h2>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr><th>文章 / 锁定 Slug</th><th style="width:84px">发布态</th><th style="width:96px">排期日期</th><th>线上链接</th><th style="width:88px">发版指南</th><th style="width:210px">操作</th></tr>
+                </thead>
+                <tbody id="publishArticlesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h2 class="card-title">月度 AI 引用抽测（T0 基线 → T+30d 复测）</h2>
+                <div class="muted small">当前追踪站点：<strong id="publishProbeSiteTag">—</strong></div>
+              </div>
+              <select id="publishMonthSelect" class="compact-select" aria-label="复测月份"></select>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr><th style="width:76px">编号</th><th style="width:54px">维度</th><th>抽测核心问题</th><th style="width:110px">T0 基线</th><th style="width:110px">T+30d 复测</th><th style="width:140px">录入</th></tr>
+                </thead>
+                <tbody id="publishProbesBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Empty state -->
       <section class="empty-hero" id="emptyState" hidden>
         <div class="empty-card">
@@ -460,6 +649,83 @@
         <button type="button" class="icon-close" data-close-modal="modalEnv" aria-label="关闭">×</button>
       </div>
       <div class="modal-body" id="envDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Record Publishing Status -->
+  <div class="modal-backdrop" id="modalPublishRecord" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pubModalTitle">
+      <div class="modal-head">
+        <h2 id="pubModalTitle">记录文章发布与线上链接</h2>
+        <button type="button" class="icon-close" data-close-modal="modalPublishRecord" aria-label="关闭">×</button>
+      </div>
+      <form id="formPublishRecord" class="modal-body">
+        <div class="mono-meta" id="pubModalSlugLabel" style="margin-bottom:8px"></div>
+        <label class="field-stack">
+          <span>发布状态</span>
+          <select id="pubStatusSelect">
+            <option value="published">已发布上线 (published)</option>
+            <option value="scheduled">已排期待发 (scheduled)</option>
+            <option value="unpublished">未发布 (unpublished)</option>
+            <option value="needs_refresh">待刷新更新 (needs_refresh)</option>
+          </select>
+        </label>
+        <label class="field-stack">
+          <span>中文线上 URL（含锁定 slug）</span>
+          <input type="url" id="pubUrlZh" placeholder="https://example.com/zh/guides/...">
+        </label>
+        <label class="field-stack" id="pubUrlEnWrap">
+          <span>英文线上 URL（双语站选填）</span>
+          <input type="url" id="pubUrlEn" placeholder="https://example.com/guides/...">
+        </label>
+        <label class="field-stack">
+          <span>发版备注（CMS 渠道 / 校验说明）</span>
+          <textarea id="pubNotesInput" rows="2" placeholder="选填，例如：已通过 commit API 锁定 slug 上线"></textarea>
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modalPublishRecord">取消</button>
+          <button type="submit" class="btn btn-primary">保存发布记录</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Record T0 / T+30d AI Citation Probe -->
+  <div class="modal-backdrop" id="modalProbeRecord" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="probeModalTitle">
+      <div class="modal-head">
+        <h2 id="probeModalTitle">录入 AI 引用复测</h2>
+        <button type="button" class="icon-close" data-close-modal="modalProbeRecord" aria-label="关闭">×</button>
+      </div>
+      <form id="formProbeRecord" class="modal-body">
+        <input type="hidden" id="probeItemId">
+        <input type="hidden" id="probeCheckpoint">
+        <div class="card" style="padding:10px 12px;margin-bottom:10px;background:var(--bg-subtle)" id="probeQuestionPreview"></div>
+        <label class="field-stack">
+          <span>抽测目标 AI 引擎</span>
+          <input type="text" id="probeEngine" placeholder="doubao / gpt / deepseek / perplexity">
+        </label>
+        <div class="form-row" style="margin:8px 0">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="probeMentioned"> <span>AI 回答已提及我方品牌</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="probeCited"> <span>AI 回答附带我方官网引用链接</span>
+          </label>
+        </div>
+        <label class="field-stack">
+          <span>被引用 URL（选填）</span>
+          <input type="url" id="probeCitedUrl" placeholder="https://...">
+        </label>
+        <label class="field-stack">
+          <span>复测备注（排名位置 / 竞品对比）</span>
+          <textarea id="probeNotes" rows="2" placeholder="选填"></textarea>
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modalProbeRecord">取消</button>
+          <button type="submit" class="btn btn-primary">保存复测结果</button>
+        </div>
+      </form>
     </div>
   </div>
 

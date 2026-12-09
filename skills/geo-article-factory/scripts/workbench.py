@@ -57,6 +57,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
 from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
+import workbench_planner as wp  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -408,6 +409,7 @@ def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> di
          "bytes": (article_dir / "dist" / f"{slug}-{l}.html").stat().st_size if (article_dir / "dist" / f"{slug}-{l}.html").is_file() else 0}
         for l in langs
     ]
+    pub = state.get("publish") if isinstance(state.get("publish"), dict) else {}
     return {
         "slug": slug,
         "site": pid,
@@ -422,6 +424,11 @@ def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> di
         "missing_assets_count": missing_assets,
         "dist_files": dist_files,
         "verify_passed": bool(verify.get("all_passed")) if isinstance(verify, dict) else None,
+        "publish": {
+            "status": pub.get("status") or "unpublished",
+            "live_urls": pub.get("live_urls") or {},
+            "published_at": pub.get("published_at") or "",
+        },
         "revision": compute_article_revision(article_dir),
         "created_at": state.get("created_at", ""),
     }
@@ -573,9 +580,10 @@ def make_handler(
     kb_root = (workspace / "knowledge-bases").resolve()
     articles_root.mkdir(parents=True, exist_ok=True)
     kb_root.mkdir(parents=True, exist_ok=True)
+    jobs = wp.JobManager(workspace)
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
-        server_version = "GeoFactoryWorkbench/2.0"
+        server_version = "GeoFactoryWorkbench/2.2"
 
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             if os.environ.get("GEO_WORKBENCH_VERBOSE"):
@@ -673,7 +681,7 @@ def make_handler(
                 html = (UI_DIR / "index.html").read_text(encoding="utf-8").replace("__CSRF_TOKEN__", csrf_token)
                 self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
                 return
-            if path in ("/styles.css", "/app.js"):
+            if path in ("/styles.css", "/app.js", "/planner.js", "/publish.js"):
                 fp = safe_resolve_child(UI_DIR, path.lstrip("/"))
                 ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
                 self._send_bytes(fp.read_bytes(), ctype)
@@ -693,6 +701,7 @@ def make_handler(
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
                 profiles = list_profiles(workspace)
+                judge_cfg = wp.summarize_judge_config(workspace)
                 self._send_json({
                     "ok": True,
                     "workspace": str(workspace),
@@ -703,8 +712,54 @@ def make_handler(
                     "profiles_count": len(profiles),
                     "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
                     "check_defensive_copy_available": bool(cdc_bin),
+                    "companion_planner_installed": wp.find_planner_scripts_dir(workspace) is not None,
+                    "companion_publisher_installed": wp.find_sibling_skill_dir(workspace, "geo-cms-publisher") is not None,
+                    "judge_panel_configured": bool(judge_cfg.get("configured")),
+                    "active_jobs_count": jobs.active_count(),
                     **node_info,
                 })
+                return
+
+            if path == "/api/jobs":
+                self._send_json({"jobs": jobs.list_jobs()})
+                return
+
+            m_job = re.fullmatch(r"/api/jobs/([^/]+)", path)
+            if m_job:
+                jid = m_job.group(1)
+                if not wp.JOB_ID_RE.fullmatch(jid):
+                    self._send_json({"error": f"Invalid job_id: {jid}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                job = jobs.get(jid)
+                if not job:
+                    self._send_json({"error": f"Job not found: {jid}"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"job": job})
+                return
+
+            if path == "/api/planner/overview":
+                site_id = (qs.get("site") or [""])[0].strip()
+                month = (qs.get("month") or [""])[0].strip()
+                run_id = (qs.get("run_id") or [""])[0].strip()
+                if not site_id or site_id == "all":
+                    profs = list_profiles(workspace)
+                    site_id = profs[0]["id"] if profs else ""
+                if not site_id:
+                    self._send_json({"error": "No site profile available"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    self._send_json(wp.get_planner_overview(workspace, site_id, month=month, run_id=run_id))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/publish/overview":
+                site_id = (qs.get("site") or ["all"])[0].strip()
+                month = (qs.get("month") or [""])[0].strip()
+                try:
+                    self._send_json(wp.get_publish_overview(workspace, site_id=site_id, month=month))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/profiles":
@@ -880,6 +935,32 @@ def make_handler(
                     })
                 atomic_write_text(mp, json.dumps({"images": cleaned}, ensure_ascii=False, indent=2) + "\n")
                 self._send_json({"ok": True, "manifest_sha256": sha256_file(mp), "revision": compute_article_revision(d)})
+                return
+
+            m_pub = re.fullmatch(r"/api/articles/([^/]+)/publish", path)
+            if m_pub:
+                d = self._article_dir(m_pub.group(1))
+                if not d:
+                    return
+                sp = d / "state.json"
+                current_sha = sha256_file(sp) or ""
+                if body.get("base_sha256") and body.get("base_sha256") != current_sha:
+                    self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                    return
+                try:
+                    pub_state = wp.update_article_publish_state(d, body)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                except FileNotFoundError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({
+                    "ok": True,
+                    "publish": pub_state,
+                    "state_sha256": sha256_file(sp),
+                    "revision": compute_article_revision(d),
+                })
                 return
 
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
@@ -1278,16 +1359,24 @@ def make_handler(
                 if site_filter != "all" and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", site_filter):
                     self._send_json({"error": f"Invalid site filter: {site_filter}"}, HTTPStatus.BAD_REQUEST)
                     return
+                slug_single = str(body.get("slug") or "").strip()
+                slug_filter = None
+                if slug_single:
+                    if not SLUG_RE.fullmatch(slug_single):
+                        self._send_json({"error": f"Invalid slug: {slug_single}"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    slug_filter = {slug_single}
 
                 export_root = resolve_export_root(workspace, export_dir, site_id="" if site_filter == "all" else site_filter)
                 ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-                folder_name = f"geo-html-{site_filter}-{ts}"
+                suffix = f"-{slug_single}" if slug_single else ""
+                folder_name = f"geo-html-{site_filter}{suffix}-{ts}"
                 dest_dir = safe_resolve_child(export_root, folder_name)
                 try:
-                    exported = export_bundle(workspace, dest_dir, site_filter=site_filter)
-                except ValueError:
+                    exported = export_bundle(workspace, dest_dir, site_filter=site_filter, slug_filter=slug_filter)
+                except ValueError as exc:
                     self._send_json(
-                        {"error": "当前筛选下暂无已编译的正式 HTML，请先在步骤 4 编译正式版。"},
+                        {"error": str(exc) or "当前筛选下暂无已编译验收的正式 HTML，请先在步骤 4 编译并校验正式版。"},
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
@@ -1301,6 +1390,120 @@ def make_handler(
                     "count": exported["count"],
                     "files": exported["files"],
                 })
+                return
+
+            if path == "/api/planner/judges/probe":
+                market = str(body.get("market") or "cn").strip()
+                if market not in ("cn", "global"):
+                    self._send_json({"error": "market must be cn or global"}, HTTPStatus.BAD_REQUEST)
+                    return
+                res = wp.probe_judge_panel(workspace, market=market)
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/planner/bank/import":
+                site_id = str(body.get("site") or "").strip()
+                filename = str(body.get("filename") or "topics.md").strip()
+                b64 = str(body.get("content_base64") or "").strip()
+                month = str(body.get("month") or "").strip()
+                market = str(body.get("market") or "cn").strip()
+                if not site_id or not b64:
+                    self._send_json({"error": "site and content_base64 are required"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    limit = wp.parse_bounded_int(body.get("limit"), 100, 1, 200, "limit")
+                    raw = base64.b64decode(b64)
+                    res = wp.import_questions_to_bank(workspace, site_id, filename, raw, month=month, market=market, limit=limit)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": wp.sanitize_sensitive_text(str(exc), workspace)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(res, HTTPStatus.CREATED)
+                return
+
+            if path == "/api/planner/bank/sync-coverage":
+                site_id = str(body.get("site") or "").strip()
+                month = str(body.get("month") or "").strip()
+                try:
+                    res = wp.sync_bank_coverage(workspace, site_id, month=month)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": wp.sanitize_sensitive_text(str(exc), workspace)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/planner/score":
+                try:
+                    job, created = wp.start_scoring_job(jobs, workspace, body)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": wp.sanitize_sensitive_text(str(exc), workspace)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "created": created, "job": job}, HTTPStatus.ACCEPTED)
+                return
+
+            if path == "/api/planner/promote":
+                site_id = str(body.get("site") or "").strip()
+                run_id = str(body.get("run_id") or "").strip()
+                month = str(body.get("month") or "").strip()
+                ids = body.get("ids") if isinstance(body.get("ids"), list) else None
+                try:
+                    limit = wp.parse_bounded_int(body.get("limit"), 15, 1, 100, "limit")
+                    res = wp.promote_run(workspace, site_id, run_id, month=month, limit=limit, ids=ids)
+                except FileNotFoundError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": wp.sanitize_sensitive_text(str(exc), workspace)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/planner/export-batch":
+                site_id = str(body.get("site") or "").strip()
+                run_id = str(body.get("run_id") or "").strip()
+                start_date = str(body.get("start_date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                cadence = str(body.get("cadence") or "weekdays").strip()
+                ids = body.get("ids") if isinstance(body.get("ids"), list) else None
+                allow_refresh = bool(body.get("allow_refresh", False))
+                init_batch = bool(body.get("init_batch", False))
+                batch_id = str(body.get("batch_id") or "").strip()
+                try:
+                    count = wp.parse_bounded_int(body.get("count"), 10, 1, 60, "count")
+                    res = wp.export_run_to_batch(
+                        workspace, site_id, run_id,
+                        start_date=start_date, cadence=cadence, count=count,
+                        ids=ids, allow_refresh=allow_refresh, init_batch=init_batch,
+                        batch_id=batch_id,
+                    )
+                except FileNotFoundError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": wp.sanitize_sensitive_text(str(exc), workspace)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/planner/probes/record":
+                site_id = str(body.get("site") or "").strip()
+                month = str(body.get("month") or "").strip()
+                checkpoint = str(body.get("checkpoint") or "").strip()
+                probes = body.get("probes")
+                try:
+                    res = wp.record_probe_entry(workspace, site_id, month, checkpoint, probes)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(res)
+                return
+
+            m_sync = re.fullmatch(r"/api/sites/([^/]+)/sync-sitemap", path)
+            if m_sync:
+                try:
+                    job, created = wp.start_sitemap_sync_job(jobs, workspace, m_sync.group(1))
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True, "created": created, "job": job}, HTTPStatus.ACCEPTED)
                 return
 
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
