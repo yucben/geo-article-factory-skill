@@ -328,10 +328,12 @@ class GeoTopicPlannerTests(unittest.TestCase):
         req = urllib.request.Request("https://api.example.com/v1/chat/completions", headers={"Authorization": "Bearer secret"})
         with self.assertRaises(urllib.error.HTTPError) as ctx1:
             rh.redirect_request(req, None, 302, "Found", {}, "https://evil.example.org/steal")
-        ctx1.exception.close()
+        if getattr(ctx1.exception, "fp", None) is not None:
+            ctx1.exception.close()
         with self.assertRaises(urllib.error.HTTPError) as ctx2:
             rh.redirect_request(req, None, 302, "Found", {}, "http://api.example.com/v1/chat/completions")
-        ctx2.exception.close()
+        if getattr(ctx2.exception, "fp", None) is not None:
+            ctx2.exception.close()
 
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)

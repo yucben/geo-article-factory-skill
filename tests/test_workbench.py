@@ -281,7 +281,8 @@ class WorkbenchServerTest(unittest.TestCase):
         import os
         import signal
         import time
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_tmp:
+        td_kwargs = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
+        with tempfile.TemporaryDirectory(**td_kwargs) as iso_tmp:
             iso_ws = Path(iso_tmp)
             started = workbench.ensure_running_workbench(iso_ws, port=0, open_browser=False)
             pid = started["pid"]
