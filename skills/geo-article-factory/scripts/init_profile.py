@@ -350,6 +350,14 @@ def main() -> int:
             encoding="utf-8",
         )
 
+    init_warnings: list[str] = []
+    if not dedup_links and not args.allow_any_links:
+        init_warnings.append(
+            "No verified https:// links were extracted from KB; profile temporarily set allow_any_links=true. "
+            "Run sync_sitemap.py and set allow_any_links=false to enforce strict internal link whitelisting "
+            "(local .md and file:// links remain unconditionally blocked)."
+        )
+
     print(json.dumps({
         "status": "ok",
         "profile_id": pid,
@@ -363,6 +371,8 @@ def main() -> int:
         "asset_library": str(lib_path),
         "imported_assets_count": len(lib_items),
         "extracted_links_count": len(dedup_links),
+        "allow_any_links": profile_data["allow_any_links"],
+        "warnings": init_warnings,
     }, ensure_ascii=False, indent=2))
     return 0
 

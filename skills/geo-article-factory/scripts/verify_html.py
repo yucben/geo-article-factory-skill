@@ -22,7 +22,12 @@ from urllib.parse import urljoin, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from audit_helpers import compute_review_fingerprints, sha256_file  # noqa: E402
+from audit_helpers import (  # noqa: E402
+    audit_zh_title_length,
+    compute_review_fingerprints,
+    is_forbidden_local_doc_href,
+    sha256_file,
+)
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, parse_node_version, run_utf8  # noqa: E402
 
@@ -43,10 +48,14 @@ class StaticAuditor(HTMLParser):
         self.expected_wrapper = expected_wrapper
         self.site_url = site_url.strip()
         self.h1_count = 0
+        self.h1_texts: list[str] = []
+        self._in_h1 = False
+        self._cur_h1_parts: list[str] = []
         self.time_values: list[str] = []
         self.ids: set[str] = set()
         self.anchors: list[str] = []
         self.external_links: list[str] = []
+        self.local_doc_links: list[str] = []
         self.imgs: list[dict] = []
         self.forbidden_tags: list[str] = []
         self.forbidden_attrs: list[str] = []
@@ -70,6 +79,8 @@ class StaticAuditor(HTMLParser):
                 self.has_expected_wrapper = True
         if t == "h1":
             self.h1_count += 1
+            self._in_h1 = True
+            self._cur_h1_parts = []
         elif t == "time" and a.get("datetime"):
             self.time_values.append(a["datetime"])
         elif t in ("script", "iframe", "form", "svg", "object", "embed", "source", "input", "button", "noscript", "template"):
@@ -90,6 +101,8 @@ class StaticAuditor(HTMLParser):
                 self.external_resources.append(href)
         elif t == "a":
             href = a.get("href", "").strip()
+            if is_forbidden_local_doc_href(href):
+                self.local_doc_links.append(href)
             if href.startswith("#") and len(href) > 1:
                 self.anchors.append(href[1:])
             elif re.match(r"^https?://", href, re.I):
@@ -109,12 +122,21 @@ class StaticAuditor(HTMLParser):
             self._in_style = True
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "style":
+        t = tag.lower()
+        if t == "style":
             self._in_style = False
+        elif t == "h1" and self._in_h1:
+            self._in_h1 = False
+            txt = " ".join("".join(self._cur_h1_parts).split()).strip()
+            if txt:
+                self.h1_texts.append(txt)
+            self._cur_h1_parts = []
 
     def handle_data(self, data: str) -> None:
         if self._in_style:
             self.styles.append(data)
+        if self._in_h1:
+            self._cur_h1_parts.append(data)
 
 
 def run_python_cms_hook(html_text: str, cms_dir: Path) -> dict:
@@ -444,6 +466,19 @@ def audit_file(
     if broken_anchors:
         errors.append(f"Broken in-page anchors: {broken_anchors}")
 
+    if auditor.local_doc_links:
+        errors.append(
+            f"FORBIDDEN_LOCAL_DOC_LINKS: local/Markdown links must never ship to web HTML: {sorted(set(auditor.local_doc_links))}"
+        )
+
+    warnings: list[str] = []
+    if auditor.h1_texts:
+        zh_warn = int(cms_cfg.get("zh_title_warn_chars", 32))
+        zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
+        t_errs, t_warns = audit_zh_title_length(auditor.h1_texts[0], lang, warn_chars=zh_warn, max_chars=zh_max)
+        errors.extend(t_errs)
+        warnings.extend(t_warns)
+
     if forbidden_links:
         hit_forbidden = sorted({u for u in auditor.external_links if u in forbidden_links})
         if hit_forbidden:
@@ -452,7 +487,6 @@ def audit_file(
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
     allowed_raw = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
     allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
-    warnings: list[str] = []
     if enforce_links and allowed:
         unverified_links = [u for u in auditor.external_links if u not in allowed]
         if unverified_links:

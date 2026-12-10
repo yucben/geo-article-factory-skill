@@ -8,11 +8,98 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlparse
 
 MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
-MD_LINK_RE = re.compile(r'(?<!!)\[[^\]]*\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
+MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
+MD_REF_DEF_RE = re.compile(r'^\s*\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))', re.M)
+MD_FENCED_CODE_RE = re.compile(r'(?m)^```[^\n]*\n[\s\S]*?^```\s*$')
+MD_INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
 MD_URL_RE = re.compile(r'https?://[^\s<>"\')`]+')
+FILE_URL_RE = re.compile(r'file://[^\s<>"\')`]+', re.I)
+LEADING_H1_RE = re.compile(r'^\s*#\s+(.+?)\s*$', re.M)
+CJK_CHAR_RE = re.compile(r'[\u4e00-\u9fff]')
+FORBIDDEN_DOC_EXTS = (".md", ".markdown")
+
+
+def is_forbidden_local_doc_href(href: str) -> bool:
+    """Return True if href points to a local file:// URI or a .md/.markdown source document (including percent-encoded paths)."""
+    raw = str(href or "").strip()
+    if not raw or raw.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+        return False
+    low = raw.lower()
+    if low.startswith("file:"):
+        return True
+    parsed = urlparse(raw)
+    path_raw = (parsed.path or "").strip()
+    if not path_raw:
+        path_raw = raw.split("#", 1)[0].split("?", 1)[0].strip()
+    path_decoded = unquote(path_raw).strip().lower()
+    return any(path_decoded.endswith(ext) for ext in FORBIDDEN_DOC_EXTS)
+
+
+def extract_forbidden_local_doc_links(md_text: str) -> list[str]:
+    """Return sorted unique Markdown/local-file links (.md, .markdown, file://) outside code blocks/spans."""
+    scrubbed = MD_FENCED_CODE_RE.sub("", md_text or "")
+    scrubbed = MD_INLINE_CODE_RE.sub("", scrubbed)
+    hits: set[str] = set()
+    for m in MD_LINK_RE.finditer(scrubbed):
+        dest = (m.group(2) or m.group(3) or "").strip()
+        if is_forbidden_local_doc_href(dest):
+            hits.add(dest)
+    for m in MD_REF_DEF_RE.finditer(scrubbed):
+        dest = (m.group(1) or m.group(2) or "").strip()
+        if is_forbidden_local_doc_href(dest):
+            hits.add(dest)
+    for raw in MD_URL_RE.findall(scrubbed):
+        cleaned = raw.rstrip(".,;:!?。，；：！？")
+        if is_forbidden_local_doc_href(cleaned):
+            hits.add(cleaned)
+    for raw in FILE_URL_RE.findall(scrubbed):
+        cleaned = raw.rstrip(".,;:!?。，；：！？")
+        if cleaned:
+            hits.add(cleaned)
+    return sorted(hits)
+
+
+def extract_leading_h1(md_text: str) -> str:
+    """Extract visible text of the first Markdown H1 heading, stripping inline link URLs and emphasis markup."""
+    m = LEADING_H1_RE.search(md_text or "")
+    if not m:
+        return ""
+    text = m.group(1).strip()
+    text = re.sub(r"\s+#+\s*$", "", text).strip()
+    text = MD_IMAGE_RE.sub(lambda mm: (mm.group(1) or "").strip(), text)
+    text = MD_LINK_RE.sub(lambda mm: (mm.group(1) or "").strip(), text)
+    text = re.sub(r"[`*_~]+", "", text)
+    return " ".join(text.split()).strip()
+
+
+def audit_zh_title_length(
+    title: str,
+    lang: str,
+    warn_chars: int = 32,
+    max_chars: int = 36,
+) -> tuple[list[str], list[str]]:
+    """Audit Chinese SEO title length against Baidu SERP display limits (~28-32 chars)."""
+    clean = " ".join(str(title or "").split()).strip()
+    if not clean or lang == "en":
+        return [], []
+    # Only enforce Chinese character budget when the title itself contains Chinese characters
+    if not CJK_CHAR_RE.search(clean):
+        return [], []
+    n = len(clean)
+    errors: list[str] = []
+    warnings: list[str] = []
+    if max_chars > 0 and n > max_chars:
+        errors.append(
+            f"ZH_TITLE_TOO_LONG ({n} chars > {max_chars} max; Baidu SERP truncates ~28-32 chars): '{clean}'"
+        )
+    elif warn_chars > 0 and n > warn_chars:
+        warnings.append(
+            f"ZH_TITLE_LONG ({n} chars > {warn_chars} recommended for Baidu SERP ~28-32 chars): '{clean}'"
+        )
+    return errors, warnings
 
 
 def sha256_file(path: Path) -> str | None:
@@ -154,7 +241,7 @@ def extract_markdown_urls(md_text: str, site_url: str = "") -> list[str]:
             urls.append(cleaned)
     base = site_url.strip()
     for m in MD_LINK_RE.finditer(md_text):
-        dest = (m.group(1) or m.group(2) or "").strip()
+        dest = (m.group(2) or m.group(3) or "").strip()
         if not dest or dest.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
             continue
         if dest.startswith(("http://", "https://")):
