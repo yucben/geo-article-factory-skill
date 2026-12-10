@@ -1347,6 +1347,24 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertNotIn("ZH_TITLE", p_direct_en.stdout)
 
+            # 3b. Percent-encoded .md links, reference links, inline code exemptions, H1 markup stripping, and English titles in ZH body
+            enc_md = ws / "encoded.md"
+            enc_md.write_text("# 正常中文标题测试\n\n查看[编码死链](/intro%2Emd)与[引用死链][src]。\n\n[src]: /02-doc.%6darkdown#s\n", encoding="utf-8")
+            p_enc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(enc_md), "--theme", "emerald-clean", "--out", str(ws / "d_enc.html")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_enc.returncode, 0)
+            self.assertIn("FORBIDDEN_LOCAL_DOC_LINKS", p_enc.stdout + p_enc.stderr)
+
+            sys.path.insert(0, str(SCRIPTS_DIR))
+            import audit_helpers as ah  # noqa: PLC0415
+
+            self.assertEqual(ah.extract_forbidden_local_doc_links("示例代码：`[demo](/intro.md)`\n\n```md\n[code](/a.md)\n```\n"), [])
+            self.assertEqual(ah.extract_forbidden_local_doc_links("[ref][r]\n\n[r]: /intro%2Emd\n"), ["/intro%2Emd"])
+            self.assertEqual(ah.extract_leading_h1("# [三十字以内标准标题](https://example.com/about)\n"), "三十字以内标准标题")
+            self.assertEqual(ah.audit_zh_title_length("How to Evaluate a Private-Label Cosmetics OEM Manufacturer in Guangzhou", "zh"), ([], []))
+
             # 4. Built-in daohe editorial-guide forbids vague standalone R&D sentence and anchors to 8 universities + /about
             daohe_guide = (REPO_ROOT / "skills" / "geo-article-factory" / "profiles" / "daohe" / "editorial-guide.md").read_text(encoding="utf-8")
             self.assertIn("厦门大学、暨南大学等八所高校", daohe_guide)
