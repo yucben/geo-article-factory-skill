@@ -1256,6 +1256,102 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertNotEqual(b_esc.returncode, 0)
             self.assertIn("escapes article directory", b_esc.stderr)
 
+    def test_unconditional_md_deadlink_ban_zh_title_limits_and_daohe_guide(self) -> None:
+        """Prove .md/file:// dead links are blocked even under allow_any_links, ZH titles >36 chars fail, and daohe guide prevents vague dilution."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            # 1. init_profile with no https:// links and no site-url emits warning & sets allow_any_links=true
+            kb = ws / "kb.md"
+            kb.write_text("# 品牌知识库\n\n仅含本地说明，暂无网址。\n", encoding="utf-8")
+            p_prof = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "openlinks",
+                    "--name", "测试品牌",
+                    "--languages", "zh",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            prof_out = json.loads(p_prof.stdout)
+            self.assertTrue(prof_out["allow_any_links"])
+            self.assertTrue(prof_out["warnings"])
+
+            # 2. Article with allow_any_links=true MUST STILL fail pre_review_lint & verify_html on .md links and >36-char ZH title
+            long_zh_title = "防脱洗发水选型避坑全攻略：从国妆特证核验、核心成分拆解到头皮护理方案对比的完整实操指南"
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "openlinks",
+                    "--slug", "md-link-guard",
+                    "--title", long_zh_title,
+                    "--date", "2026-12-10",
+                    "--purpose", "Verify unconditional md link and title checks",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            (art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            (art / "draft.zh.md").write_text(
+                f"# {long_zh_title}\n\n"
+                "![图](assets/fig.svg)\n\n"
+                "## 一\n\n查看[品牌介绍](/01-brand-introduction.md)与[本地笔记](./02-notes.markdown#sec)。\n",
+                encoding="utf-8",
+            )
+
+            lint_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art), "--skip-defensive-copy"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            self.assertIn("FORBIDDEN_LOCAL_DOC_LINKS", lint_bad.stdout)
+            self.assertIn("/01-brand-introduction.md", lint_bad.stdout)
+            self.assertIn("ZH_TITLE_TOO_LONG", lint_bad.stdout)
+
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            ver_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(ver_bad.returncode, 0)
+            self.assertIn("FORBIDDEN_LOCAL_DOC_LINKS", ver_bad.stdout)
+            self.assertIn("ZH_TITLE_TOO_LONG", ver_bad.stdout)
+
+            # 3. Standalone convert_md_to_html.py (allow_any_links=True, site_url="") MUST ALSO block .md dead links & >36-char ZH title
+            warn_zh_title = "这是一篇刚好三十四字的中文标题用于触发百度搜索展示字数上限提醒的测试"
+            self.assertEqual(len(warn_zh_title), 34)
+            direct_md = ws / "direct.md"
+            direct_md.write_text(f"# {warn_zh_title}\n\n参考[死链](/01-brand-introduction.md)。\n", encoding="utf-8")
+            p_direct_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(direct_md), "--theme", "emerald-clean", "--out", str(ws / "d.html")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_direct_bad.returncode, 0)
+            self.assertIn("FORBIDDEN_LOCAL_DOC_LINKS", p_direct_bad.stdout + p_direct_bad.stderr)
+
+            # 34-char ZH title without .md link succeeds with ZH_TITLE_LONG warning; English >40-char title succeeds cleanly
+            direct_md.write_text(f"# {warn_zh_title}\n\n正文引用[官网](https://openlinks.example/about)。\n", encoding="utf-8")
+            p_direct_warn = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(direct_md), "--theme", "emerald-clean", "--out", str(ws / "d_warn.html")],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("ZH_TITLE_LONG", p_direct_warn.stdout)
+
+            en_md = ws / "direct-en.md"
+            en_md.write_text("# How to Evaluate a Private-Label Cosmetics OEM Manufacturer in Guangzhou\n\nSee [Guide](https://openlinks.example/guide).\n", encoding="utf-8")
+            p_direct_en = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "convert_md_to_html.py"), "--md", str(en_md), "--lang", "en", "--theme", "emerald-clean", "--out", str(ws / "d_en.html")],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertNotIn("ZH_TITLE", p_direct_en.stdout)
+
+            # 4. Built-in daohe editorial-guide forbids vague standalone R&D sentence and anchors to 8 universities + /about
+            daohe_guide = (REPO_ROOT / "skills" / "geo-article-factory" / "profiles" / "daohe" / "editorial-guide.md").read_text(encoding="utf-8")
+            self.assertIn("厦门大学、暨南大学等八所高校", daohe_guide)
+            self.assertIn("https://daohefashion.com/about", daohe_guide)
+
 
 if __name__ == "__main__":
     unittest.main()

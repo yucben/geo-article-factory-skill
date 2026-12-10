@@ -21,6 +21,9 @@ from urllib.parse import urlparse
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    audit_zh_title_length,
+    extract_forbidden_local_doc_links,
+    extract_leading_h1,
     extract_markdown_urls,
     extract_svg_texts,
     resolve_referenced_assets,
@@ -85,6 +88,7 @@ def lint_language(
     lang: str,
     cluster_links_path: str = "",
     skip_defensive_copy: bool = False,
+    state_title: str = "",
 ) -> dict:
     draft_path = article_dir / f"draft.{lang}.md"
     errors: list[str] = []
@@ -140,7 +144,28 @@ def lint_language(
                 extra = f" ({note})" if note else ""
                 errors.append(f"Terminology rule violated in {surf_name}: matched '{snippet}'{hint}{extra}")
 
-    # 2. URL allowlist + bilingual routing isolation + cluster required/forbidden links
+    # 2. Unconditional local/Markdown dead-link ban (NEVER bypassed by allow_any_links)
+    local_doc_links = extract_forbidden_local_doc_links(draft_text)
+    if local_doc_links:
+        errors.append(
+            f"FORBIDDEN_LOCAL_DOC_LINKS: local/Markdown links must never ship to web articles: {local_doc_links}"
+        )
+
+    # 2b. Chinese SEO title length check (Baidu SERP ~28-32 chars; checks draft H1 & state.json title)
+    cms_cfg = profile.get("cms_constraints") or {}
+    zh_warn = int(cms_cfg.get("zh_title_warn_chars", 32))
+    zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
+    checked_titles: list[str] = []
+    h1_title = extract_leading_h1(draft_text)
+    for cand_title in (h1_title, state_title):
+        clean_t = " ".join(str(cand_title or "").split()).strip()
+        if clean_t and clean_t not in checked_titles:
+            checked_titles.append(clean_t)
+            t_errs, t_warns = audit_zh_title_length(clean_t, lang, warn_chars=zh_warn, max_chars=zh_max)
+            errors.extend(t_errs)
+            warnings.extend(t_warns)
+
+    # 2c. URL allowlist + bilingual routing isolation + cluster required/forbidden links
     urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
@@ -234,6 +259,7 @@ def main() -> int:
     if not cluster_path and state.get("cluster_links_path") and Path(state["cluster_links_path"]).is_file():
         cluster_path = str(state["cluster_links_path"])
 
+    state_titles = state.get("titles") if isinstance(state.get("titles"), dict) else {}
     reports = [
         lint_language(
             article_dir=article_dir,
@@ -242,6 +268,7 @@ def main() -> int:
             lang=lang,
             cluster_links_path=cluster_path,
             skip_defensive_copy=args.skip_defensive_copy,
+            state_title=str(state_titles.get(lang) or ""),
         )
         for lang in langs
     ]

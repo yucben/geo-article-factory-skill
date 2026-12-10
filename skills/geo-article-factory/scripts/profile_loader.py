@@ -108,6 +108,8 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
             "rasterize_svg_to_webp": True,
             "max_image_edge": 1800,
             "require_cover_image": True,
+            "zh_title_warn_chars": 32,
+            "zh_title_max_chars": 36,
             **(data.get("cms_constraints") or {}),
         },
     }

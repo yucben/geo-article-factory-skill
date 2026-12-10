@@ -8,11 +8,86 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
 MD_LINK_RE = re.compile(r'(?<!!)\[[^\]]*\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
 MD_URL_RE = re.compile(r'https?://[^\s<>"\')`]+')
+FILE_URL_RE = re.compile(r'file://[^\s<>"\')`]+', re.I)
+LEADING_H1_RE = re.compile(r'^\s*#\s+(.+?)\s*$', re.M)
+CJK_CHAR_RE = re.compile(r'[\u4e00-\u9fff]')
+FORBIDDEN_DOC_EXTS = (".md", ".markdown")
+
+
+def is_forbidden_local_doc_href(href: str) -> bool:
+    """Return True if href points to a local file:// URI or a .md/.markdown source document."""
+    raw = str(href or "").strip()
+    if not raw or raw.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+        return False
+    low = raw.lower()
+    if low.startswith("file:"):
+        return True
+    parsed = urlparse(raw)
+    path_clean = (parsed.path or "").strip().lower()
+    if not path_clean:
+        path_clean = raw.split("#", 1)[0].split("?", 1)[0].strip().lower()
+    return any(path_clean.endswith(ext) for ext in FORBIDDEN_DOC_EXTS)
+
+
+def extract_forbidden_local_doc_links(md_text: str) -> list[str]:
+    """Return sorted unique Markdown/local-file links (.md, .markdown, file://) that must never ship to web HTML."""
+    hits: set[str] = set()
+    for m in MD_LINK_RE.finditer(md_text):
+        dest = (m.group(1) or m.group(2) or "").strip()
+        if is_forbidden_local_doc_href(dest):
+            hits.add(dest)
+    for raw in MD_URL_RE.findall(md_text):
+        cleaned = raw.rstrip(".,;:!?。，；：！？")
+        if is_forbidden_local_doc_href(cleaned):
+            hits.add(cleaned)
+    for raw in FILE_URL_RE.findall(md_text):
+        cleaned = raw.rstrip(".,;:!?。，；：！？")
+        if cleaned:
+            hits.add(cleaned)
+    return sorted(hits)
+
+
+def extract_leading_h1(md_text: str) -> str:
+    """Extract the first Markdown H1 heading text, stripped of inline emphasis/code backticks."""
+    m = LEADING_H1_RE.search(md_text or "")
+    if not m:
+        return ""
+    text = m.group(1).strip()
+    text = re.sub(r"\s+#+\s*$", "", text).strip()
+    return text
+
+
+def audit_zh_title_length(
+    title: str,
+    lang: str,
+    warn_chars: int = 32,
+    max_chars: int = 36,
+) -> tuple[list[str], list[str]]:
+    """Audit Chinese SEO title length against Baidu SERP display limits (~28-32 chars)."""
+    clean = " ".join(str(title or "").split()).strip()
+    if not clean:
+        return [], []
+    if lang != "zh" and not CJK_CHAR_RE.search(clean):
+        return [], []
+    if lang == "en":
+        return [], []
+    n = len(clean)
+    errors: list[str] = []
+    warnings: list[str] = []
+    if max_chars > 0 and n > max_chars:
+        errors.append(
+            f"ZH_TITLE_TOO_LONG ({n} chars > {max_chars} max; Baidu SERP truncates ~28-32 chars): '{clean}'"
+        )
+    elif warn_chars > 0 and n > warn_chars:
+        warnings.append(
+            f"ZH_TITLE_LONG ({n} chars > {warn_chars} recommended for Baidu SERP ~28-32 chars): '{clean}'"
+        )
+    return errors, warnings
 
 
 def sha256_file(path: Path) -> str | None:
