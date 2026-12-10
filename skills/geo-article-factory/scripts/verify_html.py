@@ -199,7 +199,10 @@ def audit_review_gate(
     if not lang_rows:
         return [f"No blind review record found for language '{lang}' in reviews/score-history.json."], [], {"status": "missing_lang"}
 
-    latest = lang_rows[-1]
+    latest = max(
+        enumerate(lang_rows),
+        key=lambda pair: (int(pair[1].get("round") or 0), str(pair[1].get("timestamp") or ""), pair[0]),
+    )[1]
     round_num = latest.get("round")
     decision = str(latest.get("decision") or "")
     review_mode = str(latest.get("review_mode") or "multi_vendor")
@@ -269,6 +272,72 @@ def audit_review_gate(
         "draft_sha256_checked": bool(recorded_draft_sha),
     }
     return errors, warnings, gate_info
+
+
+def audit_build_provenance(
+    article_dir: Path,
+    html_path: Path,
+    lang: str,
+    state: dict | None = None,
+) -> list[str]:
+    """Ensure dist HTML matches the current draft, SVGs, manifest, and state metadata it was built from."""
+    bm_path = article_dir / "dist" / "build-manifest.json"
+    if not bm_path.is_file():
+        return []
+    try:
+        bm = json.loads(bm_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return [f"BUILD_PROVENANCE_UNREADABLE ({lang}): dist/build-manifest.json is corrupted."]
+
+    outputs = bm.get("outputs") if isinstance(bm, dict) else None
+    if not isinstance(outputs, list):
+        return []
+    matched = next(
+        (
+            o for o in outputs
+            if isinstance(o, dict)
+            and (o.get("lang") == lang or Path(str(o.get("file") or "")).name == html_path.name)
+        ),
+        None,
+    )
+    if not matched:
+        return [f"BUILD_PROVENANCE_MISSING ({lang}): {html_path.name} not found in dist/build-manifest.json."]
+
+    errors: list[str] = []
+    rec_html_sha = matched.get("html_sha256")
+    cur_html_sha = sha256_file(html_path)
+    if rec_html_sha and cur_html_sha and rec_html_sha != cur_html_sha:
+        errors.append(f"STALE_HTML_ARTIFACT ({lang}): {html_path.name} modified after build_html.mjs.")
+
+    inputs = matched.get("inputs")
+    if isinstance(inputs, dict):
+        draft_path = article_dir / f"draft.{lang}.md"
+        cur_fp = compute_review_fingerprints(article_dir, lang, draft_path)
+        if inputs.get("draft_sha256") and cur_fp.get("draft_sha256") != inputs.get("draft_sha256"):
+            errors.append(
+                f"STALE_HTML_BUILD_INPUTS ({lang}): draft.{lang}.md changed since dist HTML was compiled. Re-run build_html.mjs."
+            )
+        if "manifest_sha256" in inputs and cur_fp.get("manifest_sha256") != inputs.get("manifest_sha256"):
+            errors.append(
+                f"STALE_HTML_BUILD_MANIFEST ({lang}): assets/manifest.json changed since dist HTML was compiled. Re-run build_html.mjs."
+            )
+        if isinstance(inputs.get("svg_hashes"), dict) and (cur_fp.get("svg_hashes") or {}) != inputs.get("svg_hashes"):
+            errors.append(
+                f"STALE_HTML_BUILD_SVG ({lang}): referenced SVG diagram(s) changed since dist HTML was compiled. Re-run build_html.mjs."
+            )
+        if isinstance(state, dict):
+            titles = state.get("titles") or {}
+            cur_title = str(titles.get(lang) or titles.get("zh") or titles.get("en") or state.get("slug") or "")
+            if inputs.get("title") is not None and cur_title != str(inputs.get("title")):
+                errors.append(
+                    f"STALE_HTML_BUILD_META ({lang}): state.json title changed since dist HTML was compiled. Re-run build_html.mjs."
+                )
+            cur_date = str(state.get("publish_date") or "")
+            if inputs.get("publish_date") is not None and cur_date != str(inputs.get("publish_date")):
+                errors.append(
+                    f"STALE_HTML_BUILD_META ({lang}): state.json publish_date changed since dist HTML was compiled. Re-run build_html.mjs."
+                )
+    return errors
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
@@ -407,6 +476,15 @@ def audit_file(
 
     review_gate: dict = {"status": "skipped"}
     if article_dir is not None:
+        state_obj = None
+        sp = article_dir / "state.json"
+        if sp.is_file():
+            try:
+                state_obj = json.loads(sp.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                state_obj = None
+        if not skip_review_gate:
+            errors.extend(audit_build_provenance(article_dir, html_path, lang, state=state_obj))
         rg_errors, rg_warnings, review_gate = audit_review_gate(
             article_dir,
             lang,

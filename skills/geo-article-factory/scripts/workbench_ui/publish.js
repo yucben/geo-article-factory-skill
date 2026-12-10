@@ -8,6 +8,7 @@ export function initPublishModule(ctx) {
     month: '',
     overview: null,
     editingSlug: null,
+    editingStateSha: '',
   };
 
   async function loadOverview(opts = {}) {
@@ -31,20 +32,22 @@ export function initPublishModule(ctx) {
 
     const c = ov.counts || {};
     const mSummary = ov.monthly_sheet?.lift_summary || {};
-    const t0Rate = mSummary.t0_mention_rate != null ? `${mSummary.t0_mention_rate}%` : '—';
-    const t30Rate = mSummary.t30_mention_rate != null ? `${mSummary.t30_mention_rate}%` : '—';
-    const pairedLift = (mSummary.paired_t30_mention_rate != null && mSummary.paired_t0_mention_rate != null)
-      ? Math.round((mSummary.paired_t30_mention_rate - mSummary.paired_t0_mention_rate) * 10) / 10
+    const t0Cite = mSummary.t0_citation_rate != null ? `${mSummary.t0_citation_rate}%` : '—';
+    const t30Cite = mSummary.t30_citation_rate != null ? `${mSummary.t30_citation_rate}%` : '—';
+    const t0Mention = mSummary.t0_mention_rate != null ? `${mSummary.t0_mention_rate}%` : '—';
+    const t30Mention = mSummary.t30_mention_rate != null ? `${mSummary.t30_mention_rate}%` : '—';
+    const pairedCiteLift = (mSummary.paired_t30_citation_rate != null && mSummary.paired_t0_citation_rate != null)
+      ? Math.round((mSummary.paired_t30_citation_rate - mSummary.paired_t0_citation_rate) * 10) / 10
       : null;
-    const lift = pairedLift != null
-      ? `${pairedLift >= 0 ? '+' : ''}${pairedLift}pp (${mSummary.paired_count || 0} 题配对)`
+    const citeLift = pairedCiteLift != null
+      ? `${pairedCiteLift >= 0 ? '+' : ''}${pairedCiteLift}pp (${mSummary.paired_count || 0} 题配对)`
       : '待录入';
 
     $('#publishKpiStrip').innerHTML = `
       <div class="kpi-card"><div class="kpi-label">草稿 / 生产中</div><div class="kpi-value">${c.drafting ?? 0}</div></div>
       <div class="kpi-card"><div class="kpi-label">待发布（已验收）</div><div class="kpi-value" style="color:var(--warn-ink)">${c.ready_to_publish ?? 0}</div></div>
       <div class="kpi-card"><div class="kpi-label">已发布上线</div><div class="kpi-value" style="color:var(--ok-ink)">${c.published ?? 0}</div></div>
-      <div class="kpi-card"><div class="kpi-label">AI 引用率（T0 → T+30d）</div><div class="kpi-value">${esc(t0Rate)} → ${esc(t30Rate)}</div><div class="muted small">配对净提升：${esc(lift)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">AI 引用率（T0 → T+30d）</div><div class="kpi-value">${esc(t0Cite)} → ${esc(t30Cite)}</div><div class="muted small">配对净提升：${esc(citeLift)} · 品牌提及率 ${esc(t0Mention)} → ${esc(t30Mention)}</div></div>
     `;
 
     renderArticleBoard(ov);
@@ -127,8 +130,9 @@ export function initPublishModule(ctx) {
   function openPublishModal(article) {
     if (!article) return;
     pubState.editingSlug = article.slug;
+    pubState.editingStateSha = article.state_sha256 || '';
     $('#pubModalSlugLabel').textContent = `${article.site} / ${article.slug}`;
-    $('#pubStatusSelect').value = article.publish?.status || (article.dist_ready ? 'published' : 'unpublished');
+    $('#pubStatusSelect').value = article.publish?.status || 'unpublished';
     $('#pubUrlZh').value = article.publish?.live_urls?.zh || '';
     $('#pubUrlEn').value = article.publish?.live_urls?.en || '';
     $('#pubUrlEnWrap').hidden = !(article.languages || []).includes('en');
@@ -149,10 +153,10 @@ export function initPublishModule(ctx) {
       await api(`/api/articles/${encodeURIComponent(slug)}/publish`, {
         method: 'PUT',
         body: JSON.stringify({
+          base_sha256: pubState.editingStateSha,
           status: $('#pubStatusSelect').value,
           live_urls,
           notes: $('#pubNotesInput').value || '',
-          slug_verified: Object.values(live_urls).some((u) => u.includes(slug)),
         }),
       });
       $('#modalPublishRecord').hidden = true;
@@ -217,7 +221,7 @@ export function initPublishModule(ctx) {
         $('#probeQuestionPreview').textContent = it.question;
         $('#probeItemId').value = it.id;
         $('#probeCheckpoint').value = cp;
-        $('#probeEngine').value = existing.engine || (ov.probe_site === 'huaxia' ? 'gpt' : 'doubao');
+        $('#probeEngine').value = existing.engine || ov.probe_default_engine || 'doubao';
         $('#probeMentioned').checked = Boolean(existing.brand_mentioned);
         $('#probeCited').checked = Boolean(existing.brand_cited);
         $('#probeCitedUrl').value = (existing.cited_urls || [])[0] || '';

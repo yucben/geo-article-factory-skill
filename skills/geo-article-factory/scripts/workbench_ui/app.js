@@ -607,7 +607,7 @@ function renderArticleList() {
       <button type="button" class="article-item ${a.slug === state.activeSlug && state.activeMode === 'articles' ? 'active' : ''}" data-slug="${esc(a.slug)}">
         <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}${pubTag}</span>
+          <span>${esc(siteTag)} · ${esc(phaseLabel(a.phase))}${pubTag}</span>
           ${scoreBadge}
         </div>
       </button>`;
@@ -783,8 +783,12 @@ function renderDraftStep() {
   const draft = d.drafts?.[state.draftLang] || { content: '', exists: false };
   $('#draftFilenameLabel').textContent = `draft.${state.draftLang}.md`;
   const ta = $('#draftTextarea');
-  ta.value = draft.content || '';
-  $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
+  if (!state.dirtyDraft) {
+    ta.value = draft.content || '';
+    $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
+  } else {
+    $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+  }
   const titleEl = $('#inpMetaTitle');
   titleEl.value = d.state.titles?.[state.draftLang] || '';
   $('#inpMetaDate').value = d.state.publish_date || '';
@@ -911,7 +915,7 @@ function renderReviewStep() {
         <div class="reviewer-box">
           <div class="slot-header-row">
             <strong>${esc(x.reviewer_model)}</strong>
-            <span class="score-pill ${x.parsed.total_score >= 85 ? '' : 'warn'}">${x.parsed.total_score} 分</span>
+            <span class="score-pill ${Number(x.parsed.total_score) >= 85 ? '' : 'warn'}">${esc(x.parsed.total_score)} 分</span>
           </div>
           ${bars}
         </div>`;
@@ -1756,6 +1760,12 @@ function bindEvents() {
     onArticleUpdated: async () => {
       await loadArticles(false);
     },
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (state.dirtyDraft) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
   });
   await Promise.all([loadProfiles(), loadKnowledgeBases(), loadHealth()]);
   await loadArticles(true);

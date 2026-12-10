@@ -186,19 +186,30 @@ def _attach_profile_meta_and_sitemap(data: dict, pf: Path, scope: str, workspace
     return data
 
 
-def list_profiles(workspace: Path | None = None) -> list[dict]:
+def list_profiles_with_errors(workspace: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """Return (valid_profiles, invalid_profiles) without letting one malformed profile crash callers."""
     found: dict[str, dict] = {}
+    invalid: list[dict] = []
     for scope, root in _search_roots(workspace):
         for p in sorted(root.iterdir()):
             pf = p / "profile.json"
             if not p.is_dir() or not pf.is_file():
                 continue
-            data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
-            pid = data["id"]
-            if pid in found:
-                continue  # workspace overrides builtin
-            found[pid] = _attach_profile_meta_and_sitemap(data, pf, scope, workspace=workspace)
-    return sorted(found.values(), key=lambda x: (0 if x["_meta"]["scope"] == "workspace" else 1, x["id"]))
+            try:
+                data = validate_profile(json.loads(pf.read_text(encoding="utf-8")), str(pf))
+                pid = data["id"]
+                if pid in found:
+                    continue  # workspace overrides builtin
+                found[pid] = _attach_profile_meta_and_sitemap(data, pf, scope, workspace=workspace)
+            except Exception as exc:  # noqa: BLE001
+                invalid.append({"scope": scope, "dir": p.name, "path": str(pf), "error": str(exc)})
+    valid = sorted(found.values(), key=lambda x: (0 if x["_meta"]["scope"] == "workspace" else 1, x["id"]))
+    return valid, invalid
+
+
+def list_profiles(workspace: Path | None = None) -> list[dict]:
+    valid, _ = list_profiles_with_errors(workspace)
+    return valid
 
 
 def load_profile(profile_id: str, workspace: Path | None = None, profile_path: Path | None = None) -> dict:

@@ -33,6 +33,7 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, unquote, urlparse
 import urllib.request
@@ -55,7 +56,7 @@ SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
-from profile_loader import PROFILE_ID_RE, list_profiles, load_profile, resolve_site_local_hooks  # noqa: E402
+from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
 import workbench_planner as wp  # noqa: E402
 
@@ -68,6 +69,53 @@ ALLOWED_KB_EXTS = {".md", ".markdown", ".txt"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_KB_BYTES = 15 * 1024 * 1024
 MAX_JSON_BODY = 35 * 1024 * 1024
+MAX_XLSX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
+
+_ARTICLE_LOCKS_GUARD = threading.Lock()
+_ARTICLE_LOCKS: dict[str, threading.Lock] = {}
+
+WORKBENCH_HTML_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'self'"
+)
+SVG_SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
+
+
+@contextmanager
+def _article_write_lock(article_dir: Path):
+    """Serialize per-article optimistic-lock check + atomic write across threads and processes."""
+    key = str(article_dir.resolve())
+    with _ARTICLE_LOCKS_GUARD:
+        tlock = _ARTICLE_LOCKS.setdefault(key, threading.Lock())
+    lock_path = article_dir / ".article.lock"
+    with tlock:
+        fh = lock_path.open("a+b")
+        try:
+            if os.name == "nt" and msvcrt is not None:
+                fh.seek(0)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            elif fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                if os.name == "nt" and msvcrt is not None:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -150,6 +198,9 @@ def parse_title_bank_bytes(filename: str, raw: bytes) -> list[dict]:
         rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
     elif ext == ".xlsx":
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            total_uncompressed = sum(info.file_size for info in z.infolist())
+            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise ValueError(f"Uncompressed .xlsx exceeds {MAX_XLSX_UNCOMPRESSED_BYTES} byte safety limit")
             ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
             sst: list[str] = []
             if "xl/sharedStrings.xml" in z.namelist():
@@ -679,7 +730,11 @@ def make_handler(
 
             if path == "/" or path == "/index.html":
                 html = (UI_DIR / "index.html").read_text(encoding="utf-8").replace("__CSRF_TOKEN__", csrf_token)
-                self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
+                self._send_bytes(
+                    html.encode("utf-8"),
+                    "text/html; charset=utf-8",
+                    extra_headers={"Content-Security-Policy": WORKBENCH_HTML_CSP},
+                )
                 return
             if path in ("/styles.css", "/app.js", "/planner.js", "/publish.js"):
                 fp = safe_resolve_child(UI_DIR, path.lstrip("/"))
@@ -700,7 +755,7 @@ def make_handler(
                 node_info = check_node_deps(workspace)
                 cdc_bin = shutil.which("check-defensive-copy")
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
-                profiles = list_profiles(workspace)
+                profiles, invalid_profiles = list_profiles_with_errors(workspace)
                 judge_cfg = wp.summarize_judge_config(workspace)
                 self._send_json({
                     "ok": True,
@@ -710,6 +765,7 @@ def make_handler(
                     "skill_dir": str(SKILL_DIR),
                     "articles_count": count,
                     "profiles_count": len(profiles),
+                    "invalid_profiles": invalid_profiles,
                     "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
                     "check_defensive_copy_available": bool(cdc_bin),
                     "companion_planner_installed": wp.find_planner_scripts_dir(workspace) is not None,
@@ -763,7 +819,11 @@ def make_handler(
                 return
 
             if path == "/api/profiles":
-                self._send_json({"profiles": enrich_profiles_with_kb_info(list_profiles(workspace))})
+                profiles, invalid_profiles = list_profiles_with_errors(workspace)
+                self._send_json({
+                    "profiles": enrich_profiles_with_kb_info(profiles),
+                    "invalid_profiles": invalid_profiles,
+                })
                 return
 
             if path == "/api/knowledge-bases":
@@ -820,7 +880,10 @@ def make_handler(
                 if not d:
                     return
                 try:
-                    target = safe_resolve_child(d / "assets", m_asset.group(2))
+                    assets_root = safe_resolve_child(d, "assets")
+                    target = safe_resolve_child(assets_root, m_asset.group(2))
+                    if target != d.resolve() and not target.is_relative_to(d.resolve()):
+                        raise ValueError("Asset escapes article sandbox")
                 except ValueError:
                     self._send_json({"error": "Invalid asset path"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -828,11 +891,13 @@ def make_handler(
                     self._send_json({"error": "Asset not found"}, HTTPStatus.NOT_FOUND)
                     return
                 ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                extra = {}
                 if target.suffix.lower() == ".svg":
                     ctype = "image/svg+xml"
+                    extra["Content-Security-Policy"] = SVG_SANDBOX_CSP
                 elif target.suffix.lower() == ".webp":
                     ctype = "image/webp"
-                self._send_bytes(target.read_bytes(), ctype)
+                self._send_bytes(target.read_bytes(), ctype, extra_headers=extra)
                 return
 
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
@@ -859,21 +924,24 @@ def make_handler(
                     self._send_json({"error": "Missing draft content"}, HTTPStatus.BAD_REQUEST)
                     return
                 dp = safe_resolve_child(d, f"draft.{lang}.md")
-                current_sha = sha256_file(dp) or ""
                 base_sha = body.get("base_sha256")
                 if base_sha is None:
                     self._send_json({"error": "Missing base_sha256 for optimistic locking"}, HTTPStatus.BAD_REQUEST)
                     return
-                if base_sha != current_sha:
-                    self._send_json({
-                        "error": "Conflict: file was modified externally (likely by your Agent). Refresh before saving.",
-                        "code": "conflict",
-                        "server_sha256": current_sha,
-                        "server_content": dp.read_text(encoding="utf-8") if dp.is_file() else "",
-                    }, HTTPStatus.CONFLICT)
-                    return
-                atomic_write_text(dp, content)
-                self._send_json({"ok": True, "sha256": sha256_file(dp), "revision": compute_article_revision(d)})
+                with _article_write_lock(d):
+                    current_sha = sha256_file(dp) or ""
+                    if base_sha != current_sha:
+                        self._send_json({
+                            "error": "Conflict: file was modified externally (likely by your Agent). Refresh before saving.",
+                            "code": "conflict",
+                            "server_sha256": current_sha,
+                            "server_content": dp.read_text(encoding="utf-8") if dp.is_file() else "",
+                        }, HTTPStatus.CONFLICT)
+                        return
+                    atomic_write_text(dp, content)
+                    new_sha = sha256_file(dp)
+                    rev = compute_article_revision(d)
+                self._send_json({"ok": True, "sha256": new_sha, "revision": rev})
                 return
 
             m_meta = re.fullmatch(r"/api/articles/([^/]+)/meta", path)
@@ -882,33 +950,36 @@ def make_handler(
                 if not d:
                     return
                 sp = d / "state.json"
-                current_sha = sha256_file(sp) or ""
-                if body.get("base_sha256") != current_sha:
-                    self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
-                    return
-                state = json.loads(sp.read_text(encoding="utf-8"))
-                pub_date = body.get("publish_date")
-                if pub_date is not None:
-                    if not isinstance(pub_date, str) or not DATE_RE.fullmatch(pub_date.strip()):
-                        self._send_json({"error": "publish_date must be YYYY-MM-DD"}, HTTPStatus.BAD_REQUEST)
+                with _article_write_lock(d):
+                    current_sha = sha256_file(sp) or ""
+                    if body.get("base_sha256") != current_sha:
+                        self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
                         return
-                    state["publish_date"] = pub_date.strip()
-                if isinstance(body.get("titles"), dict):
-                    for k in ("zh", "en"):
-                        if k in body["titles"] and isinstance(body["titles"][k], str):
-                            state.setdefault("titles", {})[k] = body["titles"][k].strip()
-                if isinstance(body.get("kickers"), dict):
-                    for k in ("zh", "en"):
-                        if k in body["kickers"] and isinstance(body["kickers"][k], str):
-                            state.setdefault("kickers", {})[k] = body["kickers"][k].strip()
-                if isinstance(body.get("meta_extra"), dict):
-                    for k in ("zh", "en"):
-                        if k in body["meta_extra"] and isinstance(body["meta_extra"][k], str):
-                            state.setdefault("meta_extra", {})[k] = body["meta_extra"][k].strip()
-                if isinstance(body.get("purpose"), str):
-                    state["purpose"] = body["purpose"].strip()
-                atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-                self._send_json({"ok": True, "state": state, "state_sha256": sha256_file(sp), "revision": compute_article_revision(d)})
+                    state = json.loads(sp.read_text(encoding="utf-8"))
+                    pub_date = body.get("publish_date")
+                    if pub_date is not None:
+                        if not isinstance(pub_date, str) or not DATE_RE.fullmatch(pub_date.strip()):
+                            self._send_json({"error": "publish_date must be YYYY-MM-DD"}, HTTPStatus.BAD_REQUEST)
+                            return
+                        state["publish_date"] = pub_date.strip()
+                    if isinstance(body.get("titles"), dict):
+                        for k in ("zh", "en"):
+                            if k in body["titles"] and isinstance(body["titles"][k], str):
+                                state.setdefault("titles", {})[k] = body["titles"][k].strip()
+                    if isinstance(body.get("kickers"), dict):
+                        for k in ("zh", "en"):
+                            if k in body["kickers"] and isinstance(body["kickers"][k], str):
+                                state.setdefault("kickers", {})[k] = body["kickers"][k].strip()
+                    if isinstance(body.get("meta_extra"), dict):
+                        for k in ("zh", "en"):
+                            if k in body["meta_extra"] and isinstance(body["meta_extra"][k], str):
+                                state.setdefault("meta_extra", {})[k] = body["meta_extra"][k].strip()
+                    if isinstance(body.get("purpose"), str):
+                        state["purpose"] = body["purpose"].strip()
+                    atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+                    new_sha = sha256_file(sp)
+                    rev = compute_article_revision(d)
+                self._send_json({"ok": True, "state": state, "state_sha256": new_sha, "revision": rev})
                 return
 
             m_man = re.fullmatch(r"/api/articles/([^/]+)/manifest", path)
@@ -917,24 +988,27 @@ def make_handler(
                 if not d:
                     return
                 mp = d / "assets" / "manifest.json"
-                current_sha = sha256_file(mp) or ""
-                if body.get("base_sha256") != current_sha:
-                    self._send_json({"error": "Conflict: manifest.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
-                    return
                 images = body.get("images")
                 if not isinstance(images, list):
                     self._send_json({"error": "images must be a list"}, HTTPStatus.BAD_REQUEST)
                     return
-                cleaned = []
-                for item in images:
-                    if not isinstance(item, dict):
-                        continue
-                    cleaned.append({
-                        k: v for k, v in item.items()
-                        if k in ("id", "file", "file_en", "source", "role", "placement", "alt_zh", "alt_en", "caption_zh", "caption_en", "shooting_brief")
-                    })
-                atomic_write_text(mp, json.dumps({"images": cleaned}, ensure_ascii=False, indent=2) + "\n")
-                self._send_json({"ok": True, "manifest_sha256": sha256_file(mp), "revision": compute_article_revision(d)})
+                with _article_write_lock(d):
+                    current_sha = sha256_file(mp) or ""
+                    if body.get("base_sha256") != current_sha:
+                        self._send_json({"error": "Conflict: manifest.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                        return
+                    cleaned = []
+                    for item in images:
+                        if not isinstance(item, dict):
+                            continue
+                        cleaned.append({
+                            k: v for k, v in item.items()
+                            if k in ("id", "file", "file_en", "source", "role", "placement", "alt_zh", "alt_en", "caption_zh", "caption_en", "shooting_brief")
+                        })
+                    atomic_write_text(mp, json.dumps({"images": cleaned}, ensure_ascii=False, indent=2) + "\n")
+                    new_sha = sha256_file(mp)
+                    rev = compute_article_revision(d)
+                self._send_json({"ok": True, "manifest_sha256": new_sha, "revision": rev})
                 return
 
             m_pub = re.fullmatch(r"/api/articles/([^/]+)/publish", path)
@@ -943,23 +1017,30 @@ def make_handler(
                 if not d:
                     return
                 sp = d / "state.json"
-                current_sha = sha256_file(sp) or ""
-                if body.get("base_sha256") and body.get("base_sha256") != current_sha:
-                    self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                base_sha = body.get("base_sha256")
+                if base_sha is None:
+                    self._send_json({"error": "Missing base_sha256 for optimistic locking"}, HTTPStatus.BAD_REQUEST)
                     return
-                try:
-                    pub_state = wp.update_article_publish_state(d, body)
-                except ValueError as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-                    return
-                except FileNotFoundError as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
-                    return
+                with _article_write_lock(d):
+                    current_sha = sha256_file(sp) or ""
+                    if base_sha != current_sha:
+                        self._send_json({"error": "Conflict: state.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
+                        return
+                    try:
+                        pub_state = wp.update_article_publish_state(d, body)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    except FileNotFoundError as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+                        return
+                    new_sha = sha256_file(sp)
+                    rev = compute_article_revision(d)
                 self._send_json({
                     "ok": True,
                     "publish": pub_state,
-                    "state_sha256": sha256_file(sp),
-                    "revision": compute_article_revision(d),
+                    "state_sha256": new_sha,
+                    "revision": rev,
                 })
                 return
 
@@ -1106,7 +1187,11 @@ def make_handler(
                 en_title = str(body.get("en_title") or "").strip()
                 pub_date = str(body.get("publish_date") or "today").strip()
                 purpose = str(body.get("purpose") or "").strip()
-                slug = str(body.get("slug") or "").strip() or make_slug_from_title(title, en_title)
+                raw_slug = str(body.get("slug") or "").strip().lower()
+                slug = raw_slug or make_slug_from_title(title, en_title)
+                if not SLUG_RE.fullmatch(slug):
+                    self._send_json({"error": f"Invalid slug: {slug}"}, HTTPStatus.BAD_REQUEST)
+                    return
                 kb_path = str(body.get("kb") or "").strip()
                 if not site or not title or not purpose:
                     self._send_json({"error": "site profile id, title, and purpose are required"}, HTTPStatus.BAD_REQUEST)
@@ -1151,8 +1236,12 @@ def make_handler(
                     self._send_json({"error": "Image size must be between 1 byte and 25 MB"}, HTTPStatus.BAD_REQUEST)
                     return
 
-                assets_dir = d / "assets"
-                raw_dir = assets_dir / "raw"
+                try:
+                    assets_dir = safe_resolve_child(d, "assets")
+                    raw_dir = safe_resolve_child(assets_dir, "raw")
+                except ValueError:
+                    self._send_json({"error": "Assets directory escapes article sandbox"}, HTTPStatus.BAD_REQUEST)
+                    return
                 raw_dir.mkdir(parents=True, exist_ok=True)
                 ts = datetime.now().strftime("%Y%m%d-%H%M%S")
                 atomic_write_bytes(raw_dir / f"{ts}-{safe_name}", raw)
@@ -1251,8 +1340,15 @@ def make_handler(
                 d = self._article_dir(m_rprompt.group(1))
                 if not d:
                     return
-                lang = str(body.get("lang") or "zh")
-                rnd = int(body.get("round") or 1)
+                lang = str(body.get("lang") or "zh").strip()
+                if lang not in ("zh", "en"):
+                    self._send_json({"error": "Invalid lang (must be zh or en)"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    rnd = wp.parse_bounded_int(body.get("round"), 1, 1, 10, "round")
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
                 proc = run_utf8(
                     [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
                      "--article-dir", str(d), "--lang", lang, "--round", str(rnd), "--mode", "prompt-only"],
@@ -1270,14 +1366,28 @@ def make_handler(
                 d = self._article_dir(m_ringest.group(1))
                 if not d:
                     return
-                lang = str(body.get("lang") or "zh")
-                rnd = int(body.get("round") or 1)
+                lang = str(body.get("lang") or "zh").strip()
+                if lang not in ("zh", "en"):
+                    self._send_json({"error": "Invalid lang (must be zh or en)"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    rnd = wp.parse_bounded_int(body.get("round"), 1, 1, 10, "round")
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
                 review_mode = str(body.get("review_mode") or "multi_vendor")
+                if review_mode not in ("multi_vendor", "single_vendor_fallback"):
+                    self._send_json({"error": "Invalid review_mode"}, HTTPStatus.BAD_REQUEST)
+                    return
                 responses = body.get("responses") or []
                 if not isinstance(responses, list) or not responses:
                     self._send_json({"error": "Provide at least one reviewer response"}, HTTPStatus.BAD_REQUEST)
                     return
-                rdir = d / "reviews" / f"{lang}-round-{rnd}"
+                try:
+                    rdir = safe_resolve_child(d, "reviews", f"{lang}-round-{rnd}")
+                except ValueError:
+                    self._send_json({"error": "Invalid review path"}, HTTPStatus.BAD_REQUEST)
+                    return
                 rdir.mkdir(parents=True, exist_ok=True)
                 rep_paths = []
                 for idx, item in enumerate(responses, 1):
@@ -1329,7 +1439,10 @@ def make_handler(
                 build_out = json.loads(b_proc.stdout)
                 verify_out = None
                 if mode == "dist":
+                    allow_unreviewed = bool(body.get("allow_unreviewed"))
                     v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d)]
+                    if not allow_unreviewed:
+                        v_cmd.append("--require-review-gate")
                     if cms_python_dir:
                         v_cmd.extend(["--cms-python-dir", cms_python_dir])
                     if cms_ts_sanitizer:
@@ -1339,12 +1452,13 @@ def make_handler(
                         verify_out = json.loads(v_proc.stdout)
                     except json.JSONDecodeError:
                         verify_out = {"all_passed": False, "error": v_proc.stderr.strip() or v_proc.stdout.strip()}
-                    if verify_out.get("all_passed"):
-                        sp = d / "state.json"
-                        st = read_json_if_exists(sp, {})
-                        if st:
-                            st["phase"] = "completed"
-                            atomic_write_text(sp, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
+                    if verify_out.get("all_passed") and not allow_unreviewed:
+                        with _article_write_lock(d):
+                            sp = d / "state.json"
+                            st = read_json_if_exists(sp, {})
+                            if st:
+                                st["phase"] = "completed"
+                                atomic_write_text(sp, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
                 self._send_json({
                     "ok": True,
                     "mode": mode,

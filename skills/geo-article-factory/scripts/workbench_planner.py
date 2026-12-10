@@ -34,6 +34,7 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
+from audit_helpers import sha256_file
 from export_publish_bundle import _check_verified_and_fresh
 from profile_loader import list_profiles, load_profile
 from runtime_env import run_utf8, utf8_env
@@ -1098,12 +1099,21 @@ def update_article_publish_state(article_dir: Path, payload: dict) -> dict:
     else:
         pub_at = ""
 
+    slug = str(state.get("slug") or article_dir.name).strip().lower()
+    computed_slug_verified = False
+    if slug and live_urls:
+        for raw_u in live_urls.values():
+            segs = [s.lower() for s in urllib.parse.urlparse(raw_u).path.strip("/").split("/") if s]
+            if slug in segs:
+                computed_slug_verified = True
+                break
+
     state["publish"] = {
         **existing,
         "status": status,
         "live_urls": live_urls,
         "published_at": pub_at,
-        "slug_verified": bool(payload.get("slug_verified", existing.get("slug_verified", bool(live_urls)))),
+        "slug_verified": computed_slug_verified,
         "notes": str(payload.get("notes") or "").strip()[:1000],
         "updated_at": now_iso(),
     }
@@ -1172,6 +1182,7 @@ def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") ->
                 "languages": langs,
                 "publish_date": st.get("publish_date") or "",
                 "phase": st.get("phase") or "initialized",
+                "state_sha256": sha256_file(d / "state.json") or "",
                 "dist_ready": dist_ready,
                 "verify_passed": verified_fresh,
                 "verify_reasons": verify_reasons[:3],
@@ -1205,9 +1216,23 @@ def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") ->
         months = ov.get("months") or []
         active_month = ov.get("active_month") or ""
 
+    probe_default_engine = ""
+    if isinstance(monthly_sheet, dict) and monthly_sheet.get("primary_engine"):
+        probe_default_engine = str(monthly_sheet["primary_engine"])
+    elif probe_site and probe_site in profile_map:
+        p_langs = [str(x).lower() for x in (profile_map[probe_site].get("languages") or [])]
+        p_market = str(profile_map[probe_site].get("market") or "").lower()
+        if p_market in ("overseas", "global", "en") or (p_langs and "zh" not in p_langs):
+            probe_default_engine = "gpt"
+        else:
+            probe_default_engine = "doubao"
+    else:
+        probe_default_engine = "doubao"
+
     return {
         "site": sid or "all",
         "probe_site": probe_site,
+        "probe_default_engine": probe_default_engine,
         "publisher_installed": publisher_installed,
         "counts": counts,
         "articles": rows,

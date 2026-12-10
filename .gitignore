@@ -7,4 +7,12 @@ articles/
 .pytest_cache/
 dist-test/
 .geo-factory-local.json
+.geo-workbench.json
+.geo-workbench.log
+.geo-workbench.lock
 .bank.lock
+.article.lock
+.score-history.lock
+knowledge-bases/
+exports/
+topic-bank/

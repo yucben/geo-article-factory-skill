@@ -17,7 +17,7 @@ from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
 configure_utf8_stdio()
-from verify_html import audit_review_gate  # noqa: E402
+from verify_html import audit_build_provenance, audit_review_gate  # noqa: E402
 
 
 def resolve_expected_url(state: dict, profile: dict | None, slug: str, lang: str) -> str:
@@ -31,8 +31,13 @@ def resolve_expected_url(state: dict, profile: dict | None, slug: str, lang: str
     return ""
 
 
-def _check_verified_and_fresh(article_dir: Path, html_file: Path, lang: str) -> str | None:
-    """Return None if dist HTML is verified and fresh, else an error reason."""
+def _check_verified_and_fresh(
+    article_dir: Path,
+    html_file: Path,
+    lang: str,
+    require_review_gate: bool = True,
+) -> str | None:
+    """Return None if dist HTML is verified, matches build inputs, and passes review gate."""
     vpath = article_dir / "dist" / "verify-report.json"
     if not vpath.is_file():
         return f"{article_dir.name} ({lang}): missing dist/verify-report.json (run verify_html.py first)"
@@ -52,8 +57,22 @@ def _check_verified_and_fresh(article_dir: Path, html_file: Path, lang: str) -> 
     rec_sha = matched.get("html_sha256")
     if rec_sha and rec_sha != sha256_file(html_file):
         return f"{article_dir.name} ({lang}): HTML changed after verify_html.py (stale dist artifact)"
-    # Also enforce review-gate freshness if review history exists
-    rg_errors, _, _ = audit_review_gate(article_dir, lang, require_review_gate=False, skip_review_gate=False)
+    state_obj = None
+    sp = article_dir / "state.json"
+    if sp.is_file():
+        try:
+            state_obj = json.loads(sp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            state_obj = None
+    bp_errors = audit_build_provenance(article_dir, html_file, lang, state=state_obj)
+    if bp_errors:
+        return f"{article_dir.name} ({lang}): {'; '.join(bp_errors)}"
+    rg_errors, _, _ = audit_review_gate(
+        article_dir,
+        lang,
+        require_review_gate=require_review_gate,
+        skip_review_gate=False,
+    )
     if rg_errors:
         return f"{article_dir.name} ({lang}): {'; '.join(rg_errors)}"
     return None
@@ -64,6 +83,7 @@ def build_publish_manifest_entries(
     site_filter: str = "all",
     slug_filter: set[str] | None = None,
     allow_unverified: bool = False,
+    allow_unreviewed: bool = False,
 ) -> tuple[list[tuple[str, Path, dict]], dict, list[str]]:
     """Collect verified dist/*.html files and construct verbatim publish-manifest entries."""
     ws = workspace.expanduser().resolve()
@@ -104,7 +124,7 @@ def build_publish_manifest_entries(
             m = re.search(r"-(zh|en)\.html$", hf.name)
             lang = m.group(1) if m else (st.get("languages") or ["zh"])[0]
             if not allow_unverified:
-                err = _check_verified_and_fresh(p, hf, lang)
+                err = _check_verified_and_fresh(p, hf, lang, require_review_gate=not allow_unreviewed)
                 if err:
                     skipped_reasons.append(err)
                     continue
@@ -135,9 +155,14 @@ def export_bundle(
     site_filter: str = "all",
     slug_filter: set[str] | None = None,
     allow_unverified: bool = False,
+    allow_unreviewed: bool = False,
 ) -> dict:
     items, publish_guides, skipped_reasons = build_publish_manifest_entries(
-        workspace, site_filter, slug_filter, allow_unverified=allow_unverified
+        workspace,
+        site_filter,
+        slug_filter,
+        allow_unverified=allow_unverified,
+        allow_unreviewed=allow_unreviewed,
     )
     if skipped_reasons and not allow_unverified:
         raise ValueError("Blocked unverified or stale dist HTML(s): " + " | ".join(skipped_reasons))
@@ -156,6 +181,7 @@ def export_bundle(
         "schema_version": 1,
         "site_filter": site_filter,
         "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "unreviewed_override": bool(allow_unreviewed or allow_unverified),
         "publish_guides": publish_guides,
         "article_count": len(manifest_articles),
         "articles": manifest_articles,
@@ -179,6 +205,7 @@ def main() -> int:
     parser.add_argument("--slugs", nargs="*", default=[], help="Optional specific article slugs to export")
     parser.add_argument("--out-dir", default="", help="Optional exact output folder path")
     parser.add_argument("--allow-unverified", action="store_true", help="Allow exporting unverified/stale dist HTMLs")
+    parser.add_argument("--allow-unreviewed", action="store_true", help="Allow exporting verified HTMLs without blind review history (records unreviewed_override in manifest)")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
@@ -193,7 +220,14 @@ def main() -> int:
 
     slug_set = {s.strip() for s in args.slugs if s.strip()} or None
     try:
-        result = export_bundle(ws, dest_dir, site_filter=site_id, slug_filter=slug_set, allow_unverified=args.allow_unverified)
+        result = export_bundle(
+            ws,
+            dest_dir,
+            site_filter=site_id,
+            slug_filter=slug_set,
+            allow_unverified=args.allow_unverified,
+            allow_unreviewed=args.allow_unreviewed,
+        )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

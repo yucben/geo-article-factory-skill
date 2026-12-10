@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -436,21 +438,35 @@ class WorkbenchServerTest(unittest.TestCase):
             "created_at": "2026-12-01T00:00:00Z",
         }), encoding="utf-8")
 
+        # Missing base_sha256 rejected with 400
+        code, _ = self._req("PUT", "/api/articles/legacy-14key-demo/publish", {
+            "status": "published",
+            "live_urls": {"zh": "https://sumu-living.example/guides/legacy-14key-demo"},
+        })
+        self.assertEqual(code, 400)
+
+        code, legacy_detail = self._req("GET", "/api/articles/legacy-14key-demo")
+        self.assertEqual(code, 200)
+        legacy_sha = legacy_detail["state_sha256"]
+
         # Reject invalid URL
         code, _ = self._req("PUT", "/api/articles/legacy-14key-demo/publish", {
+            "base_sha256": legacy_sha,
             "status": "published",
             "live_urls": {"zh": "javascript:alert(1)"},
         })
         self.assertEqual(code, 400)
 
-        # Valid publish update preserves legacy fields
+        # Valid publish update preserves legacy fields & verifies slug server-side
         code, pub = self._req("PUT", "/api/articles/legacy-14key-demo/publish", {
+            "base_sha256": legacy_sha,
             "status": "published",
             "live_urls": {"zh": "https://sumu-living.example/guides/legacy-14key-demo"},
             "notes": "Verified live slug",
         })
         self.assertEqual(code, 200)
         self.assertEqual(pub["publish"]["status"], "published")
+        self.assertTrue(pub["publish"]["slug_verified"])
         saved_state = json.loads((legacy_dir / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(saved_state["titles"]["zh"], "历史旧格式文章")
         self.assertEqual(saved_state["publish"]["live_urls"]["zh"], "https://sumu-living.example/guides/legacy-14key-demo")
@@ -672,12 +688,14 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertFalse(art_row["verify_passed"])
 
         code, pub1 = self._req("PUT", f"/api/articles/{slug1}/publish", {
+            "base_sha256": art_row["state_sha256"],
             "status": "published",
             "live_urls": {"zh": f"https://reg.example/guides/{slug1}"},
             "published_at": "2026-12-08T10:00:00Z",
         })
         self.assertEqual(code, 200)
         code, pub2 = self._req("PUT", f"/api/articles/{slug1}/publish", {
+            "base_sha256": pub1["state_sha256"],
             "status": "published",
             "live_urls": {"zh": f"https://reg.example/guides/{slug1}"},
             "notes": "Updated notes without published_at",
@@ -700,6 +718,120 @@ class WorkbenchServerTest(unittest.TestCase):
             pr_ok = wp.probe_judge_panel(self.ws, market="cn")
             self.assertTrue(pr_ok["ok"])
             self.assertTrue(pr_ok["all_ok"])
+
+    def test_panel_hardening_security_concurrency_and_fault_isolation(self) -> None:
+        """Regression suite for 3-vendor panel findings: review gate default, lang traversal, SVG CSP, concurrent save lock, broken profile isolation."""
+        # 1. Mixed-case slug normalizes cleanly on POST /api/articles
+        code, created = self._req("POST", "/api/articles", {
+            "site": "example-brand-cn",
+            "slug": "My-Hardening-Post",
+            "title": "加固测试文章",
+            "publish_date": "2026-12-10",
+            "purpose": "Security and concurrency test",
+            "kb": str(self.kb),
+        })
+        self.assertEqual(code, 201)
+        self.assertEqual(created["slug"], "my-hardening-post")
+        slug = created["slug"]
+
+        # 2. Unreviewed dist build fails review gate by default and does NOT mark phase=completed
+        code, _ = self._req("POST", f"/api/articles/{slug}/assets/upload", {
+            "filename": "cover.svg",
+            "content_base64": base64.b64encode(SAMPLE_SVG).decode(),
+        })
+        self.assertEqual(code, 200)
+        code, det = self._req("GET", f"/api/articles/{slug}")
+        code, saved = self._req("PUT", f"/api/articles/{slug}/draft", {
+            "lang": "zh",
+            "base_sha256": det["drafts"]["zh"]["sha256"],
+            "content": "# 加固测试文章\n\n![封面](assets/cover.svg)\n\n## 一\n\n参考[素木官网](https://sumu-living.example/)与[联系咨询](https://sumu-living.example/contact)。\n",
+        })
+        self.assertEqual(code, 200)
+        code, built = self._req("POST", f"/api/articles/{slug}/build", {"mode": "dist"})
+        self.assertEqual(code, 200)
+        self.assertFalse(built["verify"]["all_passed"])
+        self.assertNotEqual(built["detail"]["state"]["phase"], "completed")
+
+        # 3. SVG response carries strict sandbox CSP header
+        req = urllib.request.Request(f"{self.base}/api/articles/{slug}/asset/cover.svg")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            csp = resp.headers.get("Content-Security-Policy") or ""
+            self.assertIn("sandbox", csp)
+            self.assertIn("default-src 'none'", csp)
+
+        # 4. Path traversal via review/ingest `lang` parameter is rejected with 400
+        code, bad_lang = self._req("POST", f"/api/articles/{slug}/review/ingest", {
+            "lang": "../../../../tmp/evil",
+            "round": 1,
+            "responses": [{"model": "x", "text": "test"}],
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("Invalid lang", bad_lang["error"])
+
+        # Non-numeric round returns clean 400 JSON instead of crashing connection
+        code, bad_rnd = self._req("POST", f"/api/articles/{slug}/review/prompt", {
+            "lang": "zh",
+            "round": "not-a-number",
+        })
+        self.assertEqual(code, 400)
+
+        # 5. Concurrent draft PUTs with identical base_sha256 serialize cleanly: strictly one 200 and one 409
+        base_sha = saved["sha256"]
+        barrier = threading.Barrier(2)
+        results: list[int] = []
+
+        def _worker(tag: str) -> None:
+            barrier.wait(timeout=5)
+            c, _ = self._req("PUT", f"/api/articles/{slug}/draft", {
+                "lang": "zh",
+                "base_sha256": base_sha,
+                "content": f"# 加固测试文章\n\n![封面](assets/cover.svg)\n\n并发写入 {tag}\n",
+            })
+            results.append(c)
+
+        t1 = threading.Thread(target=_worker, args=("A",))
+        t2 = threading.Thread(target=_worker, args=("B",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(sorted(results), [200, 409])
+
+        # 6. Malformed profile.json is isolated without crashing /api/health, /api/profiles, or /api/articles
+        broken_dir = self.ws / "profiles" / "broken-site"
+        broken_dir.mkdir(parents=True, exist_ok=True)
+        (broken_dir / "profile.json").write_text("{ malformed json", encoding="utf-8")
+        try:
+            code, health = self._req("GET", "/api/health")
+            self.assertEqual(code, 200)
+            self.assertTrue(health["ok"])
+            self.assertTrue(any(x["dir"] == "broken-site" for x in health.get("invalid_profiles", [])))
+            code, profs = self._req("GET", "/api/profiles")
+            self.assertEqual(code, 200)
+            self.assertTrue(any(x["dir"] == "broken-site" for x in profs.get("invalid_profiles", [])))
+            code, arts = self._req("GET", "/api/articles")
+            self.assertEqual(code, 200)
+            self.assertIn("articles", arts)
+        finally:
+            shutil.rmtree(broken_dir, ignore_errors=True)
+
+        # 7. Assets directory symlink escape is blocked
+        if os.name != "nt":
+            with tempfile.TemporaryDirectory() as out_td:
+                outside = Path(out_td) / "outside_secret"
+                outside.mkdir(exist_ok=True)
+                (outside / "leak.svg").write_bytes(SAMPLE_SVG)
+                sym_art = self.ws / "articles" / "sym-escape-art"
+                sym_art.mkdir(parents=True, exist_ok=True)
+                (sym_art / "state.json").write_text(json.dumps({"slug": "sym-escape-art", "site": "example-brand-cn", "languages": ["zh"], "titles": {"zh": "x"}}), encoding="utf-8")
+                (sym_art / "assets").symlink_to(outside)
+                code, _ = self._req("GET", "/api/articles/sym-escape-art/asset/leak.svg")
+                self.assertEqual(code, 400)
+                code, _ = self._req("POST", "/api/articles/sym-escape-art/assets/upload", {
+                    "filename": "pwn.svg",
+                    "content_base64": base64.b64encode(SAMPLE_SVG).decode(),
+                })
+                self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":

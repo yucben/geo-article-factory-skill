@@ -307,6 +307,32 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             doctor.run_utf8 = orig_run
             doctor.shutil.which = orig_npm_which
 
+    def test_no_machine_local_paths_in_tracked_files(self) -> None:
+        """Fail if any tracked file leaks developer-specific home paths."""
+        git_bin = shutil.which("git")
+        if not git_bin:
+            return
+        proc = subprocess.run(
+            [git_bin, "-C", str(REPO_ROOT), "ls-files"],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        if proc.returncode != 0:
+            return
+        local_path_re = re.compile(r"(?:/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|C:\\Users\\[a-zA-Z0-9._-]+\\)")
+        allowed_placeholders = {"/home/user/", "/Users/user/", "/Users/you/", "C:\\Users\\you\\", "C:\\Users\\user\\"}
+        leaks = []
+        for rel in proc.stdout.splitlines():
+            if not rel or rel == "tests/test_repo_hygiene.py":
+                continue
+            fp = REPO_ROOT / rel
+            if not fp.is_file() or fp.suffix.lower() in (".png", ".jpg", ".webp", ".gif", ".ico"):
+                continue
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+            for m in local_path_re.finditer(txt):
+                if m.group(0) not in allowed_placeholders:
+                    leaks.append(f"{rel}: {m.group(0)}")
+        self.assertEqual(leaks, [], f"Machine-local paths found in tracked files: {leaks}")
+
 
 if __name__ == "__main__":
     unittest.main()

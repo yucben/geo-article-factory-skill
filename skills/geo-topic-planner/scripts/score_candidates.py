@@ -219,17 +219,33 @@ def _parse_judge_rows(text: str, expected_ids: set[str] | None = None) -> dict[s
             continue
         if expected_ids is not None and cid not in expected_ids:
             continue
-        score = float(row.get("total", row.get("score", 0.0)))
+        raw_score = row.get("total", row.get("score", None))
+        if isinstance(raw_score, bool) or raw_score is None:
+            continue
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            continue
+        if not (score == score) or score in (float("inf"), float("-inf")):
+            continue
         score = max(0.0, min(100.0, score))
-        veto = bool(row.get("veto", False))
-        dims = {
-            k: float(row[k])
-            for k in (
-                "commercial_intent", "buyer_authenticity", "ai_citation_fit", "kb_grounding",
-                "conversion_alignment", "information_gain", "cluster_value",
-            )
-            if k in row and isinstance(row[k], (int, float))
-        }
+        raw_veto = row.get("veto", False)
+        if isinstance(raw_veto, bool):
+            veto = raw_veto
+        elif isinstance(raw_veto, str):
+            veto = raw_veto.strip().lower() in ("true", "1", "yes", "y")
+        elif isinstance(raw_veto, (int, float)):
+            veto = raw_veto != 0
+        else:
+            veto = False
+        dims = {}
+        for k in (
+            "commercial_intent", "buyer_authenticity", "ai_citation_fit", "kb_grounding",
+            "conversion_alignment", "information_gain", "cluster_value",
+        ):
+            v = row.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                dims[k] = float(v)
         out[cid] = {
             "score": round(score, 2),
             "veto": veto,
