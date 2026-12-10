@@ -146,10 +146,11 @@ test('planner.js initializes cleanly with stub context', () => {
   assert.equal(typeof mod.loadOverview, 'function');
 });
 
-test('app.js escapes review scores/phases and preserves dirty draft buffer across workspace re-renders', () => {
+test('app.js escapes review scores/phases and preserves dirty draft buffer + base_sha256 across workspace re-renders', () => {
   const appSrc = fs.readFileSync(path.join(UI_DIR, 'app.js'), 'utf8');
   assert.match(appSrc, /\$\{esc\(x\.parsed\.total_score\)\}/, 'total_score must be escaped with esc()');
   assert.match(appSrc, /\$\{esc\(phaseLabel\(a\.phase\)\)\}/, 'article list phaseLabel must be escaped with esc()');
   assert.match(appSrc, /if\s*\(!state\.dirtyDraft\)\s*\{\s*ta\.value\s*=\s*draft\.content/, 'renderDraftStep must preserve dirtyDraft buffer');
+  assert.match(appSrc, /dirtyDraftBaseSha/, 'app.js must retain original base_sha256 while draft is dirty');
   assert.match(appSrc, /addEventListener\('beforeunload'/, 'app.js must warn on unload when draft is dirty');
 });

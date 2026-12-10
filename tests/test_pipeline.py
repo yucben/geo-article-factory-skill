@@ -240,8 +240,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertTrue(Path(json.loads(p.stdout)["prompt_file"]).is_file())
 
-            r1a = ws / "r1a.txt"
-            r1b = ws / "r1b.txt"
+            r1a = ws / "gpt-6.1-sol.txt"
+            r1b = ws / "claude-opus-5-5.txt"
             r1a.write_text('```json\n{"total_score": 81, "scores": {"factual_fidelity": 23}, "p0_blockers": [], "p1_improvements": ["a"]}\n```', encoding="utf-8")
             r1b.write_text('```json\n{"total_score": 83, "scores": {"factual_fidelity": 22}, "p0_blockers": [], "p1_improvements": ["b"]}\n```', encoding="utf-8")
             out1 = json.loads(subprocess.run(
@@ -495,8 +495,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "4", "--mode", "prompt-only"],
                 capture_output=True, text=True, check=True,
             )
-            rep_ok_a = ws / "r4-a.txt"
-            rep_ok_b = ws / "r4-b.txt"
+            rep_ok_a = ws / "gpt-6.1-sol.txt"
+            rep_ok_b = ws / "claude-opus-5-5.txt"
             rep_ok_a.write_text('```json\n{"total_score": 87, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
             rep_ok_b.write_text('```json\n{"total_score": 88, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
             ing_ok = json.loads(subprocess.run(
@@ -1156,6 +1156,37 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(p_dup.stdout)["review_mode"], "single_cross_vendor_degraded")
 
+            # 2b. Report declaring contradictory vendor ("anthropic" on a GPT model) and anonymous unknown-vendor stems fail closed
+            v_spoof = ws / "gpt-6.2-spoof.txt"
+            v_spoof.write_text('```json\n{"vendor": "anthropic", "total_score": 92, "scores": {"factual_fidelity": 25}, "p0_blockers": []}\n```', encoding="utf-8")
+            p_spoof = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(v_same_1), str(v_spoof)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(json.loads(p_spoof.stdout)["valid_reviewer_count"], 1)
+
+            anon_a = ws / "anon-a.txt"
+            anon_b = ws / "anon-b.txt"
+            anon_a.write_text('```json\n{"total_score": 90, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": ["a"]}\n```', encoding="utf-8")
+            anon_b.write_text('```json\n{"total_score": 91, "scores": {"factual_fidelity": 26}, "p0_blockers": [], "p1_improvements": ["b"]}\n```', encoding="utf-8")
+            p_anon = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(anon_a), str(anon_b)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_anon.returncode, 0)
+            self.assertEqual(json.loads(p_anon.stdout)["decision"], "review_failed_unverified_vendor")
+
+            # 2c. Malformed score report carrying a P0 blocker MUST still block passing reviewer
+            bad_with_p0 = ws / "claude-bad-score.txt"
+            bad_with_p0.write_text('```json\n{"total_score": 999, "p0_blockers": ["Fabricated certification claim"]}\n```', encoding="utf-8")
+            p_p0 = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(v_same_1), str(bad_with_p0)],
+                capture_output=True, text=True, check=True,
+            )
+            p0_out = json.loads(p_p0.stdout)
+            self.assertGreaterEqual(p0_out["p0_count"], 1)
+            self.assertNotEqual(p0_out["decision"], "pass_target_85")
+
             # 3. Approve Draft A, build & verify HTML A
             v_anthropic = ws / "claude-opus-5-5.txt"
             v_anthropic.write_text('```json\n{"total_score": 89, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
@@ -1166,6 +1197,18 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertEqual(json.loads(p_ok.stdout)["review_mode"], "multi_vendor")
             subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--require-review-gate"], check=True, capture_output=True)
+
+            # 3b. Missing build-manifest.json fails export closed (BUILD_PROVENANCE_MISSING)
+            bm_path = art / "dist" / "build-manifest.json"
+            bm_backup = bm_path.read_text(encoding="utf-8")
+            bm_path.unlink()
+            exp_no_bm = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws), "--site", "example-brand-cn", "--out-dir", str(ws / "nobm-out")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(exp_no_bm.returncode, 0)
+            self.assertIn("BUILD_PROVENANCE_MISSING", exp_no_bm.stderr)
+            bm_path.write_text(bm_backup, encoding="utf-8")
 
             # 4. Edit to Draft B, approve Draft B, but DO NOT rebuild HTML -> export MUST reject stale HTML built from Draft A!
             (art / "draft.zh.md").write_text(draft_a + "\n草稿 B 新增内容。\n", encoding="utf-8")

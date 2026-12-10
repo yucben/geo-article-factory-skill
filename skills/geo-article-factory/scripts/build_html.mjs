@@ -321,6 +321,10 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
     throw new Error(`Draft markdown missing: ${draftPath}`);
   }
   const rawMd = fs.readFileSync(draftPath, 'utf8');
+  const draftShaSnapshot = sha256Text(rawMd);
+  const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
+  const manifestShaSnapshot = sha256File(manifestFile);
+  const svgHashesSnapshot = {};
   const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
@@ -403,6 +407,10 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
 
     let replacementHtml = '';
     if (fs.existsSync(fullPath)) {
+      if (path.extname(fullPath).toLowerCase() === '.svg') {
+        const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
+        svgHashesSnapshot[normalizedRel] = sha256File(fullPath);
+      }
       const encoded = await encodeImageToWebp(fullPath, tier, maxEdgeCap);
       assetStats.push({
         slot: slot.slotIndex,
@@ -514,15 +522,11 @@ ${css}
 </html>
 `;
 
-  const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
-  const svgHashes = {};
-  for (const st of assetStats) {
-    if (st.wasSvg && st.file) {
-      const normalized = st.file.split(path.sep).join('/');
-      const absSvg = path.join(articleDir, st.file);
-      const digest = sha256File(absSvg);
-      if (digest) svgHashes[normalized] = digest;
-    }
+  if (sha256File(draftPath) !== draftShaSnapshot) {
+    throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): draft.${lang}.md changed during compilation; re-run build_html.mjs.`);
+  }
+  if (sha256File(manifestFile) !== manifestShaSnapshot) {
+    throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): assets/manifest.json changed during compilation; re-run build_html.mjs.`);
   }
 
   return {
@@ -533,9 +537,9 @@ ${css}
     missingFiles,
     tocCount: toc.length,
     inputs: {
-      draft_sha256: sha256File(draftPath),
-      manifest_sha256: sha256File(manifestFile),
-      svg_hashes: svgHashes,
+      draft_sha256: draftShaSnapshot,
+      manifest_sha256: manifestShaSnapshot,
+      svg_hashes: svgHashesSnapshot,
       title,
       publish_date: pubDate,
       slug: state.slug,

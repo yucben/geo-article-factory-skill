@@ -19,8 +19,21 @@ const state = {
   previewKind: 'dist',
   viewport: 'desktop',
   dirtyDraft: false,
+  dirtyDraftBaseSha: null,
   pollTimer: null,
 };
+
+function markDraftDirty() {
+  if (!state.dirtyDraft) {
+    state.dirtyDraftBaseSha = state.detail?.drafts?.[state.draftLang]?.sha256 || '';
+  }
+  state.dirtyDraft = true;
+}
+
+function clearDraftDirty() {
+  state.dirtyDraft = false;
+  state.dirtyDraftBaseSha = null;
+}
 
 let plannerMod = null;
 let publishMod = null;
@@ -628,7 +641,7 @@ async function selectArticle(slug) {
     if (!confirm('当前正文有未保存更改，确定切换文章？')) return;
   }
   state.activeSlug = slug;
-  state.dirtyDraft = false;
+  clearDraftDirty();
   $('#syncBanner').hidden = true;
   state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
   const langs = state.detail.state.languages || ['zh'];
@@ -716,7 +729,7 @@ function insertLinkAtCursor(url) {
   const anchorStart = start + 1;
   ta.focus();
   ta.setSelectionRange(anchorStart, anchorStart + label.length);
-  state.dirtyDraft = true;
+  markDraftDirty();
   $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
   renderInternalLinksBar();
   toast(`已插入内链：${shortUrlLabel(url)}`);
@@ -777,7 +790,7 @@ function renderDraftStep() {
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
     if (state.dirtyDraft && !confirm('当前正文有未保存更改，确定切换语言？')) return;
     state.draftLang = lang;
-    state.dirtyDraft = false;
+    clearDraftDirty();
     renderDraftStep();
   });
   const draft = d.drafts?.[state.draftLang] || { content: '', exists: false };
@@ -806,7 +819,9 @@ async function saveDraft() {
   if (!d) return;
   const lang = state.draftLang;
   const content = $('#draftTextarea').value;
-  const base_sha256 = d.drafts?.[lang]?.sha256 || '';
+  const base_sha256 = (state.dirtyDraft && state.dirtyDraftBaseSha !== null)
+    ? state.dirtyDraftBaseSha
+    : (d.drafts?.[lang]?.sha256 || '');
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/draft`, {
       method: 'PUT',
@@ -816,7 +831,7 @@ async function saveDraft() {
     d.drafts[lang].content = content;
     d.drafts[lang].exists = true;
     d.revision = res.revision;
-    state.dirtyDraft = false;
+    clearDraftDirty();
     toast(`已保存 draft.${lang}.md`);
   } catch (e) {
     if (e.status === 409) {
@@ -1412,7 +1427,7 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); saveMeta(); }
   });
   $('#draftTextarea').addEventListener('input', () => {
-    state.dirtyDraft = true;
+    markDraftDirty();
     const ta = $('#draftTextarea');
     $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
     autoGrow(ta);

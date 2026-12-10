@@ -227,8 +227,8 @@ class WorkbenchServerTest(unittest.TestCase):
             "round": 1,
             "review_mode": "multi_vendor",
             "responses": [
-                {"model": "vendor-a", "text": '```json\n{"total_score": 88, "scores": {"factual_fidelity": 24, "geo_extractability": 26, "conversion_clarity": 21, "operator_clarity": 17}, "p0_blockers": [], "p1_improvements": []}\n```'},
-                {"model": "vendor-b", "text": '```json\n{"total_score": 86, "scores": {"factual_fidelity": 23, "geo_extractability": 25, "conversion_clarity": 21, "operator_clarity": 17}, "p0_blockers": [], "p1_improvements": []}\n```'},
+                {"model": "gpt-6.1-sol", "text": '```json\n{"total_score": 88, "scores": {"factual_fidelity": 24, "geo_extractability": 26, "conversion_clarity": 21, "operator_clarity": 17}, "p0_blockers": [], "p1_improvements": []}\n```'},
+                {"model": "claude-opus-5-5", "text": '```json\n{"total_score": 86, "scores": {"factual_fidelity": 23, "geo_extractability": 25, "conversion_clarity": 21, "operator_clarity": 17}, "p0_blockers": [], "p1_improvements": []}\n```'},
             ],
         })
         self.assertEqual(code, 200)

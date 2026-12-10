@@ -1440,7 +1440,7 @@ def make_handler(
                 verify_out = None
                 if mode == "dist":
                     allow_unreviewed = bool(body.get("allow_unreviewed"))
-                    v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d)]
+                    v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d), "--no-update-state"]
                     if not allow_unreviewed:
                         v_cmd.append("--require-review-gate")
                     if cms_python_dir:
@@ -1458,6 +1458,7 @@ def make_handler(
                             st = read_json_if_exists(sp, {})
                             if st:
                                 st["phase"] = "completed"
+                                st["verified_at"] = datetime.now().isoformat(timespec="seconds")
                                 atomic_write_text(sp, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
                 self._send_json({
                     "ok": True,

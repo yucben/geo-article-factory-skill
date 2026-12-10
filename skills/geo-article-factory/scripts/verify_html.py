@@ -283,7 +283,7 @@ def audit_build_provenance(
     """Ensure dist HTML matches the current draft, SVGs, manifest, and state metadata it was built from."""
     bm_path = article_dir / "dist" / "build-manifest.json"
     if not bm_path.is_file():
-        return []
+        return [f"BUILD_PROVENANCE_MISSING ({lang}): dist/build-manifest.json not found. Re-run build_html.mjs."]
     try:
         bm = json.loads(bm_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -291,7 +291,7 @@ def audit_build_provenance(
 
     outputs = bm.get("outputs") if isinstance(bm, dict) else None
     if not isinstance(outputs, list):
-        return []
+        return [f"BUILD_PROVENANCE_INCOMPLETE ({lang}): dist/build-manifest.json missing outputs list."]
     matched = next(
         (
             o for o in outputs
@@ -306,14 +306,18 @@ def audit_build_provenance(
     errors: list[str] = []
     rec_html_sha = matched.get("html_sha256")
     cur_html_sha = sha256_file(html_path)
-    if rec_html_sha and cur_html_sha and rec_html_sha != cur_html_sha:
+    if not rec_html_sha:
+        errors.append(f"BUILD_PROVENANCE_INCOMPLETE ({lang}): missing html_sha256 in dist/build-manifest.json. Re-run build_html.mjs.")
+    elif cur_html_sha and rec_html_sha != cur_html_sha:
         errors.append(f"STALE_HTML_ARTIFACT ({lang}): {html_path.name} modified after build_html.mjs.")
 
     inputs = matched.get("inputs")
-    if isinstance(inputs, dict):
+    if not isinstance(inputs, dict) or not inputs.get("draft_sha256"):
+        errors.append(f"BUILD_PROVENANCE_INCOMPLETE ({lang}): missing build input fingerprints in dist/build-manifest.json. Re-run build_html.mjs.")
+    else:
         draft_path = article_dir / f"draft.{lang}.md"
         cur_fp = compute_review_fingerprints(article_dir, lang, draft_path)
-        if inputs.get("draft_sha256") and cur_fp.get("draft_sha256") != inputs.get("draft_sha256"):
+        if cur_fp.get("draft_sha256") != inputs.get("draft_sha256"):
             errors.append(
                 f"STALE_HTML_BUILD_INPUTS ({lang}): draft.{lang}.md changed since dist HTML was compiled. Re-run build_html.mjs."
             )
@@ -587,9 +591,35 @@ def main() -> int:
             all_ok = False
 
     if all_ok and not args.no_update_state:
-        state["phase"] = "completed"
-        state["verified_at"] = datetime.now().isoformat(timespec="seconds")
-        _atomic_write_json(state_path, state)
+        lock_file = article_dir / ".article.lock"
+        fh = lock_file.open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt  # noqa: PLC0415
+                fh.seek(0)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl  # noqa: PLC0415
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            latest_state = json.loads(state_path.read_text(encoding="utf-8"))
+            latest_state["phase"] = "completed"
+            latest_state["verified_at"] = datetime.now().isoformat(timespec="seconds")
+            _atomic_write_json(state_path, latest_state)
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt  # noqa: PLC0415
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl  # noqa: PLC0415
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
 
     out = {"site": profile["id"], "output_format": profile["output_format"], "slug": slug, "all_passed": all_ok, "reports": reports}
     (article_dir / "dist" / "verify-report.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -239,6 +239,16 @@ def evaluate_results(
         rev_name = str(r.get("reviewer_model") or "unknown")
         if not isinstance(p, dict):
             continue
+        # Preserve any reported P0 blockers even if score fields are malformed (fail-closed)
+        p0_raw = p.get("p0_blockers", [])
+        if isinstance(p0_raw, list):
+            for item in p0_raw:
+                if isinstance(item, str) and item.strip():
+                    all_p0.append({"reviewer": rev_name, "item": item.strip()})
+        elif p0_raw is not None:
+            schema_errors.append(f"{rev_name}: p0_blockers must be a list")
+            all_p0.append({"reviewer": rev_name, "item": "Malformed non-list p0_blockers field"})
+
         raw_total = p.get("total_score")
         if not _is_finite_num(raw_total) or not (0.0 <= float(raw_total) <= 100.0):
             schema_errors.append(f"{rev_name}: total_score must be a finite number in 0..100")
@@ -251,7 +261,6 @@ def evaluate_results(
         if not (0.0 <= fact_val <= 30.0):
             schema_errors.append(f"{rev_name}: scores.factual_fidelity must be in 0..30")
             continue
-        p0_raw = p.get("p0_blockers", [])
         p1_raw = p.get("p1_improvements", [])
         if not isinstance(p0_raw, list) or not isinstance(p1_raw, list):
             schema_errors.append(f"{rev_name}: p0_blockers and p1_improvements must be lists")
@@ -268,14 +277,16 @@ def evaluate_results(
         if chash:
             seen_hashes.add(chash)
 
+        model_vendor = detect_vendor(rev_name)
+        declared_vendor = str(p.get("vendor") or "").strip().lower()
+        if model_vendor != "unknown" and declared_vendor and declared_vendor != "unknown" and declared_vendor != model_vendor:
+            schema_errors.append(f"{rev_name}: declared vendor '{declared_vendor}' contradicts model vendor '{model_vendor}'")
+            continue
+        vendor = model_vendor if model_vendor != "unknown" else (declared_vendor or "unknown")
+
         valid_scores.append(float(p["total_score"]))
         factual_scores.append(fact_val)
-        declared_vendor = str(p.get("vendor") or "").strip().lower()
-        vendor = declared_vendor if declared_vendor and declared_vendor != "unknown" else detect_vendor(rev_name)
         valid_reviewers.append({"model": rev_name, "vendor": vendor})
-        for item in p0_raw:
-            if isinstance(item, str) and item.strip():
-                all_p0.append({"reviewer": rev_name, "item": item.strip()})
         for item in p1_raw:
             if isinstance(item, str) and item.strip():
                 all_p1.append({"reviewer": rev_name, "item": item.strip()})
@@ -291,7 +302,7 @@ def evaluate_results(
 
     effective_review_mode = review_mode
     degraded_reason = ""
-    same_vendor_violation = False
+    vendor_violation = False
     if review_mode == "multi_vendor":
         if len(valid_scores) == 1:
             effective_review_mode = "single_cross_vendor_degraded"
@@ -300,11 +311,15 @@ def evaluate_results(
             known_vendors = [rv["vendor"] for rv in valid_reviewers if rv["vendor"] != "unknown"]
             distinct_models = {rv["model"].strip().lower() for rv in valid_reviewers}
             if len(distinct_models) < 2:
-                same_vendor_violation = True
+                vendor_violation = True
                 effective_review_mode = "single_vendor_duplicate"
                 degraded_reason = "duplicate_reviewer_identity"
-            elif len(known_vendors) == len(valid_reviewers) and len(set(known_vendors)) < 2:
-                same_vendor_violation = True
+            elif len(known_vendors) < 2:
+                vendor_violation = True
+                effective_review_mode = "unverified_panel"
+                degraded_reason = "unverified_reviewer_vendors"
+            elif len(set(known_vendors)) < 2:
+                vendor_violation = True
                 effective_review_mode = "single_vendor_duplicate"
                 degraded_reason = f"same_vendor_reviewers:{known_vendors[0]}"
 
@@ -313,8 +328,8 @@ def evaluate_results(
 
     if not valid_scores:
         decision = "review_failed_no_valid_json"
-    elif same_vendor_violation:
-        decision = "review_failed_same_vendor"
+    elif vendor_violation:
+        decision = "review_failed_same_vendor" if effective_review_mode == "single_vendor_duplicate" else "review_failed_unverified_vendor"
     elif all_p0 or min_fact is None or min_fact < fact_floor:
         decision = "revise_p0_or_fact_floor" if round_num < max_rounds else "escalate_to_human"
     elif mean_score >= target:
@@ -533,7 +548,7 @@ def main() -> int:
             "draft_sha256": summary["draft_sha256"],
             "summary_path": str(round_dir / "summary.json"),
         }, ensure_ascii=False, indent=2))
-        return 0 if summary["valid_reviewer_count"] > 0 and summary["decision"] != "review_failed_same_vendor" else 1
+        return 0 if summary["valid_reviewer_count"] > 0 and summary["decision"] not in ("review_failed_same_vendor", "review_failed_unverified_vendor") else 1
 
     candidate_script = Path(args.herdr_script) if args.herdr_script else Path.home() / ".agents/skills/herdr-orch/scripts/run_cross_vendor_review.py"
     if not candidate_script.is_file():
@@ -569,6 +584,16 @@ def main() -> int:
         for fut in as_completed(futs):
             results.append(fut.result())
 
+    prior_rounds_herdr: set[int] = set()
+    hist_path_h = article_dir / "reviews" / "score-history.json"
+    if hist_path_h.is_file():
+        try:
+            for row in json.loads(hist_path_h.read_text(encoding="utf-8")):
+                if isinstance(row, dict) and row.get("lang", "zh") == args.lang and isinstance(row.get("round"), int):
+                    prior_rounds_herdr.add(int(row["round"]))
+        except (OSError, json.JSONDecodeError):
+            pass
+
     summary = evaluate_results(
         results,
         state,
@@ -577,6 +602,7 @@ def main() -> int:
         args.author_model,
         review_mode="multi_vendor",
         fingerprints=fingerprints,
+        prior_rounds=prior_rounds_herdr,
     )
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({
