@@ -23,6 +23,7 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 ## Context Pointers (Read Only What Applies)
 
 - **First-time install / host adaptation** (Claude Code, Codex, Cursor, WorkBuddy, Cindy, OpenClaw, fresh machine, `.geo-factory-local.json`): run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` and read [references/installation-and-hosts.md](references/installation-and-hosts.md).
+- **Safe upgrades & update checks**: `doctor.py` and the local workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, overwrite only `skills/*` and never touch workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
 - **Blind scoring & revision**: read [references/geo-rubric.md](references/geo-rubric.md) before running or revising blind reviews.

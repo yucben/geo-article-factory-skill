@@ -110,6 +110,12 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 | **Tier C** | 宿主单模型，但本机装有 `codex`/`claude`/`agy`/`gemini` 等 CLI 或外部 API | `--mode prompt-only` → 调用外部模型 CLI/API → `--mode ingest` |
 | **Tier D** | 纯单模型环境 | 生成 `blind-prompt.md` 交由人工转发其他模型贴回 `--mode ingest`（或用户明确批准后标记 `single_vendor_fallback`） |
 
+### 安全升级与版本更新提示
+
+- **自动静默检测（24 小时缓存）**：`doctor.py` 与本地工作台 `/api/health` 每 24 小时向 GitHub 静默比对 `skills/geo-article-factory/version.json`（2 秒超时、离线零报错、工作台后台异步刷新不阻塞加载）。发现新版本时，工作台顶栏会显示克制的 `↑ vX.Y.Z` 徽章，点击即可查看更新要点并一键复制安全升级命令或 Agent 升级指令；如需关闭自动检测，可设置环境变量 `GEO_FACTORY_NO_UPDATE_CHECK=1`（或在 `doctor.py` 传入 `--offline`）。
+- **CLI 用户升级**：直接运行 `npx skills add yucben/geo-article-factory-skill`，随后执行 `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`。
+- **独立目录 / WorkBuddy 用户安全升级**：仅覆盖更新 `skills/geo-article-factory`、`skills/geo-topic-planner`、`skills/geo-cms-publisher` 三个 Skill 目录下的脚本与文档，**保留**工作区里的 `profiles/`、`articles/`、`knowledge-bases/` 与 `.geo-factory-local.json`。
+
 ---
 
 ## 3 分钟接入新项目 & 开始写作

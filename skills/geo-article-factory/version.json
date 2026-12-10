@@ -1,0 +1,11 @@
+{
+  "version": "2.3.0",
+  "released_at": "2026-12-10",
+  "repo": "yucben/geo-article-factory-skill",
+  "release_url": "https://github.com/yucben/geo-article-factory-skill/releases",
+  "highlights": [
+    "无条件拦截 .md / .markdown / file:// 死链（即使 allow_any_links=true 或直转 HTML 也不放行）",
+    "新增中文 SEO 标题字数门禁（33–36 字提醒，>36 字阻断，防百度截断）与道和防稀释指引",
+    "工作台升级为瑞士校样纸感界面，默认强开盲评与编译溯源门禁、防并发丢稿并新增静默更新提醒"
+  ]
+}

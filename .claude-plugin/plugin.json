@@ -1,6 +1,6 @@
 {
   "name": "geo-article-factory",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "End-to-end 3-skill GEO content suite: upstream topic planner & market-routed judge panel (geo-topic-planner), profile-driven GEO article production engine & standalone MD-to-Base64-HTML converter (geo-article-factory), and host-agnostic CMS publisher (geo-cms-publisher).",
   "skills": "./skills"
 }

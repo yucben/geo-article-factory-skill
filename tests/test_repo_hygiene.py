@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 from runtime_env import detached_popen_kwargs, parse_node_version  # noqa: E402
 import doctor  # noqa: E402
 import verify_html  # noqa: E402
+import version_check  # noqa: E402
 
 
 class RepoHygieneAndCompatTests(unittest.TestCase):
@@ -332,6 +336,175 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
                 if m.group(0) not in allowed_placeholders:
                     leaks.append(f"{rel}: {m.group(0)}")
         self.assertEqual(leaks, [], f"Machine-local paths found in tracked files: {leaks}")
+
+    def test_version_manifests_in_sync_and_update_checker(self) -> None:
+        root_pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        skill_pkg = json.loads((GEO_SKILL / "package.json").read_text(encoding="utf-8"))
+        plugin_cfg = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        version_cfg = json.loads((GEO_SKILL / "version.json").read_text(encoding="utf-8"))
+
+        versions = {
+            "package.json": root_pkg.get("version"),
+            "skills/geo-article-factory/package.json": skill_pkg.get("version"),
+            ".claude-plugin/plugin.json": plugin_cfg.get("version"),
+            "skills/geo-article-factory/version.json": version_cfg.get("version"),
+        }
+        self.assertEqual(len(set(versions.values())), 1, f"Version manifests drifted: {versions}")
+        self.assertIsNotNone(version_check.parse_semver(str(version_cfg.get("version"))))
+
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn(".geo-update-check.json", gitignore)
+
+        # SemVer ordering & strict SemVer 2.0.0 rejection
+        self.assertTrue(version_check.is_newer_version("2.10.0", "2.3.0"))
+        self.assertFalse(version_check.is_newer_version("2.3.0", "2.3.0"))
+        self.assertFalse(version_check.is_newer_version("2.2.9", "2.3.0"))
+        self.assertTrue(version_check.is_newer_version("2.3.0", "2.3.0-rc.1"))
+        self.assertFalse(version_check.is_newer_version("2.3.0-rc.1", "2.3.0"))
+        for invalid_ver in ("3.0.0-..", "2.3.0-01", "02.3.0", "2.3", "9" * 80):
+            self.assertIsNone(version_check.parse_semver(invalid_ver), f"Must reject invalid SemVer: {invalid_ver}")
+            self.assertFalse(version_check.is_newer_version(invalid_ver, "2.3.0"))
+
+        # URL policy & malformed URL safety
+        self.assertFalse(version_check._is_allowed_fetch_url("https://169.254.169.254/latest/meta-data"))
+        self.assertFalse(version_check._is_allowed_fetch_url("https://127.0.0.1/version.json"))
+        self.assertFalse(version_check._is_allowed_fetch_url("https://localhost/version.json"))
+        self.assertFalse(version_check._is_allowed_fetch_url("https://["))
+        self.assertEqual(version_check._safe_https_url("https://["), version_check.DEFAULT_RELEASE_URL)
+
+        hits = {"count": 0}
+        payload_box: dict = {
+            "status": 200,
+            "location": "",
+            "body": json.dumps({
+                "version": "9.9.0",
+                "released_at": "2026-12-31",
+                "repo": "yucben/geo-article-factory-skill",
+                "release_url": "https://[",
+                "highlights": ["<b>New</b> update gate", "  Second highlight  "],
+            }).encode("utf-8"),
+        }
+
+        class _MockHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                hits["count"] += 1
+                self.send_response(payload_box["status"])
+                if payload_box.get("location"):
+                    self.send_header("Location", payload_box["location"])
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload_box["body"])
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), _MockHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            mock_url = f"http://127.0.0.1:{srv.server_address[1]}/version.json"
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td)
+                # 1. Fresh sync check detects newer version & sanitizes malformed release_url ("https://[")
+                res1 = version_check.check_for_update(ws, remote_url=mock_url, timeout_sec=2.0)
+                self.assertTrue(res1["has_update"])
+                self.assertEqual(res1["status"], "ok")
+                self.assertEqual(res1["latest"], "9.9.0")
+                self.assertFalse(res1["from_cache"])
+                self.assertEqual(res1["release_url"], version_check.DEFAULT_RELEASE_URL)
+                self.assertEqual(hits["count"], 1)
+
+                # 2. Second call uses 24h cache without hitting network
+                res2 = version_check.check_for_update(ws, remote_url=mock_url, timeout_sec=2.0)
+                self.assertTrue(res2["has_update"])
+                self.assertTrue(res2["from_cache"])
+                self.assertEqual(res2["status"], "ok")
+                self.assertEqual(hits["count"], 1)
+
+                # 3. Future-dated cache timestamp (clock rollback) is NOT treated as fresh
+                ws_future = ws / "future"
+                ws_future.mkdir()
+                (ws_future / ".geo-update-check.json").write_text(json.dumps({
+                    "latest": "2.3.0",
+                    "remote_url": mock_url,
+                    "release_url": "https://[",
+                    "checked_at_ts": time.time() + 30 * 86400,
+                    "status": "ok",
+                }), encoding="utf-8")
+                before_future_hits = hits["count"]
+                res_future = version_check.check_for_update(ws_future, remote_url=mock_url, timeout_sec=2.0)
+                self.assertEqual(hits["count"], before_future_hits + 1)
+                self.assertTrue(res_future["has_update"])
+                self.assertFalse(res_future["from_cache"])
+
+                # 4. Opt-out env var disables network even with force=True
+                orig_opt_out = os.environ.get("GEO_FACTORY_NO_UPDATE_CHECK")
+                try:
+                    os.environ["GEO_FACTORY_NO_UPDATE_CHECK"] = "1"
+                    before_opt_hits = hits["count"]
+                    res_opt = version_check.check_for_update(ws, remote_url=mock_url, force=True)
+                    self.assertTrue(res_opt["disabled"])
+                    self.assertEqual(hits["count"], before_opt_hits)
+                finally:
+                    if orig_opt_out is None:
+                        os.environ.pop("GEO_FACTORY_NO_UPDATE_CHECK", None)
+                    else:
+                        os.environ["GEO_FACTORY_NO_UPDATE_CHECK"] = orig_opt_out
+
+                # 5. Background mode returns immediately and refreshes cache asynchronously
+                ws_bg = ws / "bg"
+                ws_bg.mkdir()
+                res_bg = version_check.check_for_update(ws_bg, remote_url=mock_url, background=True)
+                self.assertTrue(res_bg["checking"])
+                self.assertEqual(res_bg["status"], "checking")
+                deadline = time.time() + 3.0
+                while time.time() < deadline and not (ws_bg / ".geo-update-check.json").is_file():
+                    time.sleep(0.05)
+                res_bg_after = version_check.check_for_update(ws_bg, remote_url=mock_url, background=True)
+                self.assertTrue(res_bg_after["has_update"])
+                self.assertTrue(res_bg_after["from_cache"])
+                self.assertFalse(res_bg_after["checking"])
+
+                # 6. Redirect to metadata / link-local IP is blocked by _SafeRedirectHandler
+                ws_redir = ws / "redir"
+                ws_redir.mkdir()
+                payload_box["status"] = 302
+                payload_box["location"] = "http://169.254.169.254/latest/meta-data"
+                payload_box["body"] = b""
+                res_redir = version_check.check_for_update(ws_redir, remote_url=mock_url, timeout_sec=1.0)
+                self.assertFalse(res_redir["has_update"])
+                self.assertEqual(res_redir["status"], "offline")
+
+                # 7. Bad JSON fails silently with status="offline" (never claims "ok")
+                ws_bad = ws / "bad"
+                ws_bad.mkdir()
+                payload_box["status"] = 200
+                payload_box["location"] = ""
+                payload_box["body"] = b"{not-json"
+                res_bad = version_check.check_for_update(ws_bad, remote_url=mock_url, timeout_sec=1.0)
+                self.assertFalse(res_bad["has_update"])
+                self.assertEqual(res_bad["status"], "offline")
+
+                # 8. doctor.py surfaces cached update in next_actions and supports --offline
+                env = dict(os.environ)
+                env["GEO_FACTORY_VERSION_URL"] = mock_url
+                env.pop("GEO_FACTORY_NO_UPDATE_CHECK", None)
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "doctor.py"), "--workspace", str(ws), "--offline"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                doc_report = json.loads(proc.stdout)
+                self.assertEqual(doc_report["version"], version_cfg["version"])
+                self.assertTrue(doc_report["update"]["has_update"])
+                self.assertTrue(any("Skill update available" in a for a in doc_report["next_actions"]))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

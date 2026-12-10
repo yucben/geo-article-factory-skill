@@ -154,3 +154,18 @@ test('app.js escapes review scores/phases and preserves dirty draft buffer + bas
   assert.match(appSrc, /dirtyDraftBaseSha/, 'app.js must retain original base_sha256 while draft is dirty');
   assert.match(appSrc, /addEventListener\('beforeunload'/, 'app.js must warn on unload when draft is dirty');
 });
+
+test('workbench UI wires update badge and safely escapes remote version highlights and release_url', () => {
+  const htmlSrc = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(UI_DIR, 'app.js'), 'utf8');
+
+  assert.match(htmlSrc, /id="btnUpdateBadge"\s+hidden/, 'topbar update badge must start hidden');
+  assert.match(htmlSrc, /id="modalSkillUpdate"\s+hidden/, 'skill update modal must exist and start hidden');
+  assert.match(appSrc, /function safeHttpsUrl\(/, 'app.js must guard external release_url with https-only check');
+  assert.match(appSrc, /highlights\.map\(\(h\) => `<li>\$\{esc\(h\)\}<\/li>`\)/, 'remote highlights must be escaped with esc()');
+  assert.match(appSrc, /最新 v\$\{esc\(u\.latest/, 'remote latest version must be escaped with esc()');
+  assert.match(appSrc, /\/api\/version-check/, 'app.js should re-check /api/version-check when background check is in flight');
+  assert.match(appSrc, /MAX_UPDATE_RECHECKS/, 'app.js should use bounded retries for background update recheck');
+  assert.match(appSrc, /finally\s*\{\s*updateRecheckTimer = null;/, 'app.js must reset updateRecheckTimer in finally');
+  assert.match(appSrc, /upd\?\.status === 'ok'/, 'app.js must only claim 已是最新 when status === ok');
+});

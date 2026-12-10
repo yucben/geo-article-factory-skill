@@ -173,6 +173,96 @@ function readFileAsBase64(file) {
   });
 }
 
+function safeHttpsUrl(url, fallback = 'https://github.com/yucben/geo-article-factory-skill/releases') {
+  const s = String(url ?? '').trim();
+  if (!s || /\s/.test(s)) return fallback;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' ? u.href : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+let updateRecheckTimer = null;
+let updateRecheckAttempts = 0;
+const MAX_UPDATE_RECHECKS = 4;
+
+function scheduleUpdateRecheck() {
+  if (updateRecheckTimer || updateRecheckAttempts >= MAX_UPDATE_RECHECKS) return;
+  const delayMs = 2000 + updateRecheckAttempts * 1000;
+  updateRecheckAttempts += 1;
+  updateRecheckTimer = setTimeout(async () => {
+    let keepPolling = false;
+    try {
+      const fresh = await api('/api/version-check');
+      if (state.health) state.health.update = fresh;
+      renderUpdateBadge(fresh);
+      keepPolling = Boolean(fresh?.checking);
+    } catch {
+      keepPolling = updateRecheckAttempts < MAX_UPDATE_RECHECKS;
+    } finally {
+      updateRecheckTimer = null;
+    }
+    if (keepPolling) scheduleUpdateRecheck();
+  }, delayMs);
+}
+
+function renderUpdateBadge(update) {
+  const badge = $('#btnUpdateBadge');
+  const label = $('#updateBadgeLabel');
+  if (!badge || !label) return;
+  if (update && update.has_update && update.latest) {
+    label.textContent = `v${update.latest}`;
+    badge.title = `发现新版本 v${update.latest}（当前 v${update.current || ''}），点击查看安全升级方式`;
+    badge.hidden = false;
+  } else {
+    badge.hidden = true;
+  }
+}
+
+function renderSkillUpdateModal() {
+  const u = state.health?.update;
+  const body = $('#skillUpdateBody');
+  if (!u || !body) return;
+  const releaseHref = safeHttpsUrl(u.release_url);
+  const cliCmd = u.update_commands?.npx_skills || 'npx skills add yucben/geo-article-factory-skill';
+  const agentPrompt = u.update_commands?.agent_prompt || '';
+  const highlights = Array.isArray(u.highlights) ? u.highlights : [];
+  body.innerHTML = [
+    `<div class="update-summary-bar">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="badge">当前 v${esc(u.current || '—')}</span>
+        <span class="faint">→</span>
+        <span class="badge accent">最新 v${esc(u.latest || '—')}</span>
+        ${u.released_at ? `<span class="mono-meta">${esc(u.released_at)}</span>` : ''}
+      </div>
+      <a class="btn btn-quiet btn-xs" href="${esc(releaseHref)}" target="_blank" rel="noopener noreferrer">查看 Release 说明 ↗</a>
+    </div>`,
+    highlights.length
+      ? `<div><div class="eyebrow" style="margin-bottom:6px">本次更新要点</div><ul class="update-highlights">${highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>`
+      : '',
+    `<p class="muted small">安全保证：以下升级方式仅更新 Skill 脚本与规范目录，不会覆盖或删除你工作区里的 <code>profiles/</code>、<code>articles/</code>、<code>knowledge-bases/</code> 与 <code>.geo-factory-local.json</code>。</p>`,
+    `<div class="update-cmd-card">
+      <div class="update-cmd-head">
+        <strong>方式一：命令行一键升级（Claude Code / Cursor / Codex / Antigravity）</strong>
+        <button type="button" class="btn btn-quiet btn-xs" id="btnCopyUpdateCli">复制命令</button>
+      </div>
+      <pre class="update-cmd-code">${esc(cliCmd)}</pre>
+    </div>`,
+    `<div class="update-cmd-card">
+      <div class="update-cmd-head">
+        <strong>方式二：发给 AI 助手安全升级（WorkBuddy / 独立文件夹安装）</strong>
+        <button type="button" class="btn btn-primary btn-xs" id="btnCopyUpdatePrompt">复制升级指令</button>
+      </div>
+      <pre class="update-cmd-code">${esc(agentPrompt)}</pre>
+    </div>`,
+  ].join('');
+  $('#btnCopyUpdateCli')?.addEventListener('click', () => copyText(cliCmd, '已复制升级命令'));
+  $('#btnCopyUpdatePrompt')?.addEventListener('click', () => copyText(agentPrompt, '已复制安全升级指令给 Agent'));
+  $('#modalSkillUpdate').hidden = false;
+}
+
 /* Health, Profiles & Knowledge Bases */
 async function loadHealth() {
   try {
@@ -186,6 +276,11 @@ async function loadHealth() {
         : '环境缺失';
     }
     if (dot) dot.className = `status-dot ${ok ? 'dot-ok' : 'dot-warn'}`;
+    renderUpdateBadge(state.health.update);
+    if (state.health.update?.checking) {
+      updateRecheckAttempts = 0;
+      scheduleUpdateRecheck();
+    }
   } catch {
     const txt = $('#envStatusText');
     const dot = $('#envStatusDot');
@@ -421,10 +516,10 @@ function renderEnvModal() {
   const nodeOk = Boolean(nodeBinOk && h.sharp_ok && h.markdown_it_ok);
   const installTarget = h.skill_dir || h.workspace || '.';
   const installCmd = `npm install --prefix "${installTarget}" sharp markdown-it`;
-  const row = (label, ok, hint, extraHtml = '') => `
+  const row = (label, ok, hint, extraHtml = '', badgeText = null) => `
     <div class="bank-row">
       <div style="min-width:0;flex:1"><strong>${esc(label)}</strong><p class="muted small">${esc(hint)}</p>${extraHtml}</div>
-      <span class="badge ${ok ? 'ok' : 'warn'}">${ok ? '正常' : '缺失'}</span>
+      <span class="badge ${ok ? 'ok' : 'warn'}">${esc(badgeText || (ok ? '正常' : '缺失'))}</span>
     </div>`;
   let nodeHint = 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪';
   let nodeExtra = '';
@@ -439,8 +534,31 @@ function renderEnvModal() {
         <button type="button" class="btn btn-ghost btn-sm" id="btnCopyNodeCmd">复制</button>
       </div>`;
   }
+  const upd = h.update;
+  const verCur = h.version || upd?.current || '—';
+  let verHint = `当前 v${verCur}（暂未连网核验，离线不影响使用）`;
+  let verBadge = '离线';
+  let verOk = true;
+  if (upd?.has_update) {
+    verHint = `当前 v${verCur} · 检测到新版本 v${upd.latest}`;
+    verBadge = '有更新';
+    verOk = false;
+  } else if (upd?.status === 'ok') {
+    verHint = `当前 v${verCur}（已是最新）`;
+    verBadge = '最新';
+  } else if (upd?.status === 'checking' || upd?.checking) {
+    verHint = `当前 v${verCur}（正在后台检查更新…）`;
+    verBadge = '检查中';
+  } else if (upd?.status === 'disabled' || upd?.disabled) {
+    verHint = `当前 v${verCur}（已关闭自动检查）`;
+    verBadge = '已关闭';
+  }
+  const verExtra = upd?.has_update
+    ? `<div class="env-cmd-box"><button type="button" class="btn btn-quiet btn-xs" id="btnEnvOpenUpdate">查看安全升级方式</button></div>`
+    : '';
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
+    row('GEO Article Factory 版本', verOk, verHint, verExtra, verBadge),
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
     row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
     row('上游选题规划 Skill (geo-topic-planner)', Boolean(h.companion_planner_installed), '七大维度核心词库、市场路由多模型评审团与一键排期建篇'),
@@ -450,6 +568,13 @@ function renderEnvModal() {
   ].join('');
   const copyBtn = $('#btnCopyNodeCmd');
   if (copyBtn) copyBtn.addEventListener('click', () => copyText(installCmd, '已复制 Node 依赖安装命令'));
+  const envUpdBtn = $('#btnEnvOpenUpdate');
+  if (envUpdBtn) {
+    envUpdBtn.addEventListener('click', () => {
+      $('#modalEnv').hidden = true;
+      renderSkillUpdateModal();
+    });
+  }
   const autoBtn = $('#btnAutoInstallNode');
   if (autoBtn) {
     autoBtn.addEventListener('click', async () => {
@@ -1324,6 +1449,7 @@ function openCmdPalette() {
 /* Wire Events */
 function bindEvents() {
   $('#envStatusTrigger').addEventListener('click', renderEnvModal);
+  $('#btnUpdateBadge')?.addEventListener('click', renderSkillUpdateModal);
   $('#btnMenuEnv')?.addEventListener('click', () => { closeAllPopovers(); renderEnvModal(); });
   $('#btnMenuNewArticle')?.addEventListener('click', () => { closeAllPopovers(); $('#btnNewArticle')?.click(); });
   $('#btnMenuImportBank')?.addEventListener('click', () => { closeAllPopovers(); $('#btnImportBank')?.click(); });
