@@ -93,6 +93,14 @@ Follow skills/geo-article-factory/references/installation-and-hosts.md:
 
 ---
 
+## Safe Upgrades & Update Notifications
+
+- **Silent 24h update check**: `doctor.py` and the local workbench (`/api/health`, non-blocking background refresh) check `skills/geo-article-factory/version.json` on GitHub once every 24 hours (2s timeout, silent offline failure). When a newer version is available, the workbench topbar shows a subtle `↑ vX.Y.Z` badge with one-click copyable upgrade commands. Disable anytime via `GEO_FACTORY_NO_UPDATE_CHECK=1` (or `doctor.py --offline`; automatically disabled in CI).
+- **CLI users**: re-run `npx skills add yucben/geo-article-factory-skill`, then run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`.
+- **Standalone / WorkBuddy users**: overwrite only the three skill folders (`skills/geo-article-factory`, `skills/geo-topic-planner`, `skills/geo-cms-publisher`) and **keep** your workspace's `profiles/`, `articles/`, `knowledge-bases/`, and `.geo-factory-local.json` intact.
+
+---
+
 ## Onboard a Project & Launch Workbench
 
 ```bash

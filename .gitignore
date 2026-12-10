@@ -10,6 +10,7 @@ dist-test/
 .geo-workbench.json
 .geo-workbench.log
 .geo-workbench.lock
+.geo-update-check.json
 .bank.lock
 .article.lock
 .score-history.lock

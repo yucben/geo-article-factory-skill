@@ -58,6 +58,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
 from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
+from version_check import check_for_update  # noqa: E402
 import workbench_planner as wp  # noqa: E402
 
 configure_utf8_stdio()
@@ -757,8 +758,11 @@ def make_handler(
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
                 profiles, invalid_profiles = list_profiles_with_errors(workspace)
                 judge_cfg = wp.summarize_judge_config(workspace)
+                update_info = check_for_update(workspace, background=True)
                 self._send_json({
                     "ok": True,
+                    "version": update_info["current"],
+                    "update": update_info,
                     "workspace": str(workspace),
                     "pid": os.getpid(),
                     "instance_id": instance_id,
@@ -774,6 +778,10 @@ def make_handler(
                     "active_jobs_count": jobs.active_count(),
                     **node_info,
                 })
+                return
+
+            if path == "/api/version-check":
+                self._send_json(check_for_update(workspace, background=True))
                 return
 
             if path == "/api/jobs":

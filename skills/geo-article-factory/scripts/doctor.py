@@ -21,6 +21,7 @@ SKILL_DIR = SCRIPTS_DIR.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from runtime_env import configure_utf8_stdio, parse_node_version, run_utf8  # noqa: E402
+from version_check import check_for_update  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -107,7 +108,7 @@ def _detect_browser_drivers(home: Path) -> list[str]:
     return drivers
 
 
-def diagnose(workspace: Path) -> dict:
+def diagnose(workspace: Path, *, allow_network: bool = True) -> dict:
     ws = workspace.expanduser().resolve()
     home = Path.home()
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -118,6 +119,7 @@ def diagnose(workspace: Path) -> dict:
     install_cmd = f'npm --prefix "{SKILL_DIR}" install --no-audit --no-fund'
 
     review = _detect_review_tier(home)
+    update_info = check_for_update(ws, allow_network=allow_network, background=False)
     companion_planner = SKILL_DIR.parent / "geo-topic-planner" / "SKILL.md"
     companion_publisher = SKILL_DIR.parent / "geo-cms-publisher" / "SKILL.md"
 
@@ -130,9 +132,17 @@ def diagnose(workspace: Path) -> dict:
         next_actions.append(f"Install Node runtime packages inside the skill directory: {install_cmd}")
     if not shutil.which("check-defensive-copy"):
         next_actions.append("Optional (recommended): install check-defensive-copy from https://github.com/yucben/anti-defensive-copy-skill.")
+    if update_info.get("has_update"):
+        next_actions.append(
+            f"Skill update available: v{update_info['current']} -> v{update_info['latest']} "
+            f"({update_info['release_url']}). Run `{update_info['update_commands']['npx_skills']}` "
+            f"or overwrite only skills/ directories (preserving profiles/, articles/, knowledge-bases/, .geo-factory-local.json)."
+        )
 
     return {
         "ok": sys.version_info >= (3, 9) and bool(node_tuple and node_tuple >= (18, 0, 0)) and sharp_ok and mdit_ok,
+        "version": update_info["current"],
+        "update": update_info,
         "os": platform.system().lower(),
         "is_wsl": _is_wsl(),
         "skill_dir": str(SKILL_DIR),
@@ -208,6 +218,7 @@ def main() -> int:
     parser.add_argument("--workspace", default=".", help="Workspace directory (default: current directory)")
     parser.add_argument("--install-deps", action="store_true", help="Install sharp & markdown-it inside the skill directory via npm")
     parser.add_argument("--write-local", action="store_true", help="Create or update <workspace>/.geo-factory-local.json with detected host capabilities")
+    parser.add_argument("--offline", action="store_true", help="Skip remote skill version check")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
@@ -215,7 +226,7 @@ def main() -> int:
     if args.install_deps:
         install_result = install_node_deps()
 
-    report = diagnose(ws)
+    report = diagnose(ws, allow_network=not args.offline)
     if install_result is not None:
         report["install_result"] = install_result
     write_error = None

@@ -42,6 +42,11 @@
           <span class="mono-meta" id="jobStatusElapsed">0s</span>
         </button>
 
+        <button type="button" class="update-pill" id="btnUpdateBadge" hidden title="发现新版本 Skill，点击查看安全升级说明">
+          <span class="update-arrow" aria-hidden="true">↑</span>
+          <span id="updateBadgeLabel">新版本</span>
+        </button>
+
         <button type="button" class="btn btn-ghost btn-sm" id="btnOpenCmd" title="命令面板 (⌘K / Ctrl+K)">
           <span class="faint">命令</span> <kbd class="kbd">⌘K</kbd>
         </button>
@@ -817,6 +822,17 @@
         <button type="button" class="icon-close" data-close-modal="modalEnv" aria-label="关闭">×</button>
       </div>
       <div class="modal-body" id="envDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Skill Update Available -->
+  <div class="modal-backdrop" id="modalSkillUpdate" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalSkillUpdateTitle">
+      <div class="modal-head">
+        <h2 id="modalSkillUpdateTitle">发现 Skill 新版本</h2>
+        <button type="button" class="icon-close" data-close-modal="modalSkillUpdate" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="skillUpdateBody"></div>
     </div>
   </div>
 
