@@ -10,7 +10,7 @@
 
 ## 核心特性
 
-本仓库不含任何绑定特定公司、行业或单一 Agent 宿主的写死逻辑，由 **三个高内聚 Skill** 组成完整闭环（**选题规划 → 生产编译 → CMS 发稿**）：
+本仓库核心引擎不写死任何单一公司或 Agent 宿主（内置 2 套通用示例 Profile + 2 套真实行业参考预设 `daohe` / `huaxia`，均可通过 `init_profile.py` 自由替换或扩展），由 **三个高内聚 Skill** 组成完整闭环（**选题规划 → 生产编译 → CMS 发稿**）：
 
 1. **`skills/geo-topic-planner`**（上游 GEO 选题规划、核心词库与市场路由评审团）：
    - **多源种子归集（`collect_seeds.py`）**：合并站点 `knowledge-base/`、业务询盘原话、GSC/5118/Ahrefs CSV 与免费百度/Google 下拉联想，自动前置双通道中英文防撞题检测与知识库证据核验。
@@ -161,7 +161,7 @@ geo-article-factory-skill/
 │   ├── geo-article-factory/
 │   │   ├── SKILL.md                        # 主工作流与 Fast-Path 规范
 │   │   ├── package.json                    # 独立运行时 Node 依赖（sharp + markdown-it）
-│   │   ├── profiles/                       # JSON Schema + 2 套通用示例 Profile
+│   │   ├── profiles/                       # JSON Schema + 4 套内置 Profile（2 套通用示例 + daohe / huaxia 参考预设）
 │   │   ├── references/                     # installation-and-hosts / site-profiles / geo-rubric / visuals-and-svg
 │   │   └── scripts/
 │   │       ├── doctor.py                   # 跨宿主环境自检与一键装依赖

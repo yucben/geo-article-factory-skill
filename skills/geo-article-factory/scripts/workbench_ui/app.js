@@ -19,8 +19,21 @@ const state = {
   previewKind: 'dist',
   viewport: 'desktop',
   dirtyDraft: false,
+  dirtyDraftBaseSha: null,
   pollTimer: null,
 };
+
+function markDraftDirty() {
+  if (!state.dirtyDraft) {
+    state.dirtyDraftBaseSha = state.detail?.drafts?.[state.draftLang]?.sha256 || '';
+  }
+  state.dirtyDraft = true;
+}
+
+function clearDraftDirty() {
+  state.dirtyDraft = false;
+  state.dirtyDraftBaseSha = null;
+}
 
 let plannerMod = null;
 let publishMod = null;
@@ -607,7 +620,7 @@ function renderArticleList() {
       <button type="button" class="article-item ${a.slug === state.activeSlug && state.activeMode === 'articles' ? 'active' : ''}" data-slug="${esc(a.slug)}">
         <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${esc(siteTag)} · ${phaseLabel(a.phase)}${pubTag}</span>
+          <span>${esc(siteTag)} · ${esc(phaseLabel(a.phase))}${pubTag}</span>
           ${scoreBadge}
         </div>
       </button>`;
@@ -628,7 +641,7 @@ async function selectArticle(slug) {
     if (!confirm('当前正文有未保存更改，确定切换文章？')) return;
   }
   state.activeSlug = slug;
-  state.dirtyDraft = false;
+  clearDraftDirty();
   $('#syncBanner').hidden = true;
   state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
   const langs = state.detail.state.languages || ['zh'];
@@ -716,7 +729,7 @@ function insertLinkAtCursor(url) {
   const anchorStart = start + 1;
   ta.focus();
   ta.setSelectionRange(anchorStart, anchorStart + label.length);
-  state.dirtyDraft = true;
+  markDraftDirty();
   $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
   renderInternalLinksBar();
   toast(`已插入内链：${shortUrlLabel(url)}`);
@@ -777,14 +790,18 @@ function renderDraftStep() {
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
     if (state.dirtyDraft && !confirm('当前正文有未保存更改，确定切换语言？')) return;
     state.draftLang = lang;
-    state.dirtyDraft = false;
+    clearDraftDirty();
     renderDraftStep();
   });
   const draft = d.drafts?.[state.draftLang] || { content: '', exists: false };
   $('#draftFilenameLabel').textContent = `draft.${state.draftLang}.md`;
   const ta = $('#draftTextarea');
-  ta.value = draft.content || '';
-  $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
+  if (!state.dirtyDraft) {
+    ta.value = draft.content || '';
+    $('#draftStatsLabel').textContent = `${(draft.content || '').length} 字符`;
+  } else {
+    $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
+  }
   const titleEl = $('#inpMetaTitle');
   titleEl.value = d.state.titles?.[state.draftLang] || '';
   $('#inpMetaDate').value = d.state.publish_date || '';
@@ -802,7 +819,9 @@ async function saveDraft() {
   if (!d) return;
   const lang = state.draftLang;
   const content = $('#draftTextarea').value;
-  const base_sha256 = d.drafts?.[lang]?.sha256 || '';
+  const base_sha256 = (state.dirtyDraft && state.dirtyDraftBaseSha !== null)
+    ? state.dirtyDraftBaseSha
+    : (d.drafts?.[lang]?.sha256 || '');
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/draft`, {
       method: 'PUT',
@@ -812,7 +831,7 @@ async function saveDraft() {
     d.drafts[lang].content = content;
     d.drafts[lang].exists = true;
     d.revision = res.revision;
-    state.dirtyDraft = false;
+    clearDraftDirty();
     toast(`已保存 draft.${lang}.md`);
   } catch (e) {
     if (e.status === 409) {
@@ -911,7 +930,7 @@ function renderReviewStep() {
         <div class="reviewer-box">
           <div class="slot-header-row">
             <strong>${esc(x.reviewer_model)}</strong>
-            <span class="score-pill ${x.parsed.total_score >= 85 ? '' : 'warn'}">${x.parsed.total_score} 分</span>
+            <span class="score-pill ${Number(x.parsed.total_score) >= 85 ? '' : 'warn'}">${esc(x.parsed.total_score)} 分</span>
           </div>
           ${bars}
         </div>`;
@@ -1408,7 +1427,7 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); saveMeta(); }
   });
   $('#draftTextarea').addEventListener('input', () => {
-    state.dirtyDraft = true;
+    markDraftDirty();
     const ta = $('#draftTextarea');
     $('#draftStatsLabel').textContent = `${ta.value.length} 字符（未保存）`;
     autoGrow(ta);
@@ -1467,8 +1486,10 @@ function bindEvents() {
     const d = state.detail;
     if (!d) return;
     const responses = [];
-    if ($('#txtRev1').value.trim()) responses.push({ model: 'external-reviewer-1', text: $('#txtRev1').value });
-    if ($('#txtRev2').value.trim()) responses.push({ model: 'external-reviewer-2', text: $('#txtRev2').value });
+    const rev1Model = ($('#inpRev1Model')?.value || '').trim() || 'gpt-6.1-sol';
+    const rev2Model = ($('#inpRev2Model')?.value || '').trim() || 'claude-opus-5-5';
+    if ($('#txtRev1').value.trim()) responses.push({ model: rev1Model, text: $('#txtRev1').value });
+    if ($('#txtRev2').value.trim()) responses.push({ model: rev2Model, text: $('#txtRev2').value });
     if (!responses.length) return toast('请至少粘贴一份模型评审回复', true);
     try {
       const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/review/ingest`, {
@@ -1756,6 +1777,12 @@ function bindEvents() {
     onArticleUpdated: async () => {
       await loadArticles(false);
     },
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (state.dirtyDraft) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
   });
   await Promise.all([loadProfiles(), loadKnowledgeBases(), loadHealth()]);
   await loadArticles(true);

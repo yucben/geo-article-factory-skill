@@ -4,6 +4,7 @@
  * Compiles Markdown + assets into offline self-contained Base64 WebP static HTML
  * using tokenized scoped CSS and automatic size-budget protection.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -55,6 +56,36 @@ function parseArgs(argv) {
   if (!out.articleDir) throw new Error('Usage: build_html.mjs --article-dir <dir> [--mode preview|dist] [--lang zh|en]');
   if (!['preview', 'dist'].includes(out.mode)) throw new Error(`Invalid mode: ${out.mode}`);
   return out;
+}
+
+function sha256File(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function sha256Text(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function safeResolveAsset(articleDir, relPath) {
+  if (path.isAbsolute(relPath)) {
+    throw new Error(`Asset path must be relative to article directory: ${relPath}`);
+  }
+  const baseReal = fs.realpathSync(articleDir);
+  const candidate = path.resolve(baseReal, relPath);
+  const rel = path.relative(baseReal, candidate);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Asset path escapes article directory: ${relPath}`);
+  }
+  if (fs.existsSync(candidate)) {
+    const realTarget = fs.realpathSync(candidate);
+    const realRel = path.relative(baseReal, realTarget);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      throw new Error(`Asset symlink escapes article directory: ${relPath}`);
+    }
+    return realTarget;
+  }
+  return candidate;
 }
 
 function escapeHtml(s) {
@@ -283,13 +314,16 @@ function renderCtaHtml(ctaMd, mdParser) {
   return `<section class="gf-cta">\n${innerHtml}\n${actionsHtml}\n</section>`;
 }
 
-async function compileOneLanguage({ articleDir, state, profile, manifest, lang, mode, tier, outDir }) {
+async function compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode, tier, outDir }) {
   const wrapClass = profile.theme.container_class;
   const draftPath = path.join(articleDir, `draft.${lang}.md`);
   if (!fs.existsSync(draftPath)) {
     throw new Error(`Draft markdown missing: ${draftPath}`);
   }
   const rawMd = fs.readFileSync(draftPath, 'utf8');
+  const draftShaSnapshot = sha256Text(rawMd);
+  const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
+  const svgHashesSnapshot = {};
   const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
@@ -366,12 +400,16 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
     let relPath = slot.src;
     if (entry && lang === 'en' && entry.file_en) relPath = `assets/${entry.file_en}`;
     else if (!relPath.startsWith('assets/') && entry?.file) relPath = `assets/${entry.file}`;
-    const fullPath = path.isAbsolute(relPath) ? relPath : path.join(articleDir, relPath);
+    const fullPath = safeResolveAsset(articleDir, relPath);
     const altText = slot.alt || (lang === 'en' ? entry?.alt_en : entry?.alt_zh) || entry?.alt_zh || '';
     const captionText = slot.caption || (lang === 'en' ? entry?.caption_en : entry?.caption_zh) || '';
 
     let replacementHtml = '';
     if (fs.existsSync(fullPath)) {
+      if (path.extname(fullPath).toLowerCase() === '.svg') {
+        const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
+        svgHashesSnapshot[normalizedRel] = sha256File(fullPath);
+      }
       const encoded = await encodeImageToWebp(fullPath, tier, maxEdgeCap);
       assetStats.push({
         slot: slot.slotIndex,
@@ -483,22 +521,40 @@ ${css}
 </html>
 `;
 
+  if (sha256File(draftPath) !== draftShaSnapshot) {
+    throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): draft.${lang}.md changed during compilation; re-run build_html.mjs.`);
+  }
+  if (sha256File(manifestFile) !== manifestShaSnapshot) {
+    throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): assets/manifest.json changed during compilation; re-run build_html.mjs.`);
+  }
+
   return {
     html,
+    html_sha256: sha256Text(html),
     bytes: Buffer.byteLength(html, 'utf8'),
     assetStats,
     missingFiles,
     tocCount: toc.length,
+    inputs: {
+      draft_sha256: draftShaSnapshot,
+      manifest_sha256: manifestShaSnapshot,
+      svg_hashes: svgHashesSnapshot,
+      title,
+      publish_date: pubDate,
+      slug: state.slug,
+    },
   };
 }
 
 async function main() {
   const args = parseArgs(process.argv);
-  const articleDir = path.resolve(args.articleDir);
+  const articleDir = fs.realpathSync(path.resolve(args.articleDir));
   const state = JSON.parse(fs.readFileSync(path.join(articleDir, 'state.json'), 'utf8'));
   const profile = resolveProfile(state, articleDir, args.profilePath);
   const manifestPath = path.join(articleDir, 'assets', 'manifest.json');
-  const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : { images: [] };
+  const manifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+  const manifestShaSnapshot = manifestRaw !== null ? sha256Text(manifestRaw) : null;
+  const manifest = manifestRaw !== null ? JSON.parse(manifestRaw) : { images: [] };
   const langs = args.langs || state.languages || profile.languages || ['zh'];
 
   const tiers = [
@@ -524,7 +580,7 @@ async function main() {
     let chosen = null;
     let chosenTier = null;
     for (const tier of tiers) {
-      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, lang, mode: args.mode, tier, outDir });
+      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode: args.mode, tier, outDir });
       chosen = attempt;
       chosenTier = tier.name;
       if (attempt.bytes <= safeBudget || args.mode === 'preview') break;
@@ -536,12 +592,14 @@ async function main() {
     buildReport.outputs.push({
       lang,
       file: htmlOutPath,
+      html_sha256: chosen.html_sha256,
       tier: chosenTier,
       bytes: chosen.bytes,
       mib: Number((chosen.bytes / (1024 * 1024)).toFixed(3)),
       tocCount: chosen.tocCount,
       imageCount: chosen.assetStats.length,
       missingFiles: chosen.missingFiles,
+      inputs: chosen.inputs,
       assets: chosen.assetStats,
     });
   }

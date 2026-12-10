@@ -10,13 +10,23 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import datetime
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import threading
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
@@ -39,14 +49,78 @@ DEFAULT_PANEL_BY_AUTHOR_VENDOR = {
 }
 
 
+_HISTORY_LOCKS_GUARD = threading.Lock()
+_HISTORY_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextmanager
+def _score_history_lock(reviews_dir: Path):
+    reviews_dir.mkdir(parents=True, exist_ok=True)
+    key = str(reviews_dir.resolve())
+    with _HISTORY_LOCKS_GUARD:
+        tlock = _HISTORY_LOCKS.setdefault(key, threading.Lock())
+    lock_file = reviews_dir / ".score-history.lock"
+    with tlock:
+        fh = lock_file.open("a+b")
+        try:
+            if os.name == "nt":
+                fh.seek(0)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _is_finite_num(val: object) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
 def detect_vendor(model: str) -> str:
     low = model.lower()
-    if "gemini" in low:
+    if "gemini" in low or "google" in low:
         return "google"
-    if "gpt" in low or "codex" in low or "o3" in low or "o4" in low:
+    if "gpt" in low or "codex" in low or "openai" in low or re.search(r"(?:^|[-_/])o[34](?:$|[-_/])", low):
         return "openai"
-    if "claude" in low or "opus" in low or "sonnet" in low:
+    if "claude" in low or "opus" in low or "sonnet" in low or "anthropic" in low:
         return "anthropic"
+    if "deepseek" in low:
+        return "deepseek"
+    if "doubao" in low or "seed" in low:
+        return "bytedance"
+    if "qwen" in low:
+        return "alibaba"
+    if "kimi" in low or "moonshot" in low:
+        return "moonshot"
     return "unknown"
 
 
@@ -55,15 +129,15 @@ def extract_json_block(text: str) -> dict | None:
     for candidate in reversed(blocks):
         try:
             obj = json.loads(candidate)
-            if isinstance(obj, dict) and "total_score" in obj:
+            if isinstance(obj, dict) and ("total_score" in obj or "p0_blockers" in obj):
                 return obj
         except json.JSONDecodeError:
             continue
-    matches = list(re.finditer(r"\{[^{}]*\"total_score\"[\s\S]*?\}", text))
+    matches = list(re.finditer(r"\{[^{}]*\"(?:total_score|p0_blockers)\"[\s\S]*?\}", text))
     for m in reversed(matches):
         try:
             obj = json.loads(m.group(0))
-            if isinstance(obj, dict) and "total_score" in obj:
+            if isinstance(obj, dict) and ("total_score" in obj or "p0_blockers" in obj):
                 return obj
         except json.JSONDecodeError:
             continue
@@ -150,25 +224,72 @@ def evaluate_results(
     author_model: str,
     review_mode: str = "multi_vendor",
     fingerprints: dict | None = None,
+    prior_rounds: set[int] | None = None,
 ) -> dict:
     valid_scores: list[float] = []
     factual_scores: list[float] = []
     all_p0: list[dict] = []
     all_p1: list[dict] = []
+    schema_errors: list[str] = []
+    seen_hashes: set[str] = set()
+    valid_reviewers: list[dict] = []
 
     for r in results:
         p = r.get("parsed")
-        if p and isinstance(p.get("total_score"), (int, float)):
-            valid_scores.append(float(p["total_score"]))
-            sub = p.get("scores") or {}
-            if isinstance(sub.get("factual_fidelity"), (int, float)):
-                factual_scores.append(float(sub["factual_fidelity"]))
-            for item in (p.get("p0_blockers") or []):
+        rev_name = str(r.get("reviewer_model") or "unknown")
+        if not isinstance(p, dict):
+            continue
+        # Preserve any reported P0 blockers even if score fields are malformed (fail-closed)
+        p0_raw = p.get("p0_blockers", [])
+        if isinstance(p0_raw, list):
+            for item in p0_raw:
                 if isinstance(item, str) and item.strip():
-                    all_p0.append({"reviewer": r["reviewer_model"], "item": item.strip()})
-            for item in (p.get("p1_improvements") or []):
-                if isinstance(item, str) and item.strip():
-                    all_p1.append({"reviewer": r["reviewer_model"], "item": item.strip()})
+                    all_p0.append({"reviewer": rev_name, "item": item.strip()})
+        elif p0_raw is not None:
+            schema_errors.append(f"{rev_name}: p0_blockers must be a list")
+            all_p0.append({"reviewer": rev_name, "item": "Malformed non-list p0_blockers field"})
+
+        raw_total = p.get("total_score")
+        if not _is_finite_num(raw_total) or not (0.0 <= float(raw_total) <= 100.0):
+            schema_errors.append(f"{rev_name}: total_score must be a finite number in 0..100")
+            continue
+        sub = p.get("scores")
+        if not isinstance(sub, dict) or not _is_finite_num(sub.get("factual_fidelity")):
+            schema_errors.append(f"{rev_name}: scores.factual_fidelity is required and must be a finite number")
+            continue
+        fact_val = float(sub["factual_fidelity"])
+        if not (0.0 <= fact_val <= 30.0):
+            schema_errors.append(f"{rev_name}: scores.factual_fidelity must be in 0..30")
+            continue
+        p1_raw = p.get("p1_improvements", [])
+        if not isinstance(p0_raw, list) or not isinstance(p1_raw, list):
+            schema_errors.append(f"{rev_name}: p0_blockers and p1_improvements must be lists")
+            continue
+
+        # Normalize numeric total_score in parsed payload to prevent raw string/HTML injection downstream
+        p["total_score"] = round(float(raw_total), 2)
+        sub["factual_fidelity"] = round(fact_val, 2)
+
+        chash = str(r.get("content_sha256") or "")
+        if chash and chash in seen_hashes:
+            schema_errors.append(f"{rev_name}: duplicate report content ignored")
+            continue
+        if chash:
+            seen_hashes.add(chash)
+
+        model_vendor = detect_vendor(rev_name)
+        declared_vendor = str(p.get("vendor") or "").strip().lower()
+        if model_vendor != "unknown" and declared_vendor and declared_vendor != "unknown" and declared_vendor != model_vendor:
+            schema_errors.append(f"{rev_name}: declared vendor '{declared_vendor}' contradicts model vendor '{model_vendor}'")
+            continue
+        vendor = model_vendor if model_vendor != "unknown" else (declared_vendor or "unknown")
+
+        valid_scores.append(float(p["total_score"]))
+        factual_scores.append(fact_val)
+        valid_reviewers.append({"model": rev_name, "vendor": vendor})
+        for item in p1_raw:
+            if isinstance(item, str) and item.strip():
+                all_p1.append({"reviewer": rev_name, "item": item.strip()})
 
     policy = state.get("scoring_policy") or {}
     target = float(policy.get("target_score", 85.0))
@@ -181,18 +302,42 @@ def evaluate_results(
 
     effective_review_mode = review_mode
     degraded_reason = ""
-    if review_mode == "multi_vendor" and len(valid_scores) == 1:
-        effective_review_mode = "single_cross_vendor_degraded"
-        degraded_reason = "only_one_valid_reviewer"
+    vendor_violation = False
+    if review_mode == "multi_vendor":
+        if len(valid_scores) == 1:
+            effective_review_mode = "single_cross_vendor_degraded"
+            degraded_reason = "only_one_valid_reviewer"
+        elif len(valid_scores) >= 2:
+            known_vendors = [rv["vendor"] for rv in valid_reviewers if rv["vendor"] != "unknown"]
+            distinct_models = {rv["model"].strip().lower() for rv in valid_reviewers}
+            if len(distinct_models) < 2:
+                vendor_violation = True
+                effective_review_mode = "single_vendor_duplicate"
+                degraded_reason = "duplicate_reviewer_identity"
+            elif len(known_vendors) < 2:
+                vendor_violation = True
+                effective_review_mode = "unverified_panel"
+                degraded_reason = "unverified_reviewer_vendors"
+            elif len(set(known_vendors)) < 2:
+                vendor_violation = True
+                effective_review_mode = "single_vendor_duplicate"
+                degraded_reason = f"same_vendor_reviewers:{known_vendors[0]}"
+
+    prior_set = prior_rounds if prior_rounds is not None else set()
+    has_prior_progression = all(r_idx in prior_set for r_idx in range(1, max_rounds)) if max_rounds > 1 else True
 
     if not valid_scores:
         decision = "review_failed_no_valid_json"
-    elif all_p0 or (min_fact is not None and min_fact < fact_floor):
+    elif vendor_violation:
+        decision = "review_failed_same_vendor" if effective_review_mode == "single_vendor_duplicate" else "review_failed_unverified_vendor"
+    elif all_p0 or min_fact is None or min_fact < fact_floor:
         decision = "revise_p0_or_fact_floor" if round_num < max_rounds else "escalate_to_human"
     elif mean_score >= target:
         decision = "pass_target_85"
-    elif round_num >= max_rounds:
+    elif round_num >= max_rounds and has_prior_progression:
         decision = "pass_fallback_80" if mean_score >= fallback else "escalate_to_human"
+    elif round_num >= max_rounds:
+        decision = "escalate_to_human"
     else:
         decision = "revise_for_next_round"
 
@@ -204,6 +349,7 @@ def evaluate_results(
         "author_model": author_model,
         "review_mode": effective_review_mode,
         "degraded_reason": degraded_reason,
+        "schema_errors": schema_errors,
         "requested_reviewer_count": len(results),
         "valid_reviewer_count": len(valid_scores),
         "mean_score": mean_score,
@@ -220,26 +366,28 @@ def evaluate_results(
 
 
 def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
-    (round_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    history_path = article_dir / "reviews" / "score-history.json"
-    history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
-    history.append({
-        "timestamp": summary["timestamp"],
-        "lang": summary["lang"],
-        "round": summary["round"],
-        "review_mode": summary.get("review_mode", "multi_vendor"),
-        "degraded_reason": summary.get("degraded_reason", ""),
-        "requested_reviewer_count": summary.get("requested_reviewer_count", summary["valid_reviewer_count"]),
-        "valid_reviewer_count": summary["valid_reviewer_count"],
-        "mean_score": summary["mean_score"],
-        "min_factual_fidelity": summary["min_factual_fidelity"],
-        "p0_count": summary.get("p0_count", len(summary.get("p0_blockers") or [])),
-        "draft_sha256": summary.get("draft_sha256"),
-        "svg_hashes": summary.get("svg_hashes") or {},
-        "manifest_sha256": summary.get("manifest_sha256"),
-        "decision": summary["decision"],
-    })
-    history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    reviews_dir = article_dir / "reviews"
+    with _score_history_lock(reviews_dir):
+        _atomic_write_text(round_dir / "summary.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        history_path = reviews_dir / "score-history.json"
+        history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
+        history.append({
+            "timestamp": summary["timestamp"],
+            "lang": summary["lang"],
+            "round": summary["round"],
+            "review_mode": summary.get("review_mode", "multi_vendor"),
+            "degraded_reason": summary.get("degraded_reason", ""),
+            "requested_reviewer_count": summary.get("requested_reviewer_count", summary["valid_reviewer_count"]),
+            "valid_reviewer_count": summary["valid_reviewer_count"],
+            "mean_score": summary["mean_score"],
+            "min_factual_fidelity": summary["min_factual_fidelity"],
+            "p0_count": summary.get("p0_count", len(summary.get("p0_blockers") or [])),
+            "draft_sha256": summary.get("draft_sha256"),
+            "svg_hashes": summary.get("svg_hashes") or {},
+            "manifest_sha256": summary.get("manifest_sha256"),
+            "decision": summary["decision"],
+        })
+        _atomic_write_text(history_path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")
 
 
 def run_herdr_reviewer(
@@ -296,6 +444,7 @@ def main() -> int:
     parser.add_argument("--review-mode", default="multi_vendor", choices=["multi_vendor", "single_vendor_fallback"])
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--fallback", action=argparse.BooleanOptionalAction, default=True, help="Pass --fallback to herdr-orch cross-vendor runner (default: enabled)")
+    parser.add_argument("--allow-missing-fingerprints", action="store_true", help="Allow ingest without prior prompt-fingerprints.json (legacy escape hatch)")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
 
@@ -327,23 +476,41 @@ def main() -> int:
         if not args.report:
             print("ERROR: --mode ingest requires at least one --report <file>.", file=sys.stderr)
             return 2
+        if not prompt_fp_file.is_file() and not args.allow_missing_fingerprints:
+            print(
+                "ERROR: MISSING_PROMPT_FINGERPRINTS — prompt-fingerprints.json not found for this round. "
+                "Run --mode prompt-only before --mode ingest (or pass --allow-missing-fingerprints for legacy reports).",
+                file=sys.stderr,
+            )
+            return 2
         if prompt_fp_file.is_file():
             try:
                 expected_fp = json.loads(prompt_fp_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 expected_fp = None
-            if isinstance(expected_fp, dict):
-                if (
-                    expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
-                    or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
-                    or expected_fp.get("manifest_sha256") != fingerprints.get("manifest_sha256")
-                ):
-                    print(
-                        "ERROR: INGEST_INPUT_DRIFT — draft, SVG, or manifest changed after blind-prompt.md was generated. "
-                        "Re-run --mode prompt-only before ingesting reviewer reports.",
-                        file=sys.stderr,
-                    )
-                    return 2
+            if not isinstance(expected_fp, dict):
+                print("ERROR: INGEST_INPUT_DRIFT — prompt-fingerprints.json is unreadable.", file=sys.stderr)
+                return 2
+            if (
+                expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
+                or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
+                or expected_fp.get("manifest_sha256") != fingerprints.get("manifest_sha256")
+            ):
+                print(
+                    "ERROR: INGEST_INPUT_DRIFT — draft, SVG, or manifest changed after blind-prompt.md was generated. "
+                    "Re-run --mode prompt-only before ingesting reviewer reports.",
+                    file=sys.stderr,
+                )
+                return 2
+        prior_rounds: set[int] = set()
+        hist_path = article_dir / "reviews" / "score-history.json"
+        if hist_path.is_file():
+            try:
+                for row in json.loads(hist_path.read_text(encoding="utf-8")):
+                    if isinstance(row, dict) and row.get("lang", "zh") == args.lang and isinstance(row.get("round"), int):
+                        prior_rounds.add(int(row["round"]))
+            except (OSError, json.JSONDecodeError):
+                pass
         results = []
         for rep_str in args.report:
             rp = Path(rep_str).expanduser().resolve()
@@ -352,6 +519,7 @@ def main() -> int:
                 "reviewer_model": rp.stem,
                 "returncode": 0,
                 "report_path": str(rp),
+                "content_sha256": hashlib.sha256(raw.strip().encode("utf-8")).hexdigest(),
                 "parsed": extract_json_block(raw),
             })
         summary = evaluate_results(
@@ -362,6 +530,7 @@ def main() -> int:
             args.author_model,
             review_mode=args.review_mode,
             fingerprints=fingerprints,
+            prior_rounds=prior_rounds,
         )
         save_summary(article_dir, round_dir, summary)
         print(json.dumps({
@@ -369,6 +538,7 @@ def main() -> int:
             "round": args.round,
             "review_mode": summary["review_mode"],
             "degraded_reason": summary["degraded_reason"],
+            "schema_errors": summary.get("schema_errors") or [],
             "valid_reviewer_count": summary["valid_reviewer_count"],
             "mean_score": summary["mean_score"],
             "min_factual_fidelity": summary["min_factual_fidelity"],
@@ -378,7 +548,7 @@ def main() -> int:
             "draft_sha256": summary["draft_sha256"],
             "summary_path": str(round_dir / "summary.json"),
         }, ensure_ascii=False, indent=2))
-        return 0 if summary["valid_reviewer_count"] > 0 else 1
+        return 0 if summary["valid_reviewer_count"] > 0 and summary["decision"] not in ("review_failed_same_vendor", "review_failed_unverified_vendor") else 1
 
     candidate_script = Path(args.herdr_script) if args.herdr_script else Path.home() / ".agents/skills/herdr-orch/scripts/run_cross_vendor_review.py"
     if not candidate_script.is_file():
@@ -414,6 +584,16 @@ def main() -> int:
         for fut in as_completed(futs):
             results.append(fut.result())
 
+    prior_rounds_herdr: set[int] = set()
+    hist_path_h = article_dir / "reviews" / "score-history.json"
+    if hist_path_h.is_file():
+        try:
+            for row in json.loads(hist_path_h.read_text(encoding="utf-8")):
+                if isinstance(row, dict) and row.get("lang", "zh") == args.lang and isinstance(row.get("round"), int):
+                    prior_rounds_herdr.add(int(row["round"]))
+        except (OSError, json.JSONDecodeError):
+            pass
+
     summary = evaluate_results(
         results,
         state,
@@ -422,6 +602,7 @@ def main() -> int:
         args.author_model,
         review_mode="multi_vendor",
         fingerprints=fingerprints,
+        prior_rounds=prior_rounds_herdr,
     )
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({

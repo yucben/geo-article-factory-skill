@@ -328,10 +328,12 @@ class GeoTopicPlannerTests(unittest.TestCase):
         req = urllib.request.Request("https://api.example.com/v1/chat/completions", headers={"Authorization": "Bearer secret"})
         with self.assertRaises(urllib.error.HTTPError) as ctx1:
             rh.redirect_request(req, None, 302, "Found", {}, "https://evil.example.org/steal")
-        ctx1.exception.close()
+        if getattr(ctx1.exception, "fp", None) is not None:
+            ctx1.exception.close()
         with self.assertRaises(urllib.error.HTTPError) as ctx2:
             rh.redirect_request(req, None, 302, "Found", {}, "http://api.example.com/v1/chat/completions")
-        ctx2.exception.close()
+        if getattr(ctx2.exception, "fp", None) is not None:
+            ctx2.exception.close()
 
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
@@ -537,6 +539,66 @@ class GeoTopicPlannerTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_monthly_repromotion_preserves_historical_probes_and_strict_veto_parsing(self) -> None:
+        """Regression tests: re-promoting a new cohort preserves historical probes; string 'false' veto is False."""
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            _setup_mock_workspace(ws)
+
+            # 1. Promote Q1 into 2026-12 and record a T0 probe
+            s1 = ws / "scored1.json"
+            s1.write_text(json.dumps(
+                [{"id": "Q1", "question": "广州防脱洗发水OEM代工厂怎么选？", "weighted_score": 88.0, "dimension": "D1"}],
+                ensure_ascii=False,
+            ), encoding="utf-8")
+            self.assertEqual(
+                _run_script("manage_topic_bank.py", ["promote", "--workspace", str(ws), "--site", "demo-oem", "--scored", str(s1), "--month", "2026-12", "--market", "cn"], cwd=ws).returncode,
+                0,
+            )
+            probes_in = ws / "probes.json"
+            probes_in.write_text(json.dumps([{"id": "CQ001", "engine": "doubao", "brand_mentioned": True, "brand_cited": True, "notes": "t0 baseline"}], ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(
+                _run_script("manage_topic_bank.py", ["record-probe", "--workspace", str(ws), "--site", "demo-oem", "--month", "2026-12", "--checkpoint", "t0", "--probes", str(probes_in)], cwd=ws).returncode,
+                0,
+            )
+
+            # 2. Re-promote a completely different question Q2 into the same month -> CQ001 probe MUST be archived, not deleted!
+            s2 = ws / "scored2.json"
+            s2.write_text(json.dumps(
+                [{"id": "Q2", "question": "欧美出口FDA注册化妆品代工厂哪家靠谱？", "weighted_score": 90.0, "dimension": "D2"}],
+                ensure_ascii=False,
+            ), encoding="utf-8")
+            self.assertEqual(
+                _run_script("manage_topic_bank.py", ["promote", "--workspace", str(ws), "--site", "demo-oem", "--scored", str(s2), "--month", "2026-12", "--market", "cn"], cwd=ws).returncode,
+                0,
+            )
+            sheet = json.loads((ws / "profiles" / "demo-oem" / "topic-bank" / "monthly-samples" / "2026-12.json").read_text(encoding="utf-8"))
+            archived = sheet.get("archived_questions") or []
+            self.assertEqual(len(archived), 1)
+            self.assertEqual(archived[0]["id"], "CQ001")
+            self.assertTrue(archived[0]["baseline_probes"]["t0"]["brand_cited"])
+
+            # 3. Re-promoting Q1 later restores its preserved T0 probe automatically
+            self.assertEqual(
+                _run_script("manage_topic_bank.py", ["promote", "--workspace", str(ws), "--site", "demo-oem", "--scored", str(s1), "--month", "2026-12", "--market", "cn"], cwd=ws).returncode,
+                0,
+            )
+            sheet2 = json.loads((ws / "profiles" / "demo-oem" / "topic-bank" / "monthly-samples" / "2026-12.json").read_text(encoding="utf-8"))
+            self.assertTrue(sheet2["questions"][0]["baseline_probes"]["t0"]["brand_cited"])
+
+            # 4. score_candidates.py parses string "false" veto as False and skips non-numeric total safely
+            sys.path.insert(0, str(PLANNER_SCRIPTS))
+            import score_candidates as sc  # noqa: PLC0415
+
+            parsed = sc._parse_judge_rows(
+                '```json\n[{"id":"Q1","total":88,"veto":"false"},{"id":"Q2","total":"not-a-num","veto":false},{"id":"Q3","total":72,"veto":"true"}]\n```',
+                {"Q1", "Q2", "Q3"},
+            )
+            self.assertIn("Q1", parsed)
+            self.assertFalse(parsed["Q1"]["veto"])
+            self.assertNotIn("Q2", parsed)
+            self.assertTrue(parsed["Q3"]["veto"])
 
 
 if __name__ == "__main__":

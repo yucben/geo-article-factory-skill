@@ -286,6 +286,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
     prev_sheet: dict[str, Any] = {}
     prev_monthly_by_id: dict[str, dict[str, Any]] = {}
     prev_monthly_by_text: dict[str, dict[str, Any]] = {}
+    prev_archived_by_id: dict[str, dict[str, Any]] = {}
     if sheet_path.is_file():
         try:
             prev_sheet = json.loads(sheet_path.read_text(encoding="utf-8"))
@@ -296,6 +297,9 @@ def cmd_promote(args: argparse.Namespace) -> int:
                     qt = str(pq.get("question") or "").strip().lower()
                     if qt:
                         prev_monthly_by_text[qt] = pq
+            for aq in prev_sheet.get("archived_questions") or []:
+                if isinstance(aq, dict) and aq.get("id"):
+                    prev_archived_by_id[str(aq["id"])] = aq
         except (OSError, json.JSONDecodeError):
             prev_sheet = {}
 
@@ -351,7 +355,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
             existing_by_text[key] = rec
             added += 1
 
-        prev_row = prev_monthly_by_id.get(rec["id"]) or prev_monthly_by_text.get(key)
+        prev_row = prev_monthly_by_id.get(rec["id"]) or prev_archived_by_id.get(rec["id"]) or prev_monthly_by_text.get(key)
         default_probes = {
             "t0": {
                 "probed_at": "",
@@ -388,6 +392,32 @@ def cmd_promote(args: argparse.Namespace) -> int:
             "baseline_probes": preserved_probes,
         })
 
+    def _has_recorded_probe(row: dict[str, Any]) -> bool:
+        bp = row.get("baseline_probes")
+        if not isinstance(bp, dict):
+            return False
+        for cp in ("t0", "t30"):
+            obs = bp.get(cp)
+            if isinstance(obs, dict) and (
+                obs.get("probed_at")
+                or obs.get("brand_mentioned") is not None
+                or obs.get("brand_cited") is not None
+                or obs.get("notes")
+            ):
+                return True
+        return False
+
+    active_ids = {str(r["id"]) for r in monthly_rows}
+    archived_map: dict[str, dict[str, Any]] = {
+        qid: row for qid, row in prev_archived_by_id.items() if qid not in active_ids
+    }
+    for qid, prow in prev_monthly_by_id.items():
+        if qid not in active_ids and _has_recorded_probe(prow):
+            archived_entry = dict(prow)
+            archived_entry["archived_at"] = datetime.now().isoformat(timespec="seconds")
+            archived_map[qid] = archived_entry
+    archived_questions = [archived_map[k] for k in sorted(archived_map)]
+
     bank["updated_at"] = datetime.now().isoformat(timespec="seconds")
     _write_core_bank_views(bank_dir, bank)
 
@@ -399,6 +429,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         "created_at": str(prev_sheet.get("created_at") or datetime.now().isoformat(timespec="seconds")),
         "updated_at": datetime.now().isoformat(timespec="seconds"),
         "questions": monthly_rows,
+        "archived_questions": archived_questions,
         "lift_summary": _compute_lift_summary(monthly_rows),
     }
     _write_monthly_views(samples_dir, month, sheet)

@@ -10,7 +10,7 @@
 
 ## Core Capabilities
 
-Zero company-specific, industry-specific, or single-vendor host logic lives in this repository. It ships **three focused skills** covering the complete **Plan → Produce → Publish** lifecycle:
+The core engine contains no hardcoded company or single-vendor host logic (it ships 2 generic example profiles plus 2 real-world reference presets `daohe` and `huaxia`, all replaceable via `init_profile.py`). It ships **three focused skills** covering the complete **Plan → Produce → Publish** lifecycle:
 
 1. **`skills/geo-topic-planner`** (Upstream GEO Topic Funnel & Market-Routed Judge Panel):
    - **Multi-Source Seed Intake (`collect_seeds.py`)**: Merges private `knowledge-base/` headings, buyer inquiry logs, GSC/SEO CSV exports, and optional free Baidu/Google autocomplete with dual-channel EN/ZH anti-cannibalization checks.

@@ -7,6 +7,7 @@
 - Cross-platform Python launcher & tests: `scripts/run_py.mjs` and `tests/`.
 
 ## Verification
-- Local quick CI (mirrors `.github/workflows/ci.yml`):
-  `python3 /home/windiro/projects/home/scripts/local_ci.py geo-article-factory-skill --tier quick`
-- Direct repo scripts: `npm run doctor && npm test`
+- Repo self-check & full test suite (mirrors `.github/workflows/ci.yml`):
+  `npm run doctor && npm test`
+- Syntax check all Python & JS/MJS scripts (including all `workbench_ui/*.js`):
+  `node --check skills/geo-article-factory/scripts/workbench_ui/app.js skills/geo-article-factory/scripts/workbench_ui/planner.js skills/geo-article-factory/scripts/workbench_ui/publish.js`
