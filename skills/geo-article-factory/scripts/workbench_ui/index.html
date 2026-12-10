@@ -289,14 +289,26 @@
                     </div>
                   </div>
                   <div class="manual-ingest-grid">
-                    <label class="field-stack">
-                      <span>评委 1 回复（含结尾 ```json 块）</span>
-                      <textarea id="txtRev1" rows="4" placeholder="粘贴第 1 家模型（如 OpenAI / DeepSeek）的完整回复…"></textarea>
-                    </label>
-                    <label class="field-stack">
-                      <span>评委 2 回复（选填，建议异厂商）</span>
-                      <textarea id="txtRev2" rows="4" placeholder="粘贴第 2 家模型（如 Claude / Gemini）的完整回复…"></textarea>
-                    </label>
+                    <div class="field-stack">
+                      <label class="field-stack">
+                        <span>评委 1 模型名（填实际模型以便校验跨厂商）</span>
+                        <input type="text" id="inpRev1Model" value="gpt-6.1-sol" placeholder="如 gpt-6.1-sol / deepseek / doubao">
+                      </label>
+                      <label class="field-stack">
+                        <span>评委 1 回复（含结尾 ```json 块）</span>
+                        <textarea id="txtRev1" rows="4" placeholder="粘贴第 1 家模型（如 OpenAI / DeepSeek）的完整回复…"></textarea>
+                      </label>
+                    </div>
+                    <div class="field-stack">
+                      <label class="field-stack">
+                        <span>评委 2 模型名（须与评委 1 异厂商）</span>
+                        <input type="text" id="inpRev2Model" value="claude-opus-5-5" placeholder="如 claude-opus-5-5 / gemini / qwen">
+                      </label>
+                      <label class="field-stack">
+                        <span>评委 2 回复（选填，建议异厂商）</span>
+                        <textarea id="txtRev2" rows="4" placeholder="粘贴第 2 家模型（如 Claude / Gemini）的完整回复…"></textarea>
+                      </label>
+                    </div>
                   </div>
                   <div class="drawer-foot">
                     <label class="inline-select">评审口径

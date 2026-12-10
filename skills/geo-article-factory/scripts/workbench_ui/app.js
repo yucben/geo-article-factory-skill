@@ -1486,8 +1486,10 @@ function bindEvents() {
     const d = state.detail;
     if (!d) return;
     const responses = [];
-    if ($('#txtRev1').value.trim()) responses.push({ model: 'external-reviewer-1', text: $('#txtRev1').value });
-    if ($('#txtRev2').value.trim()) responses.push({ model: 'external-reviewer-2', text: $('#txtRev2').value });
+    const rev1Model = ($('#inpRev1Model')?.value || '').trim() || 'gpt-6.1-sol';
+    const rev2Model = ($('#inpRev2Model')?.value || '').trim() || 'claude-opus-5-5';
+    if ($('#txtRev1').value.trim()) responses.push({ model: rev1Model, text: $('#txtRev1').value });
+    if ($('#txtRev2').value.trim()) responses.push({ model: rev2Model, text: $('#txtRev2').value });
     if (!responses.length) return toast('请至少粘贴一份模型评审回复', true);
     try {
       const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/review/ingest`, {

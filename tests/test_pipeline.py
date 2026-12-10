@@ -1176,7 +1176,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertNotEqual(p_anon.returncode, 0)
             self.assertEqual(json.loads(p_anon.stdout)["decision"], "review_failed_unverified_vendor")
 
-            # 2c. Malformed score report carrying a P0 blocker MUST still block passing reviewer
+            # 2c. Malformed score report (both invalid score and missing total_score) carrying a P0 blocker MUST still block passing reviewer
             bad_with_p0 = ws / "claude-bad-score.txt"
             bad_with_p0.write_text('```json\n{"total_score": 999, "p0_blockers": ["Fabricated certification claim"]}\n```', encoding="utf-8")
             p_p0 = subprocess.run(
@@ -1186,6 +1186,16 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             p0_out = json.loads(p_p0.stdout)
             self.assertGreaterEqual(p0_out["p0_count"], 1)
             self.assertNotEqual(p0_out["decision"], "pass_target_85")
+
+            no_score_p0 = ws / "claude-no-score.txt"
+            no_score_p0.write_text('```json\n{"p0_blockers": ["Missing required compliance caveat"]}\n```', encoding="utf-8")
+            p_p0_noscore = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(v_same_1), str(no_score_p0)],
+                capture_output=True, text=True, check=True,
+            )
+            p0_ns_out = json.loads(p_p0_noscore.stdout)
+            self.assertGreaterEqual(p0_ns_out["p0_count"], 1)
+            self.assertNotEqual(p0_ns_out["decision"], "pass_target_85")
 
             # 3. Approve Draft A, build & verify HTML A
             v_anthropic = ws / "claude-opus-5-5.txt"
@@ -1198,7 +1208,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--require-review-gate"], check=True, capture_output=True)
 
-            # 3b. Missing build-manifest.json fails export closed (BUILD_PROVENANCE_MISSING)
+            # 3b. Missing or incomplete build-manifest.json fails export closed
             bm_path = art / "dist" / "build-manifest.json"
             bm_backup = bm_path.read_text(encoding="utf-8")
             bm_path.unlink()
@@ -1208,6 +1218,16 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertNotEqual(exp_no_bm.returncode, 0)
             self.assertIn("BUILD_PROVENANCE_MISSING", exp_no_bm.stderr)
+
+            bm_partial = json.loads(bm_backup)
+            bm_partial["outputs"][0]["inputs"] = {"draft_sha256": bm_partial["outputs"][0]["inputs"]["draft_sha256"]}
+            bm_path.write_text(json.dumps(bm_partial, ensure_ascii=False, indent=2), encoding="utf-8")
+            exp_partial = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws), "--site", "example-brand-cn", "--out-dir", str(ws / "partial-out")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(exp_partial.returncode, 0)
+            self.assertIn("BUILD_PROVENANCE_INCOMPLETE", exp_partial.stderr)
             bm_path.write_text(bm_backup, encoding="utf-8")
 
             # 4. Edit to Draft B, approve Draft B, but DO NOT rebuild HTML -> export MUST reject stale HTML built from Draft A!

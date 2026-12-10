@@ -129,15 +129,15 @@ def extract_json_block(text: str) -> dict | None:
     for candidate in reversed(blocks):
         try:
             obj = json.loads(candidate)
-            if isinstance(obj, dict) and "total_score" in obj:
+            if isinstance(obj, dict) and ("total_score" in obj or "p0_blockers" in obj):
                 return obj
         except json.JSONDecodeError:
             continue
-    matches = list(re.finditer(r"\{[^{}]*\"total_score\"[\s\S]*?\}", text))
+    matches = list(re.finditer(r"\{[^{}]*\"(?:total_score|p0_blockers)\"[\s\S]*?\}", text))
     for m in reversed(matches):
         try:
             obj = json.loads(m.group(0))
-            if isinstance(obj, dict) and "total_score" in obj:
+            if isinstance(obj, dict) and ("total_score" in obj or "p0_blockers" in obj):
                 return obj
         except json.JSONDecodeError:
             continue

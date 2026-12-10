@@ -312,8 +312,16 @@ def audit_build_provenance(
         errors.append(f"STALE_HTML_ARTIFACT ({lang}): {html_path.name} modified after build_html.mjs.")
 
     inputs = matched.get("inputs")
-    if not isinstance(inputs, dict) or not inputs.get("draft_sha256"):
-        errors.append(f"BUILD_PROVENANCE_INCOMPLETE ({lang}): missing build input fingerprints in dist/build-manifest.json. Re-run build_html.mjs.")
+    required_keys_ok = (
+        isinstance(inputs, dict)
+        and bool(inputs.get("draft_sha256"))
+        and ("manifest_sha256" in inputs)
+        and isinstance(inputs.get("svg_hashes"), dict)
+        and ("title" in inputs)
+        and ("publish_date" in inputs)
+    )
+    if not required_keys_ok:
+        errors.append(f"BUILD_PROVENANCE_INCOMPLETE ({lang}): missing complete build input fingerprints in dist/build-manifest.json. Re-run build_html.mjs.")
     else:
         draft_path = article_dir / f"draft.{lang}.md"
         cur_fp = compute_review_fingerprints(article_dir, lang, draft_path)
@@ -321,23 +329,23 @@ def audit_build_provenance(
             errors.append(
                 f"STALE_HTML_BUILD_INPUTS ({lang}): draft.{lang}.md changed since dist HTML was compiled. Re-run build_html.mjs."
             )
-        if "manifest_sha256" in inputs and cur_fp.get("manifest_sha256") != inputs.get("manifest_sha256"):
+        if cur_fp.get("manifest_sha256") != inputs.get("manifest_sha256"):
             errors.append(
                 f"STALE_HTML_BUILD_MANIFEST ({lang}): assets/manifest.json changed since dist HTML was compiled. Re-run build_html.mjs."
             )
-        if isinstance(inputs.get("svg_hashes"), dict) and (cur_fp.get("svg_hashes") or {}) != inputs.get("svg_hashes"):
+        if (cur_fp.get("svg_hashes") or {}) != inputs.get("svg_hashes"):
             errors.append(
                 f"STALE_HTML_BUILD_SVG ({lang}): referenced SVG diagram(s) changed since dist HTML was compiled. Re-run build_html.mjs."
             )
         if isinstance(state, dict):
             titles = state.get("titles") or {}
             cur_title = str(titles.get(lang) or titles.get("zh") or titles.get("en") or state.get("slug") or "")
-            if inputs.get("title") is not None and cur_title != str(inputs.get("title")):
+            if cur_title != str(inputs.get("title")):
                 errors.append(
                     f"STALE_HTML_BUILD_META ({lang}): state.json title changed since dist HTML was compiled. Re-run build_html.mjs."
                 )
             cur_date = str(state.get("publish_date") or "")
-            if inputs.get("publish_date") is not None and cur_date != str(inputs.get("publish_date")):
+            if cur_date != str(inputs.get("publish_date")):
                 errors.append(
                     f"STALE_HTML_BUILD_META ({lang}): state.json publish_date changed since dist HTML was compiled. Re-run build_html.mjs."
                 )

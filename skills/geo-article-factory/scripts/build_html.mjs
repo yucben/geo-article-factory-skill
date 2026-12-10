@@ -314,7 +314,7 @@ function renderCtaHtml(ctaMd, mdParser) {
   return `<section class="gf-cta">\n${innerHtml}\n${actionsHtml}\n</section>`;
 }
 
-async function compileOneLanguage({ articleDir, state, profile, manifest, lang, mode, tier, outDir }) {
+async function compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode, tier, outDir }) {
   const wrapClass = profile.theme.container_class;
   const draftPath = path.join(articleDir, `draft.${lang}.md`);
   if (!fs.existsSync(draftPath)) {
@@ -323,7 +323,6 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, lang, 
   const rawMd = fs.readFileSync(draftPath, 'utf8');
   const draftShaSnapshot = sha256Text(rawMd);
   const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
-  const manifestShaSnapshot = sha256File(manifestFile);
   const svgHashesSnapshot = {};
   const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
@@ -553,7 +552,9 @@ async function main() {
   const state = JSON.parse(fs.readFileSync(path.join(articleDir, 'state.json'), 'utf8'));
   const profile = resolveProfile(state, articleDir, args.profilePath);
   const manifestPath = path.join(articleDir, 'assets', 'manifest.json');
-  const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : { images: [] };
+  const manifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+  const manifestShaSnapshot = manifestRaw !== null ? sha256Text(manifestRaw) : null;
+  const manifest = manifestRaw !== null ? JSON.parse(manifestRaw) : { images: [] };
   const langs = args.langs || state.languages || profile.languages || ['zh'];
 
   const tiers = [
@@ -579,7 +580,7 @@ async function main() {
     let chosen = null;
     let chosenTier = null;
     for (const tier of tiers) {
-      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, lang, mode: args.mode, tier, outDir });
+      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode: args.mode, tier, outDir });
       chosen = attempt;
       chosenTier = tier.name;
       if (attempt.bytes <= safeBudget || args.mode === 'preview') break;
