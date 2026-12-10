@@ -184,7 +184,29 @@ function safeHttpsUrl(url, fallback = 'https://github.com/yucben/geo-article-fac
   }
 }
 
-let updateRecheckScheduled = false;
+let updateRecheckTimer = null;
+let updateRecheckAttempts = 0;
+const MAX_UPDATE_RECHECKS = 4;
+
+function scheduleUpdateRecheck() {
+  if (updateRecheckTimer || updateRecheckAttempts >= MAX_UPDATE_RECHECKS) return;
+  const delayMs = 2000 + updateRecheckAttempts * 1000;
+  updateRecheckAttempts += 1;
+  updateRecheckTimer = setTimeout(async () => {
+    let keepPolling = false;
+    try {
+      const fresh = await api('/api/version-check');
+      if (state.health) state.health.update = fresh;
+      renderUpdateBadge(fresh);
+      keepPolling = Boolean(fresh?.checking);
+    } catch {
+      keepPolling = updateRecheckAttempts < MAX_UPDATE_RECHECKS;
+    } finally {
+      updateRecheckTimer = null;
+    }
+    if (keepPolling) scheduleUpdateRecheck();
+  }, delayMs);
+}
 
 function renderUpdateBadge(update) {
   const badge = $('#btnUpdateBadge');
@@ -255,15 +277,9 @@ async function loadHealth() {
     }
     if (dot) dot.className = `status-dot ${ok ? 'dot-ok' : 'dot-warn'}`;
     renderUpdateBadge(state.health.update);
-    if (state.health.update?.checking && !updateRecheckScheduled) {
-      updateRecheckScheduled = true;
-      setTimeout(async () => {
-        try {
-          const fresh = await api('/api/version-check');
-          if (state.health) state.health.update = fresh;
-          renderUpdateBadge(fresh);
-        } catch {}
-      }, 3000);
+    if (state.health.update?.checking) {
+      updateRecheckAttempts = 0;
+      scheduleUpdateRecheck();
     }
   } catch {
     const txt = $('#envStatusText');
@@ -519,15 +535,30 @@ function renderEnvModal() {
       </div>`;
   }
   const upd = h.update;
-  const verHint = upd?.has_update
-    ? `当前 v${h.version || upd.current || '—'} · 检测到新版本 v${upd.latest}`
-    : `当前 v${h.version || upd?.current || '—'}${upd?.disabled ? '（已关闭自动检查）' : '（已是最新）'}`;
+  const verCur = h.version || upd?.current || '—';
+  let verHint = `当前 v${verCur}（暂未连网核验，离线不影响使用）`;
+  let verBadge = '离线';
+  let verOk = true;
+  if (upd?.has_update) {
+    verHint = `当前 v${verCur} · 检测到新版本 v${upd.latest}`;
+    verBadge = '有更新';
+    verOk = false;
+  } else if (upd?.status === 'ok') {
+    verHint = `当前 v${verCur}（已是最新）`;
+    verBadge = '最新';
+  } else if (upd?.status === 'checking' || upd?.checking) {
+    verHint = `当前 v${verCur}（正在后台检查更新…）`;
+    verBadge = '检查中';
+  } else if (upd?.status === 'disabled' || upd?.disabled) {
+    verHint = `当前 v${verCur}（已关闭自动检查）`;
+    verBadge = '已关闭';
+  }
   const verExtra = upd?.has_update
     ? `<div class="env-cmd-box"><button type="button" class="btn btn-quiet btn-xs" id="btnEnvOpenUpdate">查看安全升级方式</button></div>`
     : '';
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
-    row('GEO Article Factory 版本', !upd?.has_update, verHint, verExtra, upd?.has_update ? '有更新' : '最新'),
+    row('GEO Article Factory 版本', verOk, verHint, verExtra, verBadge),
     row('Python 3', true, `当前版本 ${h.python_version || ''}`),
     row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
     row('上游选题规划 Skill (geo-topic-planner)', Boolean(h.companion_planner_installed), '七大维度核心词库、市场路由多模型评审团与一键排期建篇'),

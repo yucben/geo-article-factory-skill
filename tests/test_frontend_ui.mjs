@@ -164,5 +164,8 @@ test('workbench UI wires update badge and safely escapes remote version highligh
   assert.match(appSrc, /function safeHttpsUrl\(/, 'app.js must guard external release_url with https-only check');
   assert.match(appSrc, /highlights\.map\(\(h\) => `<li>\$\{esc\(h\)\}<\/li>`\)/, 'remote highlights must be escaped with esc()');
   assert.match(appSrc, /最新 v\$\{esc\(u\.latest/, 'remote latest version must be escaped with esc()');
-  assert.match(appSrc, /\/api\/version-check/, 'app.js should re-check /api/version-check once when background check is in flight');
+  assert.match(appSrc, /\/api\/version-check/, 'app.js should re-check /api/version-check when background check is in flight');
+  assert.match(appSrc, /MAX_UPDATE_RECHECKS/, 'app.js should use bounded retries for background update recheck');
+  assert.match(appSrc, /finally\s*\{\s*updateRecheckTimer = null;/, 'app.js must reset updateRecheckTimer in finally');
+  assert.match(appSrc, /upd\?\.status === 'ok'/, 'app.js must only claim 已是最新 when status === ok');
 });

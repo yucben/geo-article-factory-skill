@@ -7,7 +7,10 @@ and automatically disabled in CI or when GEO_FACTORY_NO_UPDATE_CHECK=1.
 from __future__ import annotations
 
 import argparse
+import http.client
+import ipaddress
 import json
+import math
 import os
 import re
 import sys
@@ -19,7 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
@@ -37,15 +40,28 @@ DEFAULT_TTL_SEC = 86400
 OFFLINE_TTL_SEC = 1800
 DEFAULT_TIMEOUT_SEC = 2.0
 MAX_RESPONSE_BYTES = 65536
-SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+MAX_REDIRECTS = 3
+MAX_SEMVER_LEN = 64
+
+# Strict SemVer 2.0.0 (optional leading 'v'): no leading zeros on numeric core or numeric prerelease identifiers
+_NUM_ID = r"(?:0|[1-9][0-9]*)"
+_PRE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_BUILD_ID = r"[0-9A-Za-z-]+"
+SEMVER_RE = re.compile(
+    rf"^v?({_NUM_ID})\.({_NUM_ID})\.({_NUM_ID})(?:-({_PRE_ID}(?:\.{_PRE_ID})*))?(?:\+{_BUILD_ID}(?:\.{_BUILD_ID})*)?$",
+    re.ASCII,
+)
 
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_KEYS: set[str] = set()
 
 
 def parse_semver(version: str) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]] | None:
-    """Parse SemVer string into a sortable tuple where release > prerelease."""
-    m = SEMVER_RE.fullmatch(str(version or "").strip())
+    """Parse strict SemVer 2.0.0 string into a sortable tuple where release > prerelease."""
+    s = str(version or "").strip()
+    if not s or len(s) > MAX_SEMVER_LEN:
+        return None
+    m = SEMVER_RE.fullmatch(s)
     if not m:
         return None
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -54,7 +70,7 @@ def parse_semver(version: str) -> tuple[int, int, int, int, tuple[tuple[int, Any
         return (major, minor, patch, 1, ())
     pre_parts: list[tuple[int, Any]] = []
     for part in pre.split("."):
-        if part.isdigit():
+        if part.isascii() and part.isdigit():
             pre_parts.append((0, int(part)))
         else:
             pre_parts.append((1, part))
@@ -73,22 +89,81 @@ def _safe_https_url(raw: Any, fallback: str = DEFAULT_RELEASE_URL) -> str:
     s = str(raw or "").strip()
     if not s or any(ch.isspace() for ch in s):
         return fallback
-    parsed = urlparse(s)
-    if parsed.scheme != "https" or not parsed.netloc:
+    try:
+        parsed = urlparse(s)
+        _ = parsed.port  # trigger ValueError on malformed ports
+    except ValueError:
+        return fallback
+    if parsed.scheme != "https" or not parsed.hostname:
         return fallback
     return s
 
 
-def _is_allowed_fetch_url(url: str) -> bool:
+def _is_disallowed_ip_literal(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _is_loopback_http_url(url: str) -> bool:
     s = str(url or "").strip()
     if not s or any(ch.isspace() for ch in s):
         return False
-    parsed = urlparse(s)
-    if parsed.scheme == "https" and parsed.netloc:
-        return True
-    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
+    try:
+        parsed = urlparse(s)
+        _ = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+
+
+def _is_allowed_fetch_url(url: str, *, allow_loopback: bool = False) -> bool:
+    s = str(url or "").strip()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    try:
+        parsed = urlparse(s)
+        _ = parsed.port
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if parsed.scheme == "http":
+        return allow_loopback and host in ("127.0.0.1", "localhost")
+    if parsed.scheme == "https":
+        if host in ("localhost",) or host.endswith(".local") or _is_disallowed_ip_literal(host):
+            return False
         return True
     return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every redirect hop against the fetch URL policy and cap hops."""
+
+    def __init__(self, *, allow_loopback: bool = False, max_redirects: int = MAX_REDIRECTS) -> None:
+        super().__init__()
+        self._allow_loopback = allow_loopback
+        self._max_redirects = max_redirects
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        self._hops += 1
+        if self._hops > self._max_redirects:
+            raise urllib.error.URLError("Too many redirects")
+        resolved = urljoin(req.full_url, str(newurl or "").strip())
+        if not _is_allowed_fetch_url(resolved, allow_loopback=self._allow_loopback):
+            raise urllib.error.URLError("Blocked redirect to disallowed URL")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def _sanitize_highlights(raw: Any) -> list[str]:
@@ -142,7 +217,7 @@ def read_local_version(skill_dir: Path | None = None) -> dict[str, Any]:
                     "release_url": _safe_https_url(data.get("release_url"), f"https://github.com/{repo}/releases"),
                     "highlights": _sanitize_highlights(data.get("highlights")),
                 }
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
             pass
 
     pkg_file = sdir / "package.json"
@@ -157,7 +232,7 @@ def read_local_version(skill_dir: Path | None = None) -> dict[str, Any]:
                     "release_url": DEFAULT_RELEASE_URL,
                     "highlights": [],
                 }
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
             pass
 
     return {
@@ -187,7 +262,7 @@ def _read_cache(cache_path: Path) -> dict[str, Any] | None:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             return data
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return None
     return None
 
@@ -212,26 +287,47 @@ def _write_cache_atomic(cache_path: Path, payload: dict[str, Any]) -> None:
 
 
 def _fetch_remote_manifest(url: str, timeout_sec: float = DEFAULT_TIMEOUT_SEC) -> dict[str, Any] | None:
-    if not _is_allowed_fetch_url(url):
+    allow_loopback = _is_loopback_http_url(url)
+    if not _is_allowed_fetch_url(url, allow_loopback=allow_loopback):
         return None
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "geo-article-factory-version-check/1.0",
-            "Accept": "application/json",
-        },
-        method="GET",
-    )
+    budget = max(0.2, float(timeout_sec))
+    deadline = time.monotonic() + budget
     try:
-        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout_sec))) as resp:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "geo-article-factory-version-check/1.0",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
+        opener = urllib.request.build_opener(_SafeRedirectHandler(allow_loopback=allow_loopback))
+        with opener.open(req, timeout=budget) as resp:
             status = getattr(resp, "status", 200)
             if status != 200:
                 return None
-            raw = resp.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                return None
-            data = json.loads(raw.decode("utf-8", errors="replace"))
-    except (OSError, urllib.error.URLError, ValueError, json.JSONDecodeError):
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                raw_sock = getattr(getattr(resp, "fp", None), "raw", None)
+                sock = getattr(raw_sock, "_sock", None)
+                if sock is not None and hasattr(sock, "settimeout"):
+                    try:
+                        sock.settimeout(remaining)
+                    except OSError:
+                        pass
+                chunk = resp.read(min(8192, MAX_RESPONSE_BYTES - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_RESPONSE_BYTES:
+                    return None
+                chunks.append(chunk)
+            data = json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
+    except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, TypeError, json.JSONDecodeError):
         return None
 
     if not isinstance(data, dict):
@@ -271,9 +367,12 @@ def _refresh_cache_sync(cache_path: Path, url: str, timeout_sec: float) -> dict[
     # Preserve previous known latest for the same remote URL if offline, with shorter backoff
     prev_raw = _read_cache(cache_path) or {}
     prev = prev_raw if str(prev_raw.get("remote_url") or "") == url else {}
+    prev_latest = str(prev.get("latest") or "").strip().lstrip("v")
+    if not parse_semver(prev_latest):
+        prev_latest = ""
     fallback_entry = {
-        "latest": prev.get("latest", ""),
-        "released_at": prev.get("released_at", ""),
+        "latest": prev_latest,
+        "released_at": str(prev.get("released_at") or "").strip()[:32],
         "repo": _sanitize_repo(prev.get("repo")),
         "release_url": _safe_https_url(prev.get("release_url")),
         "highlights": _sanitize_highlights(prev.get("highlights")),
@@ -312,27 +411,43 @@ def _build_result(
     from_cache: bool,
     checking: bool,
     disabled: bool,
+    status_override: str | None = None,
 ) -> dict[str, Any]:
     current = local["version"]
-    repo = _sanitize_repo((cache_entry or {}).get("repo") or local.get("repo"))
-    latest_raw = str((cache_entry or {}).get("latest") or "").strip().lstrip("v")
-    latest = latest_raw if parse_semver(latest_raw) else current
-    has_update = is_newer_version(latest, current)
+    entry = cache_entry if isinstance(cache_entry, dict) else {}
+    repo = _sanitize_repo(entry.get("repo") or local.get("repo"))
+    latest_raw = str(entry.get("latest") or "").strip().lstrip("v")
+    has_known_latest = parse_semver(latest_raw) is not None
+    latest = latest_raw if has_known_latest else current
+    has_update = is_newer_version(latest, current) if has_known_latest else False
     release_url = _safe_https_url(
-        (cache_entry or {}).get("release_url") or local.get("release_url"),
+        entry.get("release_url") or local.get("release_url"),
         f"https://github.com/{repo}/releases",
     )
-    highlights = _sanitize_highlights((cache_entry or {}).get("highlights")) if has_update else []
-    released_at = str((cache_entry or {}).get("released_at") or "").strip() if has_update else str(local.get("released_at") or "")
+    highlights = _sanitize_highlights(entry.get("highlights")) if has_update else []
+    released_at = str(entry.get("released_at") or "").strip() if has_update else str(local.get("released_at") or "")
+    entry_status = str(entry.get("status") or "").strip()
+    if status_override is not None:
+        status = status_override
+    elif checking:
+        status = "checking"
+    elif disabled:
+        status = "ok" if (has_known_latest and entry_status == "ok") else "disabled"
+    elif has_known_latest and entry_status == "ok":
+        status = "ok"
+    else:
+        status = "offline"
+
     return {
         "current": current,
         "latest": latest,
         "has_update": has_update,
+        "status": status,
         "released_at": released_at,
         "repo": repo,
         "release_url": release_url,
         "highlights": highlights,
-        "checked_at": str((cache_entry or {}).get("checked_at") or ""),
+        "checked_at": str(entry.get("checked_at") or ""),
         "from_cache": from_cache,
         "checking": checking,
         "disabled": disabled,
@@ -351,50 +466,73 @@ def check_for_update(
     ttl_sec: int = DEFAULT_TTL_SEC,
     skill_dir: Path | None = None,
 ) -> dict[str, Any]:
-    ws = workspace.expanduser().resolve()
     local = read_local_version(skill_dir=skill_dir)
-    cache_path = ws / CACHE_FILENAME
-    effective_url = (remote_url or os.environ.get("GEO_FACTORY_VERSION_URL") or DEFAULT_REMOTE_URL).strip()
-    disabled = (not allow_network) or _network_disabled_by_env(remote_url)
+    try:
+        ws = workspace.expanduser().resolve()
+        cache_path = ws / CACHE_FILENAME
+        effective_url = (remote_url or os.environ.get("GEO_FACTORY_VERSION_URL") or DEFAULT_REMOTE_URL).strip()
+        disabled = (not allow_network) or _network_disabled_by_env(remote_url)
 
-    cached = _read_cache(cache_path)
-    matching_cached = cached if (cached and str(cached.get("remote_url") or "") == effective_url) else None
-    now = time.time()
-    cache_fresh = False
-    if matching_cached and not force:
-        try:
-            checked_ts = float(matching_cached.get("checked_at_ts") or 0)
-        except (TypeError, ValueError):
-            checked_ts = 0.0
-        effective_ttl = min(max(1, int(ttl_sec)), OFFLINE_TTL_SEC) if matching_cached.get("status") == "offline" else max(1, int(ttl_sec))
-        cache_fresh = checked_ts > 0 and (now - checked_ts) < effective_ttl
+        cached = _read_cache(cache_path)
+        matching_cached = cached if (cached and str(cached.get("remote_url") or "") == effective_url) else None
+        now = time.time()
+        cache_fresh = False
+        if matching_cached and not force:
+            try:
+                checked_ts = float(matching_cached.get("checked_at_ts") or 0)
+            except (TypeError, ValueError):
+                checked_ts = 0.0
+            age = now - checked_ts
+            effective_ttl = (
+                min(max(1, int(ttl_sec)), OFFLINE_TTL_SEC)
+                if matching_cached.get("status") == "offline"
+                else max(1, int(ttl_sec))
+            )
+            cache_fresh = math.isfinite(checked_ts) and checked_ts > 0 and 0.0 <= age < effective_ttl
 
-    if cache_fresh:
-        return _build_result(local, matching_cached, from_cache=True, checking=False, disabled=disabled)
+        if cache_fresh:
+            return _build_result(local, matching_cached, from_cache=True, checking=False, disabled=disabled)
 
-    if disabled:
-        return _build_result(local, matching_cached, from_cache=bool(matching_cached), checking=False, disabled=True)
+        if disabled:
+            return _build_result(
+                local,
+                matching_cached,
+                from_cache=bool(matching_cached),
+                checking=False,
+                disabled=True,
+            )
 
-    if background:
-        _spawn_background_refresh(cache_path, effective_url, timeout_sec)
+        if background:
+            _spawn_background_refresh(cache_path, effective_url, timeout_sec)
+            return _build_result(
+                local,
+                matching_cached,
+                from_cache=bool(matching_cached),
+                checking=True,
+                disabled=False,
+                status_override="checking",
+            )
+
+        fresh = _refresh_cache_sync(cache_path, effective_url, timeout_sec)
+        if fresh is not None:
+            return _build_result(local, fresh, from_cache=False, checking=False, disabled=False, status_override="ok")
         return _build_result(
             local,
             matching_cached,
             from_cache=bool(matching_cached),
-            checking=True,
+            checking=False,
             disabled=False,
+            status_override="offline",
         )
-
-    fresh = _refresh_cache_sync(cache_path, effective_url, timeout_sec)
-    if fresh is not None:
-        return _build_result(local, fresh, from_cache=False, checking=False, disabled=False)
-    return _build_result(
-        local,
-        matching_cached,
-        from_cache=bool(matching_cached),
-        checking=False,
-        disabled=False,
-    )
+    except Exception:  # noqa: BLE001 — update check must never abort doctor or workbench
+        return _build_result(
+            local,
+            None,
+            from_cache=False,
+            checking=False,
+            disabled=not allow_network,
+            status_override="offline",
+        )
 
 
 def main() -> int:
