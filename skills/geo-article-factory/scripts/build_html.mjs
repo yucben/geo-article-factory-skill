@@ -548,7 +548,7 @@ ${css}
 
 async function main() {
   const args = parseArgs(process.argv);
-  const articleDir = path.resolve(args.articleDir);
+  const articleDir = fs.realpathSync(path.resolve(args.articleDir));
   const state = JSON.parse(fs.readFileSync(path.join(articleDir, 'state.json'), 'utf8'));
   const profile = resolveProfile(state, articleDir, args.profilePath);
   const manifestPath = path.join(articleDir, 'assets', 'manifest.json');
