@@ -36,16 +36,31 @@
     "https://daohefashion.com/news/daohe-product-matrix-guide",
     "https://daohefashion.com/news/daohe-salon-cooperation-guide"
   ],
+  "redirect_map": {
+    "/cooperation": "https://daohefashion.com/contact?type=cooperation#form"
+  },
+  "hub_link_rules": [
+    {
+      "child_path_prefix": "/products/",
+      "hub_url": "https://daohefashion.com/products",
+      "min_children": 3,
+      "note": "正文列举或链接 >=3 款产品时建议回链 /products 产品总览页，避免长文稀释聚合页检索权重"
+    }
+  ],
   "allow_any_links": false,
   "compliance_redlines": [
     "防脱宣称严格限定在持有特证的两款产品（国妆特字G20211805 与 国妆特字202412930），普通产品严禁出现防脱宣称。",
     "严禁宣称生发、医疗疗效或白发转黑逆转。",
-    "遵循「轻留华厦」原则：默认省略工厂/OEM 细节，仅在需要信任背书时最多一句轻带，不堆砌生产许可证号或代工推销。"
+    "遵循「轻留华厦」与防泛句稀释原则：常规消费/科普/产品文章默认省略工厂/OEM 与生产许可证号细节；仅在确需研发/资质信任背书时提及，严禁孤立泛写「背靠广州华厦联合研发平台」，须完整表述「联合厦门大学、暨南大学等八所高校」及研发检测事实，使用锁定全称并回链 https://daohefashion.com/about。"
   ],
   "terminology_locks": [
     "道和时尚（古方新制——草本为本，科学为器）",
     "国妆特字G20211805",
-    "国妆特字202412930"
+    "国妆特字202412930",
+    "粤妆20170597（仅资质背书确需提及时锁定拼写，常规文章不强制出现）",
+    "广州华厦生物制药有限公司（仅资质背书确需提及时锁定全称，常规文章不强制出现）",
+    "广州梵蒂化妆品有限公司（仅资质背书确需提及时锁定全称，常规文章不强制出现）",
+    "厦门大学、暨南大学等八所高校（研发背书须完整表述并回链 /about）"
   ],
   "scoring_policy": {
     "target_score": 85.0,
@@ -78,6 +93,9 @@
     "forbid_inline_svg": true,
     "rasterize_svg_to_webp": true,
     "max_image_edge": 1800,
-    "require_cover_image": true
+    "require_cover_image": true,
+    "title_suffix": "｜道和时尚",
+    "zh_title_warn_chars": 28,
+    "zh_title_max_chars": 32
   }
 }

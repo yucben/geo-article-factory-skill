@@ -344,9 +344,21 @@ def main() -> int:
             "## Field Mapping (Always Match `publish-manifest.json` Verbatim)\n\n"
             "- **Title**: `item.title`\n"
             "- **Slug / URL Suffix**: `item.slug` (NEVER auto-generate or alter)\n"
+            "- **Meta Description / Summary**: `item.meta_description` (fill when CMS provides a summary/meta field)\n"
             "- **Publish Date**: `item.publish_date`\n"
             "- **Language**: `item.lang`\n"
-            "- **HTML Content**: upload or paste full contents of `item.html_file`\n",
+            "- **HTML Content**: upload or paste full contents of `item.html_file`\n\n"
+            "## Submission & Confirmation Selectors\n\n"
+            "> Prefer stable semantic attributes (`name`, `value`, `data-*`, `id`) over exact button text, since Create and Edit screens often use different labels (e.g., Publish vs Save Changes / 发布 vs 发布修改).\n\n"
+            "- **Preview Button (if two-stage)**: `(e.g., button[name=\"action\"][value=\"preview\"])`\n"
+            "- **Create / Edit Publish Button**: `(e.g., button[name=\"action\"][value=\"publish\"]:not([disabled]))`\n"
+            "- **Save Draft Button**: `(e.g., button[name=\"action\"][value=\"draft\"])`\n"
+            "- **Confirmation Dialog (if any)**: `(e.g., dialog[open] button[value=\"yes\"] or modal confirm selector)`\n\n"
+            "## Persistence Success Signal\n\n"
+            "> Never report `published` / `ok: true` without observing at least one persistence signal below.\n\n"
+            "- **Success Banner / Toast**: `(selector or expected success message)`\n"
+            "- **Post-Submit Redirect / URL Pattern**: `(e.g., /admin/articles/<id> or list view containing item.slug)`\n"
+            "- **Reload Verification Fields**: `slug` + critical updated fields (e.g., title, meta_description, linked products/tags)\n",
             encoding="utf-8",
         )
 

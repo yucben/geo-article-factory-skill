@@ -49,6 +49,8 @@ function normalizeProfile(data) {
       rasterize_svg_to_webp: cms.rasterize_svg_to_webp !== false,
       max_image_edge: Number(cms.max_image_edge || 1800),
       require_cover_image: cms.require_cover_image !== false,
+      title_suffix: String(cms.title_suffix || ''),
+      title_suffix_chars: Number(cms.title_suffix_chars || 0),
     },
   };
 }

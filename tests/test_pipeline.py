@@ -1370,6 +1370,242 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertIn("厦门大学、暨南大学等八所高校", daohe_guide)
             self.assertIn("https://daohefashion.com/about", daohe_guide)
 
+    def test_first_party_link_guard_title_suffix_meta_desc_daohe_sync_and_cms_publisher(self) -> None:
+        """Regression suite covering issues #11-#15: first-party allowlist under allow_any_links, CMS title suffix budget, clean meta_description, daohe sync/hub rules, and CMS publisher guardrails."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "daohe-kb.md"
+            kb.write_text("# 道和时尚测试知识库\n仅用于回归测试。\n", encoding="utf-8")
+
+            # 1. Issue #11: allow_any_links=true still blocks unverified same-domain links, suggests /products/<slug>, and blocks redirect_map entries
+            custom_prof_dir = ws / "profiles" / "daohe-open"
+            custom_prof_dir.mkdir(parents=True)
+            base_daohe = json.loads(
+                (REPO_ROOT / "skills" / "geo-article-factory" / "profiles" / "daohe" / "profile.json").read_text(encoding="utf-8")
+            )
+            custom_prof = dict(base_daohe)
+            custom_prof["id"] = "daohe-open"
+            custom_prof["allow_any_links"] = True
+            (custom_prof_dir / "profile.json").write_text(json.dumps(custom_prof, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "daohe-open",
+                    "--slug", "daohe-link-guard-test",
+                    "--title", "草本头皮洗护选型实操指南",
+                    "--date", "2026-12-11",
+                    "--purpose", "Verify first-party link guard and meta description",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            (art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            (art / "draft.zh.md").write_text(
+                "# 草本头皮洗护选型实操指南\n\n"
+                "> [!SUMMARY]\n"
+                "> 选购草本头皮洗护产品应先核对国家药监局特证编号，再按油敏或脱发诉求匹配核心产品，避免盲目跟风。\n\n"
+                "![流程图](assets/fig.svg \"图 1：选购步骤\")\n\n"
+                "## 一、参考权威标准与错链测试\n\n"
+                "参考[第三方外链](https://www.nmpa.gov.cn/)，但误链了[错路径产品](https://daohefashion.com/news/anti-hair-loss-shampoo)与[旧302入口](https://daohefashion.com/cooperation)。\n\n"
+                "## 二、三款产品未回链总览\n\n"
+                "列出[洗发露](https://daohefashion.com/products/anti-hair-loss-shampoo)、[精华液](https://daohefashion.com/products/anti-hair-loss-essence)和[发膜](https://daohefashion.com/products/hair-mask)。\n\n"
+                "## 三、常见问题\n\n见[关于道和](https://www.daohefashion.com/about/)。\n",
+                encoding="utf-8",
+            )
+
+            lint_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art), "--skip-defensive-copy"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            lint_rep = json.loads(lint_bad.stdout)["reports"][0]
+            lint_errs = "\n".join(lint_rep["errors"])
+            lint_warns = "\n".join(lint_rep["warnings"])
+            self.assertIn("UNVERIFIED_FIRST_PARTY_LINK", lint_errs)
+            self.assertIn("https://daohefashion.com/products/anti-hair-loss-shampoo", lint_errs)
+            self.assertIn("DEPRECATED_LINK", lint_errs)
+            self.assertIn("https://daohefashion.com/contact?type=cooperation#form", lint_errs)
+            self.assertNotIn("nmpa.gov.cn", lint_errs)
+            self.assertNotIn("www.daohefashion.com/about", lint_errs)
+            self.assertIn("HUB_LINK_RECOMMENDED", lint_warns)
+
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            ver_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(ver_bad.returncode, 0)
+            self.assertIn("UNVERIFIED_FIRST_PARTY_LINK", ver_bad.stdout)
+            self.assertIn("https://daohefashion.com/products/anti-hair-loss-shampoo", ver_bad.stdout)
+            self.assertIn("DEPRECATED_LINK", ver_bad.stdout)
+
+            # Fix the broken first-party link, replace /cooperation with canonical URL, and add /products hub link
+            (art / "draft.zh.md").write_text(
+                "# 草本头皮洗护选型实操指南\n\n"
+                "> [!SUMMARY]\n"
+                "> 选购草本头皮洗护产品应先核对国家药监局特证编号，再按油敏或脱发诉求匹配核心产品，避免盲目跟风。\n\n"
+                "![流程图](assets/fig.svg \"图 1：选购步骤\")\n\n"
+                "## 一、参考权威标准\n\n"
+                "参考[第三方外链](https://www.nmpa.gov.cn/)与[合作咨询](https://daohefashion.com/contact?type=cooperation#form)。\n\n"
+                "## 二、产品矩阵与总览\n\n"
+                "完整清单见[产品总览](https://daohefashion.com/products)，含[洗发露](https://daohefashion.com/products/anti-hair-loss-shampoo)、[精华液](https://daohefashion.com/products/anti-hair-loss-essence)和[发膜](https://daohefashion.com/products/hair-mask)。\n\n"
+                "## 三、常见问题\n\n见[关于道和](https://daohefashion.com/about)。\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            ver_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)],
+                capture_output=True, text=True, check=True,
+            )
+            ver_rep = json.loads(ver_ok.stdout)["reports"][0]
+            self.assertTrue(ver_rep["passed"])
+            self.assertNotIn("HUB_LINK_RECOMMENDED", "\n".join(ver_rep["warnings"]))
+
+            # 2. Issue #13: Clean meta_description in <head>, build-manifest.json, and publish-manifest.json (zero header noise)
+            html_text = (art / "dist" / "daohe-link-guard-test-zh.html").read_text(encoding="utf-8")
+            self.assertIn('<meta name="description" content="选购草本头皮洗护产品应先核对国家药监局特证编号', html_text)
+            self.assertNotIn("发布日期：", ver_rep["meta_description"])
+            bm = json.loads((art / "dist" / "build-manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(bm["outputs"][0]["meta_description"].startswith("选购草本头皮洗护产品应先核对"))
+
+            exp_dir = ws / "bundle"
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"),
+                    "--workspace", str(ws),
+                    "--site", "daohe-open",
+                    "--out-dir", str(exp_dir),
+                    "--allow-unreviewed",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            pub_manifest = json.loads((exp_dir / "publish-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(pub_manifest["articles"][0]["meta_description"], bm["outputs"][0]["meta_description"])
+
+            # 2b. Issue #13 (EN): Clean English meta_description truncates on word/sentence boundary <= 160 chars
+            en_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "example-b2b-bilingual",
+                    "--slug", "en-meta-desc-test",
+                    "--title", "精密加工导语测试",
+                    "--en-title", "Evaluating Precision CNC Suppliers for Medical Devices",
+                    "--date", "2026-12-11",
+                    "--purpose", "Verify EN meta_description word-boundary truncation",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            en_art = Path(json.loads(en_init.stdout)["article_dir"])
+            (en_art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            (en_art / "draft.en.md").write_text(
+                "# Evaluating Precision CNC Suppliers for Medical Devices\n\n"
+                "Procurement teams auditing precision CNC machining factories should verify ISO 13485 traceability, five-axis tolerance repeatability, and first-article inspection reports before signing tooling contracts across multi-lot production schedules.\n\n"
+                "![Diagram](assets/fig.svg \"Figure 1\")\n\n"
+                "## Section 1\n\nSee [Contact](https://apex-precision.example/contact/).\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(en_art), "--mode", "dist", "--lang", "en"], check=True, capture_output=True)
+            en_bm = json.loads((en_art / "dist" / "build-manifest.json").read_text(encoding="utf-8"))
+            en_desc = en_bm["outputs"][0]["meta_description"]
+            self.assertLessEqual(len(en_desc), 160)
+            self.assertGreaterEqual(len(en_desc), 80)
+            self.assertNotIn("Published:", en_desc)
+            self.assertTrue(en_desc.startswith("Procurement teams auditing precision CNC"))
+
+            # Verify --allow-unverified-first-party override allows an unverified same-domain URL when explicitly requested
+            (art / "draft.zh.md").write_text(
+                "# 草本头皮洗护选型实操指南\n\n"
+                "![流程图](assets/fig.svg)\n\n"
+                "## 一\n\n测试[未发布文章](https://daohefashion.com/news/upcoming-draft)与[外链](https://www.nmpa.gov.cn/)。\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            ver_override = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art), "--allow-unverified-first-party"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(ver_override.stdout)["all_passed"])
+
+            # 3. Issue #12: CMS title suffix budget (daohe: suffix "｜道和时尚" = 5 chars, warn=28, max=32)
+            sys.path.insert(0, str(SCRIPTS_DIR))
+            import audit_helpers as ah  # noqa: PLC0415
+
+            errs_28, warns_28 = ah.audit_zh_title_length(
+                "道和时尚防脱洗发水选购与头皮护理实操全攻略标准二十八字长",  # 28 chars + 5 suffix = 33 > 32
+                "zh",
+                warn_chars=28,
+                max_chars=32,
+                title_suffix="｜道和时尚",
+            )
+            self.assertTrue(errs_28 and "H1 28 + suffix 5 = 33" in errs_28[0] and "keep H1 <= 27" in errs_28[0])
+            self.assertEqual(warns_28, [])
+
+            errs_25, warns_25 = ah.audit_zh_title_length(
+                "道和时尚防脱洗发水怎么选？核心特证与适用人群实操解",  # 25 chars + 5 suffix = 30 (warn)
+                "zh",
+                warn_chars=28,
+                max_chars=32,
+                title_suffix="｜道和时尚",
+            )
+            self.assertEqual(errs_25, [])
+            self.assertTrue(warns_25 and "ZH_TITLE_LONG" in warns_25[0])
+
+            # Already ends with suffix -> do not double-count suffix
+            errs_dup, warns_dup = ah.audit_zh_title_length(
+                "道和时尚头皮护理选型指南｜道和时尚",  # 17 chars already includes suffix
+                "zh",
+                warn_chars=28,
+                max_chars=32,
+                title_suffix="｜道和时尚",
+            )
+            self.assertEqual((errs_dup, warns_dup), ([], []))
+
+            # Meta description purity warnings
+            noise_w = ah.audit_meta_description("道和时尚 发布日期：2026-12-11 草本洗护指南", "草本洗护指南", "zh")
+            self.assertTrue(any("META_DESCRIPTION_HEADER_NOISE" in w for w in noise_w))
+            dup_w = ah.audit_meta_description("草本头皮洗护选型指南", "草本头皮洗护选型指南", "zh")
+            self.assertTrue(any("META_DESCRIPTION_DUPLICATES_H1" in w for w in dup_w))
+
+            # 4. Issue #14: Built-in daohe profile.json synced with editorial-guide.md
+            daohe_prof_txt = (REPO_ROOT / "skills" / "geo-article-factory" / "profiles" / "daohe" / "profile.json").read_text(encoding="utf-8")
+            daohe_guide_txt = (REPO_ROOT / "skills" / "geo-article-factory" / "profiles" / "daohe" / "editorial-guide.md").read_text(encoding="utf-8")
+            for anchor in ("粤妆20170597", "广州华厦生物制药有限公司", "广州梵蒂化妆品有限公司", "厦门大学", "暨南大学", "https://daohefashion.com/about"):
+                self.assertIn(anchor, daohe_prof_txt)
+                self.assertIn(anchor, daohe_guide_txt)
+            self.assertIn("https://daohefashion.com/products", daohe_guide_txt)
+            self.assertEqual(base_daohe["cms_constraints"]["title_suffix"], "｜道和时尚")
+            self.assertEqual(base_daohe["cms_constraints"]["zh_title_warn_chars"], 28)
+            self.assertEqual(base_daohe["cms_constraints"]["zh_title_max_chars"], 32)
+
+            # 5. Issue #15: geo-cms-publisher SKILL.md & init_profile.py publish-guide template guardrails
+            pub_skill = (REPO_ROOT / "skills" / "geo-cms-publisher" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("Semantic Selector First", pub_skill)
+            self.assertIn("Two-Stage Preview & Confirmation Gate", pub_skill)
+            self.assertIn("Post-Submit Persistence Verification", pub_skill)
+            self.assertIn("meta_description", pub_skill)
+
+            p_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws),
+                    "--id", "cms-template-check",
+                    "--name", "CMS Template Brand",
+                    "--site-url", "https://cms-brand.example",
+                    "--languages", "en",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            pg_txt = Path(json.loads(p_init.stdout)["publish_guide"]).read_text(encoding="utf-8")
+            self.assertIn("item.meta_description", pg_txt)
+            self.assertIn("## Submission & Confirmation Selectors", pg_txt)
+            self.assertIn("## Persistence Success Signal", pg_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,114 @@ function stripLeadingH1(md) {
   return md.replace(/^\s*#\s+[^\n]+\n+/, '');
 }
 
+function cleanMarkdownLineToPlain(line) {
+  let s = String(line || '').trim();
+  if (!s) return '';
+  // Drop standalone markdown image lines
+  if (/^!\[[^\]]*\]\([^)]+\)\s*$/.test(s)) return '';
+  // Drop table rows and horizontal rules
+  if (/^\|.*\|$/.test(s) || /^[-*_]{3,}\s*$/.test(s)) return '';
+  // Strip heading, blockquote, and list markers
+  s = s.replace(/^\s*#{1,6}\s+/, '');
+  s = s.replace(/^\s*(?:>\s*)+/, '');
+  s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
+  // Strip inline images, links -> visible text, code ticks, emphasis, HTML tags
+  s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
+  s = s.replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g, '$1');
+  s = s.replace(/`([^`]+)`/g, '$1');
+  s = s.replace(/[*_~]+/g, '');
+  s = s.replace(/<[^>]+>/g, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  // Strip header/date metadata lines if accidentally included
+  if (/^(?:发布日期\s*[：:]|Published\s*:)/i.test(s)) return '';
+  return s;
+}
+
+function extractPlainParagraphs(mdStr, title) {
+  const withoutFences = String(mdStr || '').replace(/^```[\s\S]*?^```\s*$/gm, '');
+  const titleNorm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const parts = [];
+  for (const rawLine of withoutFences.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // Skip section headings when extracting prose lead from body
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    const plain = cleanMarkdownLineToPlain(trimmed);
+    if (!plain) continue;
+    if (titleNorm && plain.toLowerCase() === titleNorm) continue;
+    parts.push(plain);
+  }
+  return parts;
+}
+
+function truncateMetaDescription(text, lang) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (lang === 'en') {
+    const maxLen = 160;
+    const minSentence = 90;
+    if (clean.length <= maxLen) return clean;
+    const slice = clean.slice(0, maxLen);
+    let lastEnd = -1;
+    for (const m of slice.matchAll(/[.!?](?=\s|$)/g)) {
+      lastEnd = m.index + 1;
+    }
+    if (lastEnd >= minSentence) return slice.slice(0, lastEnd).trim();
+    const cut = clean.slice(0, maxLen - 3);
+    const sp = cut.lastIndexOf(' ');
+    const base = (sp >= 60 ? cut.slice(0, sp) : cut).replace(/[,;:\-\s]+$/, '');
+    return `${base}...`;
+  }
+  const maxLen = 115;
+  const minSentence = 60;
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  let lastEnd = -1;
+  for (const m of slice.matchAll(/[。！？；]/g)) {
+    lastEnd = m.index + 1;
+  }
+  if (lastEnd >= minSentence) return slice.slice(0, lastEnd).trim();
+  let lastClause = -1;
+  for (const m of slice.slice(0, maxLen - 1).matchAll(/[，、,]/g)) {
+    lastClause = m.index;
+  }
+  if (lastClause >= minSentence) return `${slice.slice(0, lastClause).trim()}…`;
+  return `${clean.slice(0, maxLen - 1).replace(/[，、,;:\s]+$/, '')}…`;
+}
+
+function extractCleanMetaDescription({ summaryMd, bodyMd, title, lang, explicitMeta }) {
+  const manual = String(explicitMeta || '').replace(/\s+/g, ' ').trim();
+  if (manual) return truncateMetaDescription(manual, lang);
+
+  const summaryParts = [];
+  if (summaryMd) {
+    const withoutFences = String(summaryMd).replace(/^```[\s\S]*?^```\s*$/gm, '');
+    const titleNorm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    for (const rawLine of withoutFences.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || /^#{1,6}\s+/.test(trimmed)) continue;
+      // Drop pure summary card label lines like "**核心结论**" or "TL;DR:"
+      const plain = cleanMarkdownLineToPlain(trimmed);
+      if (!plain) continue;
+      if (titleNorm && plain.toLowerCase() === titleNorm) continue;
+      if (/^(?:核心结论|摘要|导语|TL;DR|Key Takeaways?)\s*[：:]?$/i.test(plain)) continue;
+      summaryParts.push(plain);
+    }
+  }
+  const joiner = lang === 'en' ? ' ' : '';
+  const minTarget = lang === 'en' ? 80 : 50;
+  let combined = summaryParts.join(joiner).trim();
+  if (combined.length < minTarget) {
+    const bodyParts = extractPlainParagraphs(bodyMd, title);
+    for (const part of bodyParts) {
+      if (combined && combined.includes(part)) continue;
+      combined = combined ? `${combined}${joiner || ' '}${part}` : part;
+      if (combined.length >= (lang === 'en' ? 180 : 130)) break;
+    }
+  }
+  return truncateMetaDescription(combined || title, lang);
+}
+
 function extractSpecialBlocks(md) {
   const lines = md.split(/\r?\n/);
   const kept = [];
@@ -447,6 +555,13 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   }
 
   const title = state.titles?.[lang] || state.titles?.zh || state.titles?.en || state.slug;
+  const metaDescription = extractCleanMetaDescription({
+    summaryMd,
+    bodyMd,
+    title,
+    lang,
+    explicitMeta: state.meta_descriptions?.[lang] || '',
+  });
   const kicker = state.kickers?.[lang] || profile.default_kickers?.[lang] || '';
   const author = state.authors?.[lang] || profile.authors?.[lang] || profile.name;
   const metaExtra = state.meta_extra?.[lang] || '';
@@ -507,7 +622,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
-</head>
+${metaDescription ? `<meta name="description" content="${escapeHtml(metaDescription)}">\n` : ''}</head>
 <body>
 <article class="${wrapClass}">
 <style>
@@ -535,6 +650,7 @@ ${css}
     assetStats,
     missingFiles,
     tocCount: toc.length,
+    metaDescription,
     inputs: {
       draft_sha256: draftShaSnapshot,
       manifest_sha256: manifestShaSnapshot,
@@ -597,6 +713,7 @@ async function main() {
       bytes: chosen.bytes,
       mib: Number((chosen.bytes / (1024 * 1024)).toFixed(3)),
       tocCount: chosen.tocCount,
+      meta_description: chosen.metaDescription,
       imageCount: chosen.assetStats.length,
       missingFiles: chosen.missingFiles,
       inputs: chosen.inputs,

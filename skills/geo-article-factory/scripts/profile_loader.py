@@ -46,6 +46,22 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         "default_kb": str(data.get("default_kb") or "").strip(),
         "output_format": fmt,
         "verified_links": [str(u).strip() for u in (data.get("verified_links") or []) if str(u).strip()],
+        "deprecated_links": [str(u).strip() for u in (data.get("deprecated_links") or []) if str(u).strip()],
+        "redirect_map": {
+            str(k).strip(): str(v).strip()
+            for k, v in (data.get("redirect_map") or {}).items()
+            if str(k).strip()
+        } if isinstance(data.get("redirect_map"), dict) else {},
+        "hub_link_rules": [
+            {
+                "child_path_prefix": str(rule.get("child_path_prefix") or "").strip(),
+                "hub_url": str(rule.get("hub_url") or "").strip(),
+                "min_children": max(1, int(rule.get("min_children") or 3)),
+                "note": str(rule.get("note") or "").strip(),
+            }
+            for rule in (data.get("hub_link_rules") or [])
+            if isinstance(rule, dict) and str(rule.get("child_path_prefix") or "").strip() and str(rule.get("hub_url") or "").strip()
+        ],
         "allow_any_links": bool(data.get("allow_any_links", False)),
         "compliance_redlines": [str(x).strip() for x in (data.get("compliance_redlines") or []) if str(x).strip()],
         "terminology_locks": [str(x).strip() for x in (data.get("terminology_locks") or []) if str(x).strip()],
@@ -108,8 +124,10 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
             "rasterize_svg_to_webp": True,
             "max_image_edge": 1800,
             "require_cover_image": True,
-            "zh_title_warn_chars": 32,
+            "zh_title_warn_chars": 30,
             "zh_title_max_chars": 36,
+            "title_suffix": "",
+            "title_suffix_chars": 0,
             **(data.get("cms_constraints") or {}),
         },
     }

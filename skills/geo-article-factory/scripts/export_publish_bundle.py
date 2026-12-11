@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import html as html_lib
 import json
 from pathlib import Path
 import re
@@ -78,6 +79,40 @@ def _check_verified_and_fresh(
     return None
 
 
+def _extract_meta_description(article_dir: Path, html_file: Path, lang: str, state: dict) -> str:
+    """Resolve clean meta_description from dist/build-manifest.json, state.meta_descriptions, or HTML <meta>."""
+    bm_path = article_dir / "dist" / "build-manifest.json"
+    if bm_path.is_file():
+        try:
+            bm = json.loads(bm_path.read_text(encoding="utf-8"))
+            for item in bm.get("outputs") or []:
+                if isinstance(item, dict) and item.get("lang") == lang and str(item.get("meta_description") or "").strip():
+                    return str(item["meta_description"]).strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    st_meta = state.get("meta_descriptions")
+    if isinstance(st_meta, dict) and str(st_meta.get(lang) or "").strip():
+        return str(st_meta[lang]).strip()
+    try:
+        head = html_file.read_text(encoding="utf-8", errors="replace")[:4096]
+        m = re.search(
+            r'<meta\b[^>]*\bname=["\']description["\'][^>]*\bcontent=["\']([^"\']*)["\']',
+            head,
+            re.I,
+        )
+        if not m:
+            m = re.search(
+                r'<meta\b[^>]*\bcontent=["\']([^"\']*)["\'][^>]*\bname=["\']description["\']',
+                head,
+                re.I,
+            )
+        if m:
+            return html_lib.unescape(m.group(1)).strip()
+    except OSError:
+        pass
+    return ""
+
+
 def build_publish_manifest_entries(
     workspace: Path,
     site_filter: str = "all",
@@ -135,6 +170,7 @@ def build_publish_manifest_entries(
                 "slug": slug,
                 "lang": lang,
                 "title": str(titles.get(lang) or titles.get("zh") or titles.get("en") or slug),
+                "meta_description": _extract_meta_description(p, hf, lang, st),
                 "publish_date": str(st.get("publish_date") or ""),
                 "expected_url": resolve_expected_url(st, prof, slug, lang),
                 "html_file": safe_out_name,

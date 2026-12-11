@@ -23,6 +23,8 @@ from urllib.parse import urljoin, urlparse
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    audit_links,
+    audit_meta_description,
     audit_zh_title_length,
     compute_review_fingerprints,
     is_forbidden_local_doc_href,
@@ -51,6 +53,7 @@ class StaticAuditor(HTMLParser):
         self.h1_texts: list[str] = []
         self._in_h1 = False
         self._cur_h1_parts: list[str] = []
+        self.meta_description = ""
         self.time_values: list[str] = []
         self.ids: set[str] = set()
         self.anchors: list[str] = []
@@ -95,6 +98,9 @@ class StaticAuditor(HTMLParser):
             })
             if re.match(r"^(?:https?:)?//", src, re.I):
                 self.external_resources.append(src)
+        elif t == "meta":
+            if a.get("name", "").strip().lower() == "description" and a.get("content", "").strip() and not self.meta_description:
+                self.meta_description = a["content"].strip()
         elif t == "link":
             href = a.get("href", "")
             if href:
@@ -426,6 +432,7 @@ def audit_file(
     extra_allowed_links: set[str] | None = None,
     forbidden_links: set[str] | None = None,
     allow_any_links: bool = False,
+    allow_unverified_first_party: bool = False,
     cms_python_dir: Path | None = None,
     cms_ts_sanitizer: Path | None = None,
     require_review_gate: bool = False,
@@ -473,28 +480,56 @@ def audit_file(
 
     warnings: list[str] = []
     if auditor.h1_texts:
-        zh_warn = int(cms_cfg.get("zh_title_warn_chars", 32))
+        zh_warn = int(cms_cfg.get("zh_title_warn_chars", 30))
         zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
-        t_errs, t_warns = audit_zh_title_length(auditor.h1_texts[0], lang, warn_chars=zh_warn, max_chars=zh_max)
+        title_suffix = str(cms_cfg.get("title_suffix") or "")
+        title_suffix_chars = int(cms_cfg.get("title_suffix_chars", 0))
+        t_errs, t_warns = audit_zh_title_length(
+            auditor.h1_texts[0],
+            lang,
+            warn_chars=zh_warn,
+            max_chars=zh_max,
+            title_suffix=title_suffix,
+            title_suffix_chars=title_suffix_chars,
+        )
         errors.extend(t_errs)
         warnings.extend(t_warns)
+
+    meta_desc = auditor.meta_description
+    if not meta_desc and article_dir is not None:
+        bm_path = article_dir / "dist" / "build-manifest.json"
+        if bm_path.is_file():
+            try:
+                bm = json.loads(bm_path.read_text(encoding="utf-8"))
+                for item in bm.get("outputs") or []:
+                    if isinstance(item, dict) and item.get("lang") == lang and str(item.get("meta_description") or "").strip():
+                        meta_desc = str(item["meta_description"]).strip()
+                        break
+            except (OSError, json.JSONDecodeError):
+                pass
+    warnings.extend(audit_meta_description(meta_desc, auditor.h1_texts[0] if auditor.h1_texts else "", lang=lang))
 
     if forbidden_links:
         hit_forbidden = sorted({u for u in auditor.external_links if u in forbidden_links})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
+    link_errors, link_warnings, verified_used = audit_links(
+        auditor.external_links,
+        profile,
+        extra_allowed_links=extra_allowed_links,
+        allow_any_links=allow_any_links,
+        allow_unverified_first_party=allow_unverified_first_party,
+    )
+    errors.extend(link_errors)
+    warnings.extend(link_warnings)
+
     enforce_links = not (allow_any_links or profile.get("allow_any_links"))
     allowed_raw = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
-    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
-    if enforce_links and allowed:
-        unverified_links = [u for u in auditor.external_links if u not in allowed]
-        if unverified_links:
-            errors.append(f"Unverified external URLs not in profile link pool: {sorted(set(unverified_links))}")
-        verified_used = [u for u in auditor.external_links if u in allowed]
+    if enforce_links and allowed_raw:
         if len(verified_used) < 1:
             errors.append("No verified internal links found in article (include contextual body links + CTA links from profile.verified_links)")
-        elif len(allowed) >= 3 and len(verified_used) < 3:
+        elif len(allowed_raw) >= 3 and len(verified_used) < 3:
             warnings.append(f"Only {len(verified_used)} verified internal link(s) used; recommend weaving 3-6 contextual internal links into body arguments for richer evidence.")
 
     if auditor.tables > auditor.table_wraps:
@@ -568,6 +603,7 @@ def audit_file(
         "table_count": auditor.tables,
         "anchor_count": len(auditor.anchors),
         "external_link_count": len(auditor.external_links),
+        "meta_description": meta_desc,
         "review_gate": review_gate,
         "cms_check": cms_result,
         "passed": len(errors) == 0,
@@ -580,7 +616,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify compiled GEO outputs against active Site Profile contracts.")
     parser.add_argument("--article-dir", required=True)
     parser.add_argument("--profile-path", default="", help="Optional explicit profile.json path")
-    parser.add_argument("--allow-any-links", action="store_true", help="Skip profile link-pool allowlist check")
+    parser.add_argument("--allow-any-links", action="store_true", help="Allow third-party external URLs outside profile.verified_links (same-domain links still enforced unless --allow-unverified-first-party)")
+    parser.add_argument("--allow-unverified-first-party", action="store_true", help="Explicitly allow unverified same-domain URLs when allow_any_links is active")
     parser.add_argument("--cms-python-dir", default="", help="Optional local CMS directory containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer exporting sanitizeArticleHtml")
     parser.add_argument("--require-review-gate", action="store_true", help="Fail if reviews/score-history.json is absent")
@@ -623,6 +660,7 @@ def main() -> int:
             extra_allowed_links=batch_allowed,
             forbidden_links=batch_forbidden,
             allow_any_links=args.allow_any_links,
+            allow_unverified_first_party=args.allow_unverified_first_party,
             cms_python_dir=py_dir,
             cms_ts_sanitizer=ts_san,
             require_review_gate=args.require_review_gate,
