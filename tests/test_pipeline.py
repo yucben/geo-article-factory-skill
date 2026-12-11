@@ -1606,6 +1606,145 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertIn("## Submission & Confirmation Selectors", pg_txt)
             self.assertIn("## Persistence Success Signal", pg_txt)
 
+            # 6. Cross-vendor review (gpt-6.1-sol-high) P1 & P2 regressions:
+            # 6a. URL key collisions (;params, IPv6 vs port), default-port equivalence, malformed ports, IDNA punycode, redirect casing, hub boundary
+            self.assertNotEqual(
+                ah.normalize_url_key("https://example.com/products/shampoo"),
+                ah.normalize_url_key("https://example.com/products/shampoo;nonexistent"),
+            )
+            self.assertNotEqual(
+                ah.normalize_url_key("https://[2001:db8::1:443]/about"),
+                ah.normalize_url_key("https://[2001:db8::1]:443/about"),
+            )
+            self.assertEqual(
+                ah.normalize_url_key("https://example.com:443/about"),
+                ah.normalize_url_key("https://example.com/about"),
+            )
+            self.assertEqual(
+                ah.normalize_url_key("http://example.com:80/about"),
+                ah.normalize_url_key("http://example.com/about"),
+            )
+            # Malformed / out-of-range ports return structured MALFORMED_URL error instead of crashing
+            mal_errs, _, _ = ah.audit_links(
+                ["https://example.com:bad/about", "https://example.com:65536/about", "https://example.com:-1/about"],
+                {"site_url": "https://example.com", "verified_links": ["https://example.com/about"], "allow_any_links": True},
+            )
+            self.assertEqual(len([e for e in mal_errs if "MALFORMED_URL" in e]), 3)
+
+            # IDNA punycode <-> Unicode first-party matching
+            idna_prof = {
+                "site_url": "https://例子.中国",
+                "verified_links": ["https://例子.中国/about"],
+                "allow_any_links": True,
+            }
+            idna_errs, _, _ = ah.audit_links(["https://xn--fsqu00a.xn--fiqs8s/not-verified"], idna_prof)
+            self.assertTrue(any("UNVERIFIED_FIRST_PARTY_LINK" in e for e in idna_errs))
+            idna_ok_errs, _, _ = ah.audit_links(["https://xn--fsqu00a.xn--fiqs8s/about"], idna_prof)
+            self.assertEqual(idna_ok_errs, [])
+
+            # Redirect casing bypass prevention (HTTP://EXAMPLE.COM/about -> blocked; https://example.com/about -> allowed)
+            redir_prof = {
+                "site_url": "https://example.com",
+                "verified_links": ["https://example.com/about"],
+                "redirect_map": {"http://example.com/about": "https://example.com/about"},
+            }
+            rc_bad, _, _ = ah.audit_links(["HTTP://EXAMPLE.COM/about"], redir_prof)
+            self.assertTrue(any("DEPRECATED_LINK" in e for e in rc_bad))
+            rc_ok, _, _ = ah.audit_links(["https://example.com/about"], redir_prof)
+            self.assertEqual(rc_ok, [])
+
+            # Hub prefix boundary: /products-old/, /products2/, /products-other/ must NOT trigger /products/ hub rule
+            hub_prof = {
+                "site_url": "https://example.com",
+                "allow_any_links": True,
+                "hub_link_rules": [{"child_path_prefix": "/products", "hub_url": "https://example.com/products", "min_children": 3}],
+            }
+            _, hub_warns_unrelated, _ = ah.audit_links(
+                ["https://example.com/products-old/a", "https://example.com/products2/b", "https://example.com/products-other/c"],
+                hub_prof,
+            )
+            self.assertEqual(hub_warns_unrelated, [])
+
+            # 6b. Markdown token extraction (tilde fences, reference links, balanced parens) + single-escaped HTML entities + HTMLParser fallback
+            (en_art / "draft.en.md").write_text(
+                "# Evaluating AT&amp;T R&amp;D Suppliers\n\n"
+                "~~~js\nconst ignored = true;\n~~~\n\n"
+                "AT&amp;T compares [R&amp;D suppliers][ref] using [Wiki (ISO)](https://example.org/wiki/ISO_(9001)) specs and buyer&#39;s audit checklists.\n\n"
+                "[ref]: https://apex-precision.example/contact/\n\n"
+                "![Diagram](assets/fig.svg \"Figure 1\")\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(en_art), "--mode", "dist", "--lang", "en"], check=True, capture_output=True)
+            en_bm2 = json.loads((en_art / "dist" / "build-manifest.json").read_text(encoding="utf-8"))
+            en_desc2 = en_bm2["outputs"][0]["meta_description"]
+            self.assertNotIn("const ignored", en_desc2)
+            self.assertNotIn("[ref]", en_desc2)
+            self.assertNotIn("&amp;", en_desc2)
+            self.assertIn("AT&T compares R&D suppliers using Wiki (ISO) specs and buyer's audit checklists.", en_desc2)
+            en_html2 = (en_art / "dist" / "en-meta-desc-test-en.html").read_text(encoding="utf-8")
+            self.assertNotIn("&amp;amp;", en_html2)
+            self.assertIn('content="AT&amp;T compares R&amp;D suppliers', en_html2)
+
+            # HTML fallback parser preserves apostrophes, single/double quotes, attribute order, and whitespace around '='
+            import export_publish_bundle as epb  # noqa: PLC0415
+            self.assertEqual(
+                epb._extract_meta_description_from_html('<meta name = "description" content = "Buyer\'s guide &amp; checklist">'),
+                "Buyer's guide & checklist",
+            )
+            self.assertEqual(
+                epb._extract_meta_description_from_html("<meta content='Supplier \"A\" overview' name='description'>"),
+                'Supplier "A" overview',
+            )
+
+            # 6c. Editing explicit state.meta_descriptions invalidates build provenance and blocks export until rebuilt
+            en_state_path = en_art / "state.json"
+            en_state = json.loads(en_state_path.read_text(encoding="utf-8"))
+            en_state["languages"] = ["en"]
+            en_state["meta_descriptions"] = {"en": "Old explicit description for precision CNC supplier evaluation."}
+            en_state_path.write_text(json.dumps(en_state, ensure_ascii=False, indent=2), encoding="utf-8")
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(en_art), "--mode", "dist", "--lang", "en"], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(en_art), "--allow-any-links"], check=True, capture_output=True)
+            en_state["meta_descriptions"] = {"en": "Corrected explicit description after QA review."}
+            en_state_path.write_text(json.dumps(en_state, ensure_ascii=False, indent=2), encoding="utf-8")
+            exp_stale_meta = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"),
+                    "--workspace", str(ws),
+                    "--site", "example-b2b-bilingual",
+                    "--slugs", "en-meta-desc-test",
+                    "--out-dir", str(ws / "stale-meta-out"),
+                    "--allow-unreviewed",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(exp_stale_meta.returncode, 0)
+            self.assertIn("STALE_HTML_BUILD_META", exp_stale_meta.stderr)
+
+            # 6d. profile_loader.py & profile_loader.mjs reject invalid title_suffix / title_suffix_chars values
+            import profile_loader as pl  # noqa: PLC0415
+            base_valid = {"id": "val-test", "name": "Val Test", "languages": ["zh"]}
+            for bad_cms in (
+                {"title_suffix_chars": None},
+                {"title_suffix_chars": "5.5"},
+                {"title_suffix_chars": True},
+                {"title_suffix_chars": -5},
+                {"title_suffix": 123},
+            ):
+                with self.assertRaises(ValueError):
+                    pl.validate_profile({**base_valid, "cms_constraints": bad_cms})
+            bad_prof_path = ws / "bad-suffix-profile.json"
+            bad_prof_path.write_text(json.dumps({**base_valid, "cms_constraints": {"title_suffix_chars": -1}}), encoding="utf-8")
+            mjs_bad = subprocess.run(
+                [
+                    "node", "--input-type=module", "-e",
+                    f"import {{ resolveProfile }} from {json.dumps((SCRIPTS_DIR / 'profile_loader.mjs').as_uri())}; "
+                    f"resolveProfile({{}}, {json.dumps(str(en_art))}, {json.dumps(str(bad_prof_path))});",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(mjs_bad.returncode, 0)
+            self.assertIn("title_suffix_chars", mjs_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

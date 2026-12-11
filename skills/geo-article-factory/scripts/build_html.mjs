@@ -111,42 +111,102 @@ function stripLeadingH1(md) {
   return md.replace(/^\s*#\s+[^\n]+\n+/, '');
 }
 
-function cleanMarkdownLineToPlain(line) {
-  let s = String(line || '').trim();
-  if (!s) return '';
-  // Drop standalone markdown image lines
-  if (/^!\[[^\]]*\]\([^)]+\)\s*$/.test(s)) return '';
-  // Drop table rows and horizontal rules
-  if (/^\|.*\|$/.test(s) || /^[-*_]{3,}\s*$/.test(s)) return '';
-  // Strip heading, blockquote, and list markers
-  s = s.replace(/^\s*#{1,6}\s+/, '');
-  s = s.replace(/^\s*(?:>\s*)+/, '');
-  s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
-  // Strip inline images, links -> visible text, code ticks, emphasis, HTML tags
-  s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
-  s = s.replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g, '$1');
-  s = s.replace(/`([^`]+)`/g, '$1');
-  s = s.replace(/[*_~]+/g, '');
-  s = s.replace(/<[^>]+>/g, '');
-  s = s.replace(/\s+/g, ' ').trim();
-  // Strip header/date metadata lines if accidentally included
-  if (/^(?:发布日期\s*[：:]|Published\s*:)/i.test(s)) return '';
-  return s;
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '—',
+  ndash: '–',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+};
+
+function decodeHtmlEntities(str) {
+  return String(str || '').replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, body) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const cp = parseInt(body.slice(2), 16);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    if (body.startsWith('#')) {
+      const cp = parseInt(body.slice(1), 10);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    const mapped = NAMED_HTML_ENTITIES[body.toLowerCase()];
+    return mapped !== undefined ? mapped : full;
+  });
 }
 
-function extractPlainParagraphs(mdStr, title) {
-  const withoutFences = String(mdStr || '').replace(/^```[\s\S]*?^```\s*$/gm, '');
-  const titleNorm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+function extractInlineVisibleText(inlineToken) {
+  if (!inlineToken || !Array.isArray(inlineToken.children)) return '';
+  const pieces = [];
+  for (const ch of inlineToken.children) {
+    if (ch.type === 'text') {
+      pieces.push(decodeHtmlEntities(ch.content));
+    } else if (ch.type === 'code_inline') {
+      pieces.push(ch.content);
+    } else if (ch.type === 'softbreak' || ch.type === 'hardbreak') {
+      pieces.push(' ');
+    }
+    // Skip image, html_inline, link_open/link_close, emphasis markers
+  }
+  return pieces.join('').replace(/\s+/g, ' ').trim();
+}
+
+function extractPlainParagraphsFromMd(mdParser, mdStr, title, { dropSummaryLabels = false } = {}) {
+  const source = String(mdStr || '').trim();
+  if (!source) return [];
+  const tokens = mdParser.parse(source, {});
+  const titleNorm = decodeHtmlEntities(String(title || '')).replace(/\s+/g, ' ').trim().toLowerCase();
   const parts = [];
-  for (const rawLine of withoutFences.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    // Skip section headings when extracting prose lead from body
-    if (/^#{1,6}\s+/.test(trimmed)) continue;
-    const plain = cleanMarkdownLineToPlain(trimmed);
-    if (!plain) continue;
-    if (titleNorm && plain.toLowerCase() === titleNorm) continue;
-    parts.push(plain);
+  let headingDepth = 0;
+  let tableDepth = 0;
+  let inParagraph = false;
+
+  for (const tok of tokens) {
+    if (tok.type === 'heading_open') {
+      headingDepth += 1;
+      continue;
+    }
+    if (tok.type === 'heading_close') {
+      headingDepth = Math.max(0, headingDepth - 1);
+      continue;
+    }
+    if (tok.type === 'table_open') {
+      tableDepth += 1;
+      continue;
+    }
+    if (tok.type === 'table_close') {
+      tableDepth = Math.max(0, tableDepth - 1);
+      continue;
+    }
+    if (tok.type === 'paragraph_open') {
+      inParagraph = true;
+      continue;
+    }
+    if (tok.type === 'paragraph_close') {
+      inParagraph = false;
+      continue;
+    }
+    // Markdown-it automatically excludes fence, code_block, hr, html_block, and reference link definitions
+    if (tok.type === 'inline' && inParagraph && headingDepth === 0 && tableDepth === 0) {
+      const plain = extractInlineVisibleText(tok);
+      if (!plain) continue;
+      if (/^(?:发布日期\s*[：:]|Published\s*:)/i.test(plain)) continue;
+      if (titleNorm && plain.toLowerCase() === titleNorm) continue;
+      if (dropSummaryLabels && /^(?:核心结论|摘要|导语|TL;DR|Key Takeaways?)\s*[：:]?$/i.test(plain)) continue;
+      parts.push(plain);
+    }
   }
   return parts;
 }
@@ -186,30 +246,16 @@ function truncateMetaDescription(text, lang) {
   return `${clean.slice(0, maxLen - 1).replace(/[，、,;:\s]+$/, '')}…`;
 }
 
-function extractCleanMetaDescription({ summaryMd, bodyMd, title, lang, explicitMeta }) {
-  const manual = String(explicitMeta || '').replace(/\s+/g, ' ').trim();
+function extractCleanMetaDescription({ mdParser, summaryMd, bodyMd, title, lang, explicitMeta }) {
+  const manual = decodeHtmlEntities(String(explicitMeta || '')).replace(/\s+/g, ' ').trim();
   if (manual) return truncateMetaDescription(manual, lang);
 
-  const summaryParts = [];
-  if (summaryMd) {
-    const withoutFences = String(summaryMd).replace(/^```[\s\S]*?^```\s*$/gm, '');
-    const titleNorm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    for (const rawLine of withoutFences.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (!trimmed || /^#{1,6}\s+/.test(trimmed)) continue;
-      // Drop pure summary card label lines like "**核心结论**" or "TL;DR:"
-      const plain = cleanMarkdownLineToPlain(trimmed);
-      if (!plain) continue;
-      if (titleNorm && plain.toLowerCase() === titleNorm) continue;
-      if (/^(?:核心结论|摘要|导语|TL;DR|Key Takeaways?)\s*[：:]?$/i.test(plain)) continue;
-      summaryParts.push(plain);
-    }
-  }
+  const summaryParts = extractPlainParagraphsFromMd(mdParser, summaryMd, title, { dropSummaryLabels: true });
   const joiner = lang === 'en' ? ' ' : '';
   const minTarget = lang === 'en' ? 80 : 50;
   let combined = summaryParts.join(joiner).trim();
   if (combined.length < minTarget) {
-    const bodyParts = extractPlainParagraphs(bodyMd, title);
+    const bodyParts = extractPlainParagraphsFromMd(mdParser, bodyMd, title);
     for (const part of bodyParts) {
       if (combined && combined.includes(part)) continue;
       combined = combined ? `${combined}${joiner || ' '}${part}` : part;
@@ -555,12 +601,14 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   }
 
   const title = state.titles?.[lang] || state.titles?.zh || state.titles?.en || state.slug;
+  const explicitMetaDescription = String(state.meta_descriptions?.[lang] || '').trim();
   const metaDescription = extractCleanMetaDescription({
+    mdParser: md,
     summaryMd,
     bodyMd,
     title,
     lang,
-    explicitMeta: state.meta_descriptions?.[lang] || '',
+    explicitMeta: explicitMetaDescription,
   });
   const kicker = state.kickers?.[lang] || profile.default_kickers?.[lang] || '';
   const author = state.authors?.[lang] || profile.authors?.[lang] || profile.name;
@@ -656,6 +704,7 @@ ${css}
       manifest_sha256: manifestShaSnapshot,
       svg_hashes: svgHashesSnapshot,
       title,
+      explicit_meta_description: explicitMetaDescription,
       publish_date: pubDate,
       slug: state.slug,
     },

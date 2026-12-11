@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
@@ -120,51 +120,96 @@ def audit_zh_title_length(
 
 
 def _canonical_host(host: str) -> str:
-    h = (host or "").strip().lower().rstrip(".")
-    if h.startswith("www.") and len(h) > 4:
-        return h[4:]
-    return h
+    raw = (host or "").strip().lower().rstrip(".")
+    if not raw:
+        return ""
+    # Preserve IPv6 literal wrapped in brackets so host and port never collide
+    if ":" in raw:
+        bare = raw.strip("[]")
+        return f"[{bare}]"
+    try:
+        ascii_host = raw.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        ascii_host = raw
+    if ascii_host.startswith("www.") and len(ascii_host) > 4:
+        return ascii_host[4:]
+    return ascii_host
+
+
+def _parse_http_url(url: str) -> tuple[tuple[str, str, int | None, str, str] | None, str]:
+    """Parse HTTP(S) URL safely using urlsplit (preserving ;params in path) and validating host & port.
+
+    Returns ((scheme, canonical_host, effective_port_or_none, raw_path, query), error_reason).
+    """
+    raw = str(url or "").strip().split("#", 1)[0]
+    if not raw:
+        return None, "empty URL"
+    try:
+        parsed = urlsplit(raw)
+        scheme = (parsed.scheme or "").lower()
+        hostname = parsed.hostname or ""
+        port = parsed.port  # validates numeric range & raises ValueError on invalid/out-of-range ports
+    except ValueError as exc:
+        return None, str(exc)
+    if scheme not in ("http", "https") or not hostname:
+        return None, "missing valid http(s) scheme or hostname"
+    if port is not None and not (1 <= port <= 65535):
+        return None, f"port out of range: {port}"
+    canon_host = _canonical_host(hostname)
+    if not canon_host:
+        return None, "empty canonical host"
+    eff_port = None
+    if port is not None:
+        if not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            eff_port = port
+    raw_path = parsed.path or "/"
+    query = parsed.query or ""
+    return (scheme, canon_host, eff_port, raw_path, query), ""
 
 
 def normalize_url_key(url: str) -> str:
-    """Return canonical comparison key for an HTTP(S) URL (lowercase host without www, no fragment, trimmed trailing slash on non-root path)."""
-    raw = str(url or "").strip().split("#", 1)[0]
-    if not raw:
+    """Return canonical comparison key for an HTTP(S) URL (IDNA lowercase host without www, IPv6 brackets, default port normalized, ;params preserved, trimmed trailing slash on non-root path)."""
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
         return ""
-    try:
-        parsed = urlparse(raw)
-    except ValueError:
-        return raw
-    host = _canonical_host(parsed.hostname or "")
-    if not host:
-        return raw
-    port = f":{parsed.port}" if parsed.port else ""
-    path = parsed.path or "/"
-    if path != "/":
-        path = path.rstrip("/") or "/"
-    query = f"?{parsed.query}" if parsed.query else ""
-    return f"{host}{port}{path}{query}"
+    _scheme, canon_host, eff_port, raw_path, query = parts
+    port_s = f":{eff_port}" if eff_port is not None else ""
+    path = raw_path if raw_path == "/" else (raw_path.rstrip("/") or "/")
+    query_s = f"?{query}" if query else ""
+    return f"{canon_host}{port_s}{path}{query_s}"
+
+
+def _strict_redirect_key(url: str) -> str:
+    """Comparison key for redirects that differ only by scheme, default port, or trailing slash (normalizes scheme/host casing while preserving scheme and trailing slash)."""
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
+        return str(url or "").strip().split("#", 1)[0]
+    scheme, canon_host, eff_port, raw_path, query = parts
+    port_s = f":{eff_port}" if eff_port is not None else ""
+    query_s = f"?{query}" if query else ""
+    return f"{scheme}://{canon_host}{port_s}{raw_path}{query_s}"
 
 
 def is_first_party_url(url: str, site_url: str) -> bool:
-    """Return True if url belongs to the same primary domain (or subdomain) as site_url."""
+    """Return True if url belongs to the same primary domain (or subdomain) as site_url (IDNA-normalized)."""
     if not site_url or not url:
         return False
-    try:
-        site_host = _canonical_host(urlparse(site_url).hostname or "")
-        url_host = _canonical_host(urlparse(url).hostname or "")
-    except ValueError:
+    site_parts, site_err = _parse_http_url(site_url)
+    url_parts, url_err = _parse_http_url(url)
+    if site_err or url_err or site_parts is None or url_parts is None:
         return False
-    if not site_host or not url_host:
-        return False
+    site_host = site_parts[1]
+    url_host = url_parts[1]
+    if site_host.startswith("[") or url_host.startswith("["):
+        return url_host == site_host
     return url_host == site_host or url_host.endswith("." + site_host)
 
 
 def _last_path_slug(url: str) -> str:
-    try:
-        path = urlparse(url).path or ""
-    except ValueError:
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
         return ""
+    path = parts[3]
     segs = [s for s in path.strip("/").split("/") if s]
     return segs[-1].lower() if segs else ""
 
@@ -216,6 +261,15 @@ def audit_links(
     site_url = str(profile.get("site_url") or "").strip()
     unique_urls = sorted({str(u).strip() for u in urls if str(u).strip()})
 
+    # 0. Malformed HTTP(S) URL guard (e.g., invalid/out-of-range port) -> structured error instead of crash
+    valid_urls: list[str] = []
+    for u in unique_urls:
+        _parts, parse_err = _parse_http_url(u)
+        if parse_err:
+            errors.append(f"MALFORMED_URL: '{u}' ({parse_err})")
+        else:
+            valid_urls.append(u)
+
     # 1. Deprecated / known-302 redirect entry checks (ALWAYS enforced when configured in profile)
     redirect_map = profile.get("redirect_map") or {}
     deprecated_list = profile.get("deprecated_links") or []
@@ -229,21 +283,24 @@ def audit_links(
                 continue
             src_key = normalize_url_key(src)
             dst_key = normalize_url_key(dst) if dst else ""
+            if not src_key:
+                continue
             if dst and src_key == dst_key:
-                exact_redirects[src] = dst
+                exact_redirects[_strict_redirect_key(src)] = dst
             else:
                 key_redirects[src_key] = dst
     for raw_dep in deprecated_list:
         dep = _resolve_profile_url(str(raw_dep), site_url)
         if dep:
             dep_key = normalize_url_key(dep)
-            key_redirects.setdefault(dep_key, "")
+            if dep_key:
+                key_redirects.setdefault(dep_key, "")
 
-    for u in unique_urls:
-        u_no_frag = u.split("#", 1)[0]
+    for u in valid_urls:
+        u_strict = _strict_redirect_key(u)
         u_key = normalize_url_key(u)
-        if u_no_frag in exact_redirects:
-            target = exact_redirects[u_no_frag]
+        if u_strict in exact_redirects:
+            target = exact_redirects[u_strict]
             errors.append(f"DEPRECATED_LINK: '{u}' is a redirect/deprecated URL -> use '{target}'")
         elif u_key in key_redirects:
             target = key_redirects[u_key]
@@ -262,7 +319,7 @@ def audit_links(
 
     if allowed_keys:
         if not allow_external:
-            unverified = [u for u in unique_urls if normalize_url_key(u) not in allowed_keys]
+            unverified = [u for u in valid_urls if normalize_url_key(u) not in allowed_keys]
             if unverified:
                 suggestions: list[str] = []
                 for bad in unverified:
@@ -273,7 +330,7 @@ def audit_links(
                 errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}{hint}")
         elif not allow_unverified_first_party and first_party_allowed:
             unverified_fp = [
-                u for u in unique_urls
+                u for u in valid_urls
                 if is_first_party_url(u, site_url) and normalize_url_key(u) not in allowed_keys
             ]
             if unverified_fp:
@@ -290,7 +347,7 @@ def audit_links(
                 )
 
     # 3. Optional generic hub-link backlink reminders (e.g., linking >=3 /products/<slug> without linking /products)
-    url_keys = {normalize_url_key(u) for u in unique_urls}
+    url_keys = {normalize_url_key(u) for u in valid_urls}
     for rule in profile.get("hub_link_rules") or []:
         if not isinstance(rule, dict):
             continue
@@ -300,24 +357,26 @@ def audit_links(
         if not child_prefix or not hub_url:
             continue
         hub_key = normalize_url_key(hub_url)
+        stripped_prefix = child_prefix.strip("/")
+        prefix_boundary = f"/{stripped_prefix}/" if stripped_prefix else "/"
         matched_children: set[str] = set()
-        for u in unique_urls:
+        for u in valid_urls:
             if site_url and not is_first_party_url(u, site_url):
                 continue
             u_key = normalize_url_key(u)
             if u_key == hub_key:
                 continue
-            try:
-                p = urlparse(u).path or "/"
-            except ValueError:
+            parts, parse_err = _parse_http_url(u)
+            if parse_err or parts is None:
                 continue
-            if p.startswith(child_prefix) and p.rstrip("/") != child_prefix.rstrip("/"):
+            p = parts[3]
+            if p.startswith(prefix_boundary) and p != prefix_boundary:
                 matched_children.add(u_key)
         if len(matched_children) >= min_children and hub_key not in url_keys:
             note = str(rule.get("note") or "").strip()
             extra = f" ({note})" if note else ""
             warnings.append(
-                f"HUB_LINK_RECOMMENDED: article links {len(matched_children)} child pages under '{child_prefix}' "
+                f"HUB_LINK_RECOMMENDED: article links {len(matched_children)} child pages under '{prefix_boundary}' "
                 f"without linking hub page '{hub_url}'{extra}"
             )
 

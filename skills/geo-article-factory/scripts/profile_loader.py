@@ -35,6 +35,25 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
     if not CLASS_RE.fullmatch(ccls):
         raise ValueError(f"{source}: invalid theme.container_class '{ccls}'")
 
+    cms_in = data.get("cms_constraints") or {}
+    if not isinstance(cms_in, dict):
+        raise ValueError(f"{source}: 'cms_constraints' must be an object")
+
+    def _validate_nonneg_int(field_name: str, default_val: int) -> int:
+        if field_name not in cms_in:
+            return default_val
+        raw_val = cms_in[field_name]
+        if isinstance(raw_val, bool) or not isinstance(raw_val, int) or raw_val < 0:
+            raise ValueError(f"{source}: cms_constraints.{field_name} must be a non-negative integer (got {raw_val!r})")
+        return raw_val
+
+    raw_suffix = cms_in.get("title_suffix", "")
+    if not isinstance(raw_suffix, str):
+        raise ValueError(f"{source}: cms_constraints.title_suffix must be a string (got {raw_suffix!r})")
+    validated_suffix_chars = _validate_nonneg_int("title_suffix_chars", 0)
+    validated_zh_warn = _validate_nonneg_int("zh_title_warn_chars", 30)
+    validated_zh_max = _validate_nonneg_int("zh_title_max_chars", 36)
+
     # Apply safe defaults without mutating caller
     normalized = {
         "id": pid,
@@ -124,11 +143,11 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
             "rasterize_svg_to_webp": True,
             "max_image_edge": 1800,
             "require_cover_image": True,
-            "zh_title_warn_chars": 30,
-            "zh_title_max_chars": 36,
-            "title_suffix": "",
-            "title_suffix_chars": 0,
-            **(data.get("cms_constraints") or {}),
+            **cms_in,
+            "zh_title_warn_chars": validated_zh_warn,
+            "zh_title_max_chars": validated_zh_max,
+            "title_suffix": raw_suffix,
+            "title_suffix_chars": validated_suffix_chars,
         },
     }
     return normalized

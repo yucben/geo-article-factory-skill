@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
-import html as html_lib
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -79,6 +79,28 @@ def _check_verified_and_fresh(
     return None
 
 
+class _MetaDescriptionParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.meta_description = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.meta_description or tag.lower() != "meta":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if attr_map.get("name", "").strip().lower() == "description":
+            val = attr_map.get("content", "").strip()
+            if val:
+                self.meta_description = val
+
+
+def _extract_meta_description_from_html(html_text: str) -> str:
+    parser = _MetaDescriptionParser()
+    parser.feed(html_text)
+    parser.close()
+    return parser.meta_description
+
+
 def _extract_meta_description(article_dir: Path, html_file: Path, lang: str, state: dict) -> str:
     """Resolve clean meta_description from dist/build-manifest.json, state.meta_descriptions, or HTML <meta>."""
     bm_path = article_dir / "dist" / "build-manifest.json"
@@ -94,20 +116,8 @@ def _extract_meta_description(article_dir: Path, html_file: Path, lang: str, sta
     if isinstance(st_meta, dict) and str(st_meta.get(lang) or "").strip():
         return str(st_meta[lang]).strip()
     try:
-        head = html_file.read_text(encoding="utf-8", errors="replace")[:4096]
-        m = re.search(
-            r'<meta\b[^>]*\bname=["\']description["\'][^>]*\bcontent=["\']([^"\']*)["\']',
-            head,
-            re.I,
-        )
-        if not m:
-            m = re.search(
-                r'<meta\b[^>]*\bcontent=["\']([^"\']*)["\'][^>]*\bname=["\']description["\']',
-                head,
-                re.I,
-            )
-        if m:
-            return html_lib.unescape(m.group(1)).strip()
+        head = html_file.read_text(encoding="utf-8", errors="replace")[:8192]
+        return _extract_meta_description_from_html(head)
     except OSError:
         pass
     return ""

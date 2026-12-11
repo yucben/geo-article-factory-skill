@@ -377,6 +377,13 @@ def audit_build_provenance(
                 errors.append(
                     f"STALE_HTML_BUILD_META ({lang}): state.json publish_date changed since dist HTML was compiled. Re-run build_html.mjs."
                 )
+            st_metas = state.get("meta_descriptions") if isinstance(state.get("meta_descriptions"), dict) else {}
+            cur_explicit_meta = str(st_metas.get(lang) or "").strip()
+            rec_explicit_meta = str(inputs.get("explicit_meta_description") or "").strip()
+            if cur_explicit_meta != rec_explicit_meta:
+                errors.append(
+                    f"STALE_HTML_BUILD_META ({lang}): state.json meta_descriptions changed since dist HTML was compiled. Re-run build_html.mjs."
+                )
     return errors
 
 

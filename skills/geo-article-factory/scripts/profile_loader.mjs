@@ -10,6 +10,17 @@ function normalizeProfile(data) {
   const pid = String(data.id || '').trim();
   const theme = data.theme || {};
   const cms = data.cms_constraints || {};
+  if (typeof cms !== 'object' || Array.isArray(cms)) {
+    throw new Error(`profile '${pid}': cms_constraints must be an object`);
+  }
+  const rawSuffix = cms.title_suffix === undefined ? '' : cms.title_suffix;
+  if (typeof rawSuffix !== 'string') {
+    throw new Error(`profile '${pid}': cms_constraints.title_suffix must be a string`);
+  }
+  const rawSuffixChars = cms.title_suffix_chars === undefined ? 0 : cms.title_suffix_chars;
+  if (typeof rawSuffixChars !== 'number' || !Number.isInteger(rawSuffixChars) || rawSuffixChars < 0) {
+    throw new Error(`profile '${pid}': cms_constraints.title_suffix_chars must be a non-negative integer`);
+  }
   const langs = Array.isArray(data.languages) && data.languages.length ? data.languages : ['zh'];
   return {
     id: pid,
@@ -49,8 +60,8 @@ function normalizeProfile(data) {
       rasterize_svg_to_webp: cms.rasterize_svg_to_webp !== false,
       max_image_edge: Number(cms.max_image_edge || 1800),
       require_cover_image: cms.require_cover_image !== false,
-      title_suffix: String(cms.title_suffix || ''),
-      title_suffix_chars: Number(cms.title_suffix_chars || 0),
+      title_suffix: rawSuffix,
+      title_suffix_chars: rawSuffixChars,
     },
   };
 }
