@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -78,6 +79,50 @@ def _check_verified_and_fresh(
     return None
 
 
+class _MetaDescriptionParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.meta_description = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.meta_description or tag.lower() != "meta":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if attr_map.get("name", "").strip().lower() == "description":
+            val = attr_map.get("content", "").strip()
+            if val:
+                self.meta_description = val
+
+
+def _extract_meta_description_from_html(html_text: str) -> str:
+    parser = _MetaDescriptionParser()
+    parser.feed(html_text)
+    parser.close()
+    return parser.meta_description
+
+
+def _extract_meta_description(article_dir: Path, html_file: Path, lang: str, state: dict) -> str:
+    """Resolve clean meta_description from dist/build-manifest.json, state.meta_descriptions, or HTML <meta>."""
+    bm_path = article_dir / "dist" / "build-manifest.json"
+    if bm_path.is_file():
+        try:
+            bm = json.loads(bm_path.read_text(encoding="utf-8"))
+            for item in bm.get("outputs") or []:
+                if isinstance(item, dict) and item.get("lang") == lang and str(item.get("meta_description") or "").strip():
+                    return str(item["meta_description"]).strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    st_meta = state.get("meta_descriptions")
+    if isinstance(st_meta, dict) and str(st_meta.get(lang) or "").strip():
+        return str(st_meta[lang]).strip()
+    try:
+        head = html_file.read_text(encoding="utf-8", errors="replace")[:8192]
+        return _extract_meta_description_from_html(head)
+    except OSError:
+        pass
+    return ""
+
+
 def build_publish_manifest_entries(
     workspace: Path,
     site_filter: str = "all",
@@ -135,6 +180,7 @@ def build_publish_manifest_entries(
                 "slug": slug,
                 "lang": lang,
                 "title": str(titles.get(lang) or titles.get("zh") or titles.get("en") or slug),
+                "meta_description": _extract_meta_description(p, hf, lang, st),
                 "publish_date": str(st.get("publish_date") or ""),
                 "expected_url": resolve_expected_url(st, prof, slug, lang),
                 "html_file": safe_out_name,

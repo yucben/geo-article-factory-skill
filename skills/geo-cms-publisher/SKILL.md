@@ -25,11 +25,15 @@ Kept separate from `geo-article-factory` so article authoring stays lean and CMS
 2. **Verbatim Manifest Lock**: Every field MUST come verbatim from `publish-manifest.json`:
    - `title` -> CMS Title
    - `slug` -> CMS Slug / URL suffix (**never** let the CMS auto-generate or rewrite the slug)
+   - `meta_description` -> CMS Summary / Meta Description (whenever the CMS exposes a summary/meta field, populate it verbatim so the CMS does not auto-truncate header metadata into `<meta name="description">`)
    - `publish_date` -> CMS Publish Date
    - `lang` -> CMS Language / Locale selector (for bilingual CMSs)
    - `html_file` -> Full contents of that `.html` file in the same bundle folder
 3. **Zero Stored Credentials**: Never write passwords, cookies, or API tokens into `publish-guide.md` or any file. Reuse the user's logged-in browser session; if the CMS asks for login, 2FA, or CAPTCHA, **STOP immediately** and ask the user to take over in the visible browser.
-4. **No Forced Immediate Live Ping**: CMS builds and CDN caches often lag after saving. Do NOT block on immediate live HTTP polling; instead remind the user they can run `audit_site_links.py` on demand once deployment settles.
+4. **Semantic Selector First (No Fragile Exact Text Matching)**: Prefer stable semantic attribute selectors documented in `publish-guide.md` (e.g., `button[name="action"][value="publish"]`, `data-*`, stable `id`/`type`) over exact button text matching. Create vs. Edit screens routinely use different labels for the same action (e.g., 「发布」 vs 「发布修改」 / 「更新」, or "Publish" vs "Save Changes").
+5. **Two-Stage Preview & Confirmation Gate**: When a CMS uses a two-stage flow (Preview -> Publish) or a confirmation dialog (`<dialog>` / modal), distinguish preview POSTs (render-only, non-persistent) from final persistence submits: wait until the submit button clears `disabled` (`:not([disabled])`), then explicitly confirm any confirmation dialog. If the expected submit button is missing or stays `disabled`, mark the item `blocked` and fail loudly—**never** skip silently.
+6. **Post-Submit Persistence Verification (No Silent False-Success)**: Never report `published` / `draft` / `ok: true` unless you observe an explicit CMS persistence signal—such as a save-success banner/toast, redirect to the saved article/list route, or reloading the edit/list view and confirming key fields (`slug`, title, linked products/tags) persisted.
+7. **No Forced Immediate Public CDN Ping**: CMS persistence verification above checks the CMS admin backend itself; do NOT block on polling public CDN URLs right after saving. Remind the user they can run `audit_site_links.py` on demand once public deployment settles.
 
 ## Browser Driver Selection (Pick First Available on This Host)
 
@@ -50,10 +54,10 @@ Detect which browser tool your current agent host provides (do not assume any si
 
 ### Step 2: Publish Articles in Batched Browser Actions
 For each item in `publish-manifest.json`:
-1. Navigate to the CMS "New Article" (or matched existing slug edit) form in the active browser driver.
-2. Fill **Title**, **Slug** (verify the exact input value equals `item.slug` before saving), **Publish Date**, **Language**, and upload/paste the full HTML from `<bundle-dir>/<item.html_file>`.
-3. Verify the CMS preview/validation shows zero sanitizer warnings, then click **Save Draft** or **Publish** per the user's instruction.
-4. Record the CMS confirmation state and assigned slug/URL.
+1. Navigate to the CMS "New Article" (or matched existing slug "Edit") form in the active browser driver.
+2. Fill **Title**, **Slug** (verify the exact input value equals `item.slug` before saving), **Meta Description / Summary** (if present, fill `item.meta_description` verbatim), **Publish Date**, **Language**, and upload/paste the full HTML from `<bundle-dir>/<item.html_file>`.
+3. Verify the CMS preview/validation shows zero sanitizer warnings. If the CMS uses a two-stage Preview -> Publish flow, trigger preview first, wait for the publish control (`:not([disabled])`) via its semantic selector from `publish-guide.md` (accounting for Create vs. Edit button label differences), click **Save Draft** or **Publish**, and confirm any `<dialog>` / modal confirmation prompt.
+4. **Verify persistence before marking success**: wait for the documented persistence signal (success banner, redirect, or reload check confirming `slug` and updated relations persisted). If the submit control was not matched, remained `disabled`, or no persistence signal appeared, mark the item `blocked` with the exact error instead of reporting success.
 
 ### Step 3: Return Compact Summary
 Return a concise report to the user/parent conversation containing ONLY:

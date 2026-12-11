@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    audit_links,
     audit_zh_title_length,
     extract_forbidden_local_doc_links,
     extract_leading_h1,
@@ -89,6 +90,7 @@ def lint_language(
     cluster_links_path: str = "",
     skip_defensive_copy: bool = False,
     state_title: str = "",
+    allow_unverified_first_party: bool = False,
 ) -> dict:
     draft_path = article_dir / f"draft.{lang}.md"
     errors: list[str] = []
@@ -151,21 +153,30 @@ def lint_language(
             f"FORBIDDEN_LOCAL_DOC_LINKS: local/Markdown links must never ship to web articles: {local_doc_links}"
         )
 
-    # 2b. Chinese SEO title length check (Baidu SERP ~28-32 chars; checks draft H1 & state.json title)
+    # 2b. Chinese SEO title length check (SERP display budget including optional CMS site suffix)
     cms_cfg = profile.get("cms_constraints") or {}
-    zh_warn = int(cms_cfg.get("zh_title_warn_chars", 32))
+    zh_warn = int(cms_cfg.get("zh_title_warn_chars", 30))
     zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
+    title_suffix = str(cms_cfg.get("title_suffix") or "")
+    title_suffix_chars = int(cms_cfg.get("title_suffix_chars", 0))
     checked_titles: list[str] = []
     h1_title = extract_leading_h1(draft_text)
     for cand_title in (h1_title, state_title):
         clean_t = " ".join(str(cand_title or "").split()).strip()
         if clean_t and clean_t not in checked_titles:
             checked_titles.append(clean_t)
-            t_errs, t_warns = audit_zh_title_length(clean_t, lang, warn_chars=zh_warn, max_chars=zh_max)
+            t_errs, t_warns = audit_zh_title_length(
+                clean_t,
+                lang,
+                warn_chars=zh_warn,
+                max_chars=zh_max,
+                title_suffix=title_suffix,
+                title_suffix_chars=title_suffix_chars,
+            )
             errors.extend(t_errs)
             warnings.extend(t_warns)
 
-    # 2c. URL allowlist + bilingual routing isolation + cluster required/forbidden links
+    # 2c. URL allowlist + deprecated/redirect checks + first-party guard + bilingual routing + cluster links
     urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
@@ -174,13 +185,14 @@ def lint_language(
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
-    allowed_raw = set(profile.get("verified_links") or []) | extra_allowed
-    allowed = allowed_raw | {u.split("#", 1)[0] for u in allowed_raw}
-    enforce_links = not bool(profile.get("allow_any_links"))
-    if enforce_links and allowed:
-        unverified = sorted({u for u in urls if u not in allowed and u.split("#", 1)[0] not in allowed})
-        if unverified:
-            errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}")
+    link_errors, link_warnings, _ = audit_links(
+        urls,
+        profile,
+        extra_allowed_links=extra_allowed,
+        allow_unverified_first_party=allow_unverified_first_party,
+    )
+    errors.extend(link_errors)
+    warnings.extend(link_warnings)
 
     # Bilingual routing rules on primary site host
     lang_rule = (profile.get("lang_url_rules") or {}).get(lang)
@@ -243,6 +255,7 @@ def main() -> int:
     parser.add_argument("--profile-path", default="", help="Optional explicit profile.json path")
     parser.add_argument("--cluster-links", default="", help="Optional cluster-links.json file with extra allowed/required sibling URLs")
     parser.add_argument("--skip-defensive-copy", action="store_true", help="Skip check-defensive-copy CLI check")
+    parser.add_argument("--allow-unverified-first-party", action="store_true", help="Explicitly allow unverified same-domain URLs when profile.allow_any_links is true")
     args = parser.parse_args()
 
     article_dir = Path(args.article_dir).expanduser().resolve()
@@ -269,6 +282,7 @@ def main() -> int:
             cluster_links_path=cluster_path,
             skip_defensive_copy=args.skip_defensive_copy,
             state_title=str(state_titles.get(lang) or ""),
+            allow_unverified_first_party=args.allow_unverified_first_party,
         )
         for lang in langs
     ]

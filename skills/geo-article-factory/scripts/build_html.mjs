@@ -111,6 +111,160 @@ function stripLeadingH1(md) {
   return md.replace(/^\s*#\s+[^\n]+\n+/, '');
 }
 
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '—',
+  ndash: '–',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+};
+
+function decodeHtmlEntities(str) {
+  return String(str || '').replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, body) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const cp = parseInt(body.slice(2), 16);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    if (body.startsWith('#')) {
+      const cp = parseInt(body.slice(1), 10);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+        return String.fromCodePoint(cp);
+      }
+      return full;
+    }
+    const mapped = NAMED_HTML_ENTITIES[body.toLowerCase()];
+    return mapped !== undefined ? mapped : full;
+  });
+}
+
+function extractInlineVisibleText(inlineToken) {
+  if (!inlineToken || !Array.isArray(inlineToken.children)) return '';
+  const pieces = [];
+  for (const ch of inlineToken.children) {
+    if (ch.type === 'text') {
+      pieces.push(decodeHtmlEntities(ch.content));
+    } else if (ch.type === 'code_inline') {
+      pieces.push(ch.content);
+    } else if (ch.type === 'softbreak' || ch.type === 'hardbreak') {
+      pieces.push(' ');
+    }
+    // Skip image, html_inline, link_open/link_close, emphasis markers
+  }
+  return pieces.join('').replace(/\s+/g, ' ').trim();
+}
+
+function extractPlainParagraphsFromMd(mdParser, mdStr, title, { dropSummaryLabels = false } = {}) {
+  const source = String(mdStr || '').trim();
+  if (!source) return [];
+  const tokens = mdParser.parse(source, {});
+  const titleNorm = decodeHtmlEntities(String(title || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+  const parts = [];
+  let headingDepth = 0;
+  let tableDepth = 0;
+  let inParagraph = false;
+
+  for (const tok of tokens) {
+    if (tok.type === 'heading_open') {
+      headingDepth += 1;
+      continue;
+    }
+    if (tok.type === 'heading_close') {
+      headingDepth = Math.max(0, headingDepth - 1);
+      continue;
+    }
+    if (tok.type === 'table_open') {
+      tableDepth += 1;
+      continue;
+    }
+    if (tok.type === 'table_close') {
+      tableDepth = Math.max(0, tableDepth - 1);
+      continue;
+    }
+    if (tok.type === 'paragraph_open') {
+      inParagraph = true;
+      continue;
+    }
+    if (tok.type === 'paragraph_close') {
+      inParagraph = false;
+      continue;
+    }
+    // Markdown-it automatically excludes fence, code_block, hr, html_block, and reference link definitions
+    if (tok.type === 'inline' && inParagraph && headingDepth === 0 && tableDepth === 0) {
+      const plain = extractInlineVisibleText(tok);
+      if (!plain) continue;
+      if (/^(?:发布日期\s*[：:]|Published\s*:)/i.test(plain)) continue;
+      if (titleNorm && plain.toLowerCase() === titleNorm) continue;
+      if (dropSummaryLabels && /^(?:核心结论|摘要|导语|TL;DR|Key Takeaways?)\s*[：:]?$/i.test(plain)) continue;
+      parts.push(plain);
+    }
+  }
+  return parts;
+}
+
+function truncateMetaDescription(text, lang) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (lang === 'en') {
+    const maxLen = 160;
+    const minSentence = 90;
+    if (clean.length <= maxLen) return clean;
+    const slice = clean.slice(0, maxLen);
+    let lastEnd = -1;
+    for (const m of slice.matchAll(/[.!?](?=\s|$)/g)) {
+      lastEnd = m.index + 1;
+    }
+    if (lastEnd >= minSentence) return slice.slice(0, lastEnd).trim();
+    const cut = clean.slice(0, maxLen - 3);
+    const sp = cut.lastIndexOf(' ');
+    const base = (sp >= 60 ? cut.slice(0, sp) : cut).replace(/[,;:\-\s]+$/, '');
+    return `${base}...`;
+  }
+  const maxLen = 115;
+  const minSentence = 60;
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  let lastEnd = -1;
+  for (const m of slice.matchAll(/[。！？；]/g)) {
+    lastEnd = m.index + 1;
+  }
+  if (lastEnd >= minSentence) return slice.slice(0, lastEnd).trim();
+  let lastClause = -1;
+  for (const m of slice.slice(0, maxLen - 1).matchAll(/[，、,]/g)) {
+    lastClause = m.index;
+  }
+  if (lastClause >= minSentence) return `${slice.slice(0, lastClause).trim()}…`;
+  return `${clean.slice(0, maxLen - 1).replace(/[，、,;:\s]+$/, '')}…`;
+}
+
+function extractCleanMetaDescription({ mdParser, summaryMd, bodyMd, title, lang, explicitMeta }) {
+  const manual = decodeHtmlEntities(String(explicitMeta || '')).replace(/\s+/g, ' ').trim();
+  if (manual) return truncateMetaDescription(manual, lang);
+
+  const summaryParts = extractPlainParagraphsFromMd(mdParser, summaryMd, title, { dropSummaryLabels: true });
+  const joiner = lang === 'en' ? ' ' : '';
+  const minTarget = lang === 'en' ? 80 : 50;
+  let combined = summaryParts.join(joiner).trim();
+  if (combined.length < minTarget) {
+    const bodyParts = extractPlainParagraphsFromMd(mdParser, bodyMd, title);
+    for (const part of bodyParts) {
+      if (combined && combined.includes(part)) continue;
+      combined = combined ? `${combined}${joiner || ' '}${part}` : part;
+      if (combined.length >= (lang === 'en' ? 180 : 130)) break;
+    }
+  }
+  return truncateMetaDescription(combined || title, lang);
+}
+
 function extractSpecialBlocks(md) {
   const lines = md.split(/\r?\n/);
   const kept = [];
@@ -447,6 +601,15 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   }
 
   const title = state.titles?.[lang] || state.titles?.zh || state.titles?.en || state.slug;
+  const explicitMetaDescription = String(state.meta_descriptions?.[lang] || '').trim();
+  const metaDescription = extractCleanMetaDescription({
+    mdParser: md,
+    summaryMd,
+    bodyMd,
+    title,
+    lang,
+    explicitMeta: explicitMetaDescription,
+  });
   const kicker = state.kickers?.[lang] || profile.default_kickers?.[lang] || '';
   const author = state.authors?.[lang] || profile.authors?.[lang] || profile.name;
   const metaExtra = state.meta_extra?.[lang] || '';
@@ -507,7 +670,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
-</head>
+${metaDescription ? `<meta name="description" content="${escapeHtml(metaDescription)}">\n` : ''}</head>
 <body>
 <article class="${wrapClass}">
 <style>
@@ -535,11 +698,13 @@ ${css}
     assetStats,
     missingFiles,
     tocCount: toc.length,
+    metaDescription,
     inputs: {
       draft_sha256: draftShaSnapshot,
       manifest_sha256: manifestShaSnapshot,
       svg_hashes: svgHashesSnapshot,
       title,
+      explicit_meta_description: explicitMetaDescription,
       publish_date: pubDate,
       slug: state.slug,
     },
@@ -597,6 +762,7 @@ async function main() {
       bytes: chosen.bytes,
       mib: Number((chosen.bytes / (1024 * 1024)).toFixed(3)),
       tocCount: chosen.tocCount,
+      meta_description: chosen.metaDescription,
       imageCount: chosen.assetStats.length,
       missingFiles: chosen.missingFiles,
       inputs: chosen.inputs,

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
@@ -78,28 +78,336 @@ def extract_leading_h1(md_text: str) -> str:
 def audit_zh_title_length(
     title: str,
     lang: str,
-    warn_chars: int = 32,
+    warn_chars: int = 30,
     max_chars: int = 36,
+    title_suffix: str = "",
+    title_suffix_chars: int = 0,
 ) -> tuple[list[str], list[str]]:
-    """Audit Chinese SEO title length against Baidu SERP display limits (~28-32 chars)."""
+    """Audit Chinese SEO title length against SERP display limits, including optional CMS title suffix."""
     clean = " ".join(str(title or "").split()).strip()
     if not clean or lang == "en":
         return [], []
     # Only enforce Chinese character budget when the title itself contains Chinese characters
     if not CJK_CHAR_RE.search(clean):
         return [], []
-    n = len(clean)
+    h1_len = len(clean)
+    suffix_str = str(title_suffix or "")
+    if suffix_str:
+        suffix_len = 0 if clean.endswith(suffix_str) else len(suffix_str)
+    else:
+        suffix_len = max(0, int(title_suffix_chars or 0))
+    total_len = h1_len + suffix_len
+    budget_detail = (
+        f"H1 {h1_len} + suffix {suffix_len} = {total_len} chars"
+        if suffix_len > 0
+        else f"{total_len} chars"
+    )
     errors: list[str] = []
     warnings: list[str] = []
-    if max_chars > 0 and n > max_chars:
+    if max_chars > 0 and total_len > max_chars:
+        h1_cap = max(1, max_chars - suffix_len) if suffix_len > 0 else max_chars
+        cap_hint = f"; keep H1 <= {h1_cap} chars" if suffix_len > 0 else ""
         errors.append(
-            f"ZH_TITLE_TOO_LONG ({n} chars > {max_chars} max; Baidu SERP truncates ~28-32 chars): '{clean}'"
+            f"ZH_TITLE_TOO_LONG ({budget_detail} > {max_chars} max{cap_hint}; Baidu SERP truncates ~28-32 chars): '{clean}'"
         )
-    elif warn_chars > 0 and n > warn_chars:
+    elif warn_chars > 0 and total_len > warn_chars:
+        h1_rec = max(1, warn_chars - suffix_len) if suffix_len > 0 else warn_chars
+        rec_hint = f"; recommend H1 <= {h1_rec} chars" if suffix_len > 0 else ""
         warnings.append(
-            f"ZH_TITLE_LONG ({n} chars > {warn_chars} recommended for Baidu SERP ~28-32 chars): '{clean}'"
+            f"ZH_TITLE_LONG ({budget_detail} > {warn_chars} recommended{rec_hint} for Baidu SERP ~28-32 chars): '{clean}'"
         )
     return errors, warnings
+
+
+def _canonical_host(host: str) -> str:
+    raw = (host or "").strip().lower().rstrip(".")
+    if not raw:
+        return ""
+    # Preserve IPv6 literal wrapped in brackets so host and port never collide
+    if ":" in raw:
+        bare = raw.strip("[]")
+        return f"[{bare}]"
+    try:
+        ascii_host = raw.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        ascii_host = raw
+    if ascii_host.startswith("www.") and len(ascii_host) > 4:
+        return ascii_host[4:]
+    return ascii_host
+
+
+def _parse_http_url(url: str) -> tuple[tuple[str, str, int | None, str, str] | None, str]:
+    """Parse HTTP(S) URL safely using urlsplit (preserving ;params in path) and validating host & port.
+
+    Returns ((scheme, canonical_host, effective_port_or_none, raw_path, query), error_reason).
+    """
+    raw = str(url or "").strip().split("#", 1)[0]
+    if not raw:
+        return None, "empty URL"
+    try:
+        parsed = urlsplit(raw)
+        scheme = (parsed.scheme or "").lower()
+        hostname = parsed.hostname or ""
+        port = parsed.port  # validates numeric range & raises ValueError on invalid/out-of-range ports
+    except ValueError as exc:
+        return None, str(exc)
+    if scheme not in ("http", "https") or not hostname:
+        return None, "missing valid http(s) scheme or hostname"
+    if port is not None and not (1 <= port <= 65535):
+        return None, f"port out of range: {port}"
+    canon_host = _canonical_host(hostname)
+    if not canon_host:
+        return None, "empty canonical host"
+    eff_port = None
+    if port is not None:
+        if not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            eff_port = port
+    raw_path = parsed.path or "/"
+    query = parsed.query or ""
+    return (scheme, canon_host, eff_port, raw_path, query), ""
+
+
+def normalize_url_key(url: str) -> str:
+    """Return canonical comparison key for an HTTP(S) URL (IDNA lowercase host without www, IPv6 brackets, default port normalized, ;params preserved, trimmed trailing slash on non-root path)."""
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
+        return ""
+    _scheme, canon_host, eff_port, raw_path, query = parts
+    port_s = f":{eff_port}" if eff_port is not None else ""
+    path = raw_path if raw_path == "/" else (raw_path.rstrip("/") or "/")
+    query_s = f"?{query}" if query else ""
+    return f"{canon_host}{port_s}{path}{query_s}"
+
+
+def _strict_redirect_key(url: str) -> str:
+    """Comparison key for redirects that differ only by scheme, default port, or trailing slash (normalizes scheme/host casing while preserving scheme and trailing slash)."""
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
+        return str(url or "").strip().split("#", 1)[0]
+    scheme, canon_host, eff_port, raw_path, query = parts
+    port_s = f":{eff_port}" if eff_port is not None else ""
+    query_s = f"?{query}" if query else ""
+    return f"{scheme}://{canon_host}{port_s}{raw_path}{query_s}"
+
+
+def is_first_party_url(url: str, site_url: str) -> bool:
+    """Return True if url belongs to the same primary domain (or subdomain) as site_url (IDNA-normalized)."""
+    if not site_url or not url:
+        return False
+    site_parts, site_err = _parse_http_url(site_url)
+    url_parts, url_err = _parse_http_url(url)
+    if site_err or url_err or site_parts is None or url_parts is None:
+        return False
+    site_host = site_parts[1]
+    url_host = url_parts[1]
+    if site_host.startswith("[") or url_host.startswith("["):
+        return url_host == site_host
+    return url_host == site_host or url_host.endswith("." + site_host)
+
+
+def _last_path_slug(url: str) -> str:
+    parts, err = _parse_http_url(url)
+    if err or parts is None:
+        return ""
+    path = parts[3]
+    segs = [s for s in path.strip("/").split("/") if s]
+    return segs[-1].lower() if segs else ""
+
+
+def find_same_domain_slug_suggestions(bad_url: str, allowed_urls: set[str], site_url: str) -> list[str]:
+    """Find verified first-party URLs sharing the same trailing path slug as bad_url (e.g. /news/<slug> -> /products/<slug>)."""
+    if not is_first_party_url(bad_url, site_url):
+        return []
+    slug = _last_path_slug(bad_url)
+    if not slug or len(slug) < 2:
+        return []
+    bad_key = normalize_url_key(bad_url)
+    matches: list[str] = []
+    for cand in sorted(allowed_urls):
+        if not is_first_party_url(cand, site_url):
+            continue
+        if normalize_url_key(cand) == bad_key:
+            continue
+        if _last_path_slug(cand) == slug:
+            matches.append(cand)
+    return matches
+
+
+def _resolve_profile_url(raw_entry: str, site_url: str, *, keep_fragment: bool = False) -> str:
+    entry = str(raw_entry or "").strip()
+    if not entry:
+        return ""
+    if re.match(r"^https?://", entry, re.I):
+        return entry if keep_fragment else entry.split("#", 1)[0]
+    if entry.startswith("/") and site_url:
+        resolved = urljoin(site_url.rstrip("/") + "/", entry)
+        return resolved if keep_fragment else resolved.split("#", 1)[0]
+    return entry
+
+
+def audit_links(
+    urls: list[str],
+    profile: dict,
+    extra_allowed_links: set[str] | None = None,
+    allow_any_links: bool = False,
+    allow_unverified_first_party: bool = False,
+) -> tuple[list[str], list[str], list[str]]:
+    """Validate URLs against deprecated/redirect maps, first-party allowlist, external allowlist, and hub-link rules.
+
+    Returns (errors, warnings, verified_used_urls).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    site_url = str(profile.get("site_url") or "").strip()
+    unique_urls = sorted({str(u).strip() for u in urls if str(u).strip()})
+
+    # 0. Malformed HTTP(S) URL guard (e.g., invalid/out-of-range port) -> structured error instead of crash
+    valid_urls: list[str] = []
+    for u in unique_urls:
+        _parts, parse_err = _parse_http_url(u)
+        if parse_err:
+            errors.append(f"MALFORMED_URL: '{u}' ({parse_err})")
+        else:
+            valid_urls.append(u)
+
+    # 1. Deprecated / known-302 redirect entry checks (ALWAYS enforced when configured in profile)
+    redirect_map = profile.get("redirect_map") or {}
+    deprecated_list = profile.get("deprecated_links") or []
+    exact_redirects: dict[str, str] = {}
+    key_redirects: dict[str, str] = {}
+    if isinstance(redirect_map, dict):
+        for raw_src, raw_dst in redirect_map.items():
+            src = _resolve_profile_url(str(raw_src), site_url)
+            dst = _resolve_profile_url(str(raw_dst), site_url, keep_fragment=True) if raw_dst else ""
+            if not src:
+                continue
+            src_key = normalize_url_key(src)
+            dst_key = normalize_url_key(dst) if dst else ""
+            if not src_key:
+                continue
+            if dst and src_key == dst_key:
+                exact_redirects[_strict_redirect_key(src)] = dst
+            else:
+                key_redirects[src_key] = dst
+    for raw_dep in deprecated_list:
+        dep = _resolve_profile_url(str(raw_dep), site_url)
+        if dep:
+            dep_key = normalize_url_key(dep)
+            if dep_key:
+                key_redirects.setdefault(dep_key, "")
+
+    for u in valid_urls:
+        u_strict = _strict_redirect_key(u)
+        u_key = normalize_url_key(u)
+        if u_strict in exact_redirects:
+            target = exact_redirects[u_strict]
+            errors.append(f"DEPRECATED_LINK: '{u}' is a redirect/deprecated URL -> use '{target}'")
+        elif u_key in key_redirects:
+            target = key_redirects[u_key]
+            hint = f" -> use '{target}'" if target else " (remove or replace with canonical URL)"
+            errors.append(f"DEPRECATED_LINK: '{u}' is a deprecated/redirect entry{hint}")
+
+    # 2. Allowlist checks: allow_any_links only relaxes third-party external links;
+    #    first-party same-domain links remain strictly enforced when first-party verified links exist
+    #    (unless allow_unverified_first_party=True).
+    allow_external = bool(allow_any_links or profile.get("allow_any_links"))
+    allowed_raw = set(profile.get("verified_links") or []) | set(extra_allowed_links or ())
+    allowed_keys = {normalize_url_key(u) for u in allowed_raw if normalize_url_key(u)}
+    first_party_allowed = {u for u in allowed_raw if is_first_party_url(u, site_url)}
+
+    verified_used = [u for u in urls if normalize_url_key(u) in allowed_keys]
+
+    if allowed_keys:
+        if not allow_external:
+            unverified = [u for u in valid_urls if normalize_url_key(u) not in allowed_keys]
+            if unverified:
+                suggestions: list[str] = []
+                for bad in unverified:
+                    sugg = find_same_domain_slug_suggestions(bad, allowed_raw, site_url)
+                    if sugg:
+                        suggestions.append(f"'{bad}' -> did you mean {', '.join(sugg)}?")
+                hint = f" | Suggestions: {'; '.join(suggestions)}" if suggestions else ""
+                errors.append(f"Unverified URL(s) not in profile/cluster allowlist: {unverified}{hint}")
+        elif not allow_unverified_first_party and first_party_allowed:
+            unverified_fp = [
+                u for u in valid_urls
+                if is_first_party_url(u, site_url) and normalize_url_key(u) not in allowed_keys
+            ]
+            if unverified_fp:
+                suggestions = []
+                for bad in unverified_fp:
+                    sugg = find_same_domain_slug_suggestions(bad, allowed_raw, site_url)
+                    if sugg:
+                        suggestions.append(f"'{bad}' -> did you mean {', '.join(sugg)}?")
+                hint = f" | Suggestions: {'; '.join(suggestions)}" if suggestions else ""
+                errors.append(
+                    f"UNVERIFIED_FIRST_PARTY_LINK: same-domain URL(s) not in verified link pool "
+                    f"(allow_any_links only permits third-party external links; pass --allow-unverified-first-party to override): "
+                    f"{unverified_fp}{hint}"
+                )
+
+    # 3. Optional generic hub-link backlink reminders (e.g., linking >=3 /products/<slug> without linking /products)
+    url_keys = {normalize_url_key(u) for u in valid_urls}
+    for rule in profile.get("hub_link_rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        child_prefix = str(rule.get("child_path_prefix") or "").strip()
+        hub_url = _resolve_profile_url(str(rule.get("hub_url") or ""), site_url)
+        min_children = max(1, int(rule.get("min_children") or 3))
+        if not child_prefix or not hub_url:
+            continue
+        hub_key = normalize_url_key(hub_url)
+        stripped_prefix = child_prefix.strip("/")
+        prefix_boundary = f"/{stripped_prefix}/" if stripped_prefix else "/"
+        matched_children: set[str] = set()
+        for u in valid_urls:
+            if site_url and not is_first_party_url(u, site_url):
+                continue
+            u_key = normalize_url_key(u)
+            if u_key == hub_key:
+                continue
+            parts, parse_err = _parse_http_url(u)
+            if parse_err or parts is None:
+                continue
+            p = parts[3]
+            if p.startswith(prefix_boundary) and p != prefix_boundary:
+                matched_children.add(u_key)
+        if len(matched_children) >= min_children and hub_key not in url_keys:
+            note = str(rule.get("note") or "").strip()
+            extra = f" ({note})" if note else ""
+            warnings.append(
+                f"HUB_LINK_RECOMMENDED: article links {len(matched_children)} child pages under '{prefix_boundary}' "
+                f"without linking hub page '{hub_url}'{extra}"
+            )
+
+    return errors, warnings, verified_used
+
+
+def audit_meta_description(meta_desc: str, h1_title: str, lang: str = "zh") -> list[str]:
+    """Return non-blocking quality warnings for extracted meta_description purity."""
+    warnings: list[str] = []
+    clean = " ".join(str(meta_desc or "").split()).strip()
+    if not clean:
+        warnings.append("META_DESCRIPTION_MISSING: no clean meta_description found in HTML/build manifest.")
+        return warnings
+    if re.search(r"(?:发布日期\s*[：:]|Published\s*:)", clean, re.I):
+        warnings.append(
+            f"META_DESCRIPTION_HEADER_NOISE: meta_description contains header/date metadata: '{clean[:80]}'"
+        )
+    h1_clean = " ".join(str(h1_title or "").split()).strip()
+    if h1_clean:
+        low_desc = clean.lower()
+        low_h1 = h1_clean.lower()
+        if low_desc == low_h1 or (low_desc.startswith(low_h1) and len(h1_clean) >= int(len(clean) * 0.65)):
+            warnings.append(
+                "META_DESCRIPTION_DUPLICATES_H1: meta_description overlaps heavily with H1 title; write a distinct lead summary."
+            )
+    min_len = 50 if lang == "en" else 30
+    if len(clean) < min_len:
+        warnings.append(
+            f"META_DESCRIPTION_TOO_SHORT ({len(clean)} chars < {min_len} recommended): '{clean}'"
+        )
+    return warnings
 
 
 def sha256_file(path: Path) -> str | None:
