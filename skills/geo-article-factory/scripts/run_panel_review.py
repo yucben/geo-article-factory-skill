@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 if os.name == "nt":
     import msvcrt
@@ -34,6 +35,7 @@ RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
     compute_review_fingerprints,
+    extract_markdown_urls,
     extract_svg_texts,
     resolve_referenced_assets,
 )
@@ -153,6 +155,109 @@ def _try_load_profile(article_dir: Path, state: dict) -> dict | None:
         return None
 
 
+_QUOTA_ERROR_RE = re.compile(
+    r"you['’]ve hit your usage limit|usage limit reached|quota exceeded|rate[ -]?limit|too many requests|http\s*429|\b429\b",
+    re.I,
+)
+
+
+def is_quota_or_rate_limit_error(returncode: int, stdout: str = "", stderr: str = "") -> bool:
+    """Detect vendor quota / rate-limit failures so batch runs trip a circuit breaker."""
+    if returncode == 0:
+        return False
+    combined = f"{stdout}\n{stderr}"
+    return bool(_QUOTA_ERROR_RE.search(combined))
+
+
+def _quota_breaker_path(article_dir: Path) -> Path:
+    return article_dir.parent / ".panel-quota-breaker.json"
+
+
+def check_quota_breaker(breaker_path: Path, vendor: str, now_ts: float | None = None) -> dict | None:
+    """Return active cooldown record for vendor if still within cooldown window, else None."""
+    if not vendor or vendor == "unknown" or not breaker_path.is_file():
+        return None
+    now = time.time() if now_ts is None else now_ts
+    try:
+        data = json.loads(breaker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    entry = data.get(vendor)
+    if isinstance(entry, dict) and float(entry.get("until_epoch") or 0) > now:
+        return entry
+    return None
+
+
+def trip_quota_breaker(
+    breaker_path: Path,
+    vendor: str,
+    model: str,
+    reason: str,
+    cooldown_sec: int = 900,
+    now_ts: float | None = None,
+) -> None:
+    """Record a short-lived vendor quota cooldown so concurrent/subsequent calls stop hammering it."""
+    if not vendor or vendor == "unknown" or cooldown_sec <= 0:
+        return
+    now = time.time() if now_ts is None else now_ts
+    with _score_history_lock(breaker_path.parent):
+        data: dict = {}
+        if breaker_path.is_file():
+            try:
+                loaded = json.loads(breaker_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, json.JSONDecodeError):
+                data = {}
+        # Prune expired entries while updating
+        data = {
+            k: v for k, v in data.items()
+            if isinstance(v, dict) and float(v.get("until_epoch") or 0) > now
+        }
+        data[vendor] = {
+            "vendor": vendor,
+            "model": model,
+            "tripped_at": datetime.now().isoformat(timespec="seconds"),
+            "until_epoch": round(now + cooldown_sec, 3),
+            "reason": reason[:240],
+        }
+        _atomic_write_text(breaker_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _load_extra_cluster_urls(state: dict, lang: str) -> set[str]:
+    extra: set[str] = set()
+    cp_raw = str(state.get("cluster_links_path") or "").strip()
+    if not cp_raw:
+        return extra
+    cp = Path(cp_raw).expanduser()
+    if not cp.is_file():
+        return extra
+    try:
+        data = json.loads(cp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return extra
+    slug = str(state.get("slug") or "")
+    if isinstance(data, list):
+        extra.update(str(u).strip() for u in data if str(u).strip())
+    elif isinstance(data, dict):
+        for key in (lang, "allowed"):
+            if isinstance(data.get(key), list):
+                extra.update(str(u).strip() for u in data[key] if str(u).strip())
+        if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
+            extra.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
+        for map_key in ("allowed_by_slug", "required_by_slug"):
+            mp = data.get(map_key)
+            if isinstance(mp, dict):
+                entry = mp.get(slug)
+                if isinstance(entry, list):
+                    extra.update(str(u).strip() for u in entry if str(u).strip())
+                elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
+                    extra.update(str(u).strip() for u in entry[lang] if str(u).strip())
+    return extra
+
+
 def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path) -> str:
     rubric = RUBRIC_PATH.read_text(encoding="utf-8")
     fact_sheet = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
@@ -174,8 +279,24 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                 parts.append("### Locked Terminology")
                 parts.extend(f"- {t}" for t in terms)
             if vlinks:
-                parts.append("### Verified Internal Links (Body arguments should cite 3–6 relevant links naturally; zero unverified URLs)")
-                parts.extend(f"- `{u}`" for u in vlinks)
+                # Keep blind prompts lean: full allowlist is enforced mechanically by pre_review_lint.py;
+                # only pass the allowlist summary + verification status of links actually cited in this draft.
+                allow_set = set(vlinks) | _load_extra_cluster_urls(state, lang)
+                draft_urls = list(dict.fromkeys(
+                    extract_markdown_urls(draft, site_url=str(profile.get("site_url") or ""))
+                ))
+                parts.append(
+                    "### Verified Internal Links (Draft Link Audit Summary — full allowlist enforced by pre_review_lint.py)"
+                )
+                parts.append(
+                    f"- Allowlist loaded: {len(vlinks)} verified site URLs (full list omitted to save review context)."
+                )
+                if draft_urls:
+                    for u in draft_urls:
+                        tag = "VERIFIED" if u in allow_set else "UNVERIFIED"
+                        parts.append(f"- [{tag}] `{u}`")
+                else:
+                    parts.append("- Draft currently cites 0 URLs (body arguments should cite 3–6 relevant verified links naturally).")
             profile_rules = "\n".join(parts) + "\n"
 
     visual_audit = ""
@@ -225,6 +346,7 @@ def evaluate_results(
     review_mode: str = "multi_vendor",
     fingerprints: dict | None = None,
     prior_rounds: set[int] | None = None,
+    allow_degraded_pass: bool = False,
 ) -> dict:
     valid_scores: list[float] = []
     factual_scores: list[float] = []
@@ -332,6 +454,8 @@ def evaluate_results(
         decision = "review_failed_same_vendor" if effective_review_mode == "single_vendor_duplicate" else "review_failed_unverified_vendor"
     elif all_p0 or min_fact is None or min_fact < fact_floor:
         decision = "revise_p0_or_fact_floor" if round_num < max_rounds else "escalate_to_human"
+    elif effective_review_mode == "single_cross_vendor_degraded" and not allow_degraded_pass:
+        decision = "needs_second_vendor"
     elif mean_score >= target:
         decision = "pass_target_85"
     elif round_num >= max_rounds and has_prior_progression:
@@ -342,6 +466,11 @@ def evaluate_results(
         decision = "revise_for_next_round"
 
     fp = fingerprints or {}
+    quota_exhausted = [
+        str(r.get("reviewer_model") or "unknown")
+        for r in results
+        if r.get("quota_exhausted")
+    ]
     return {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "lang": lang,
@@ -350,6 +479,7 @@ def evaluate_results(
         "review_mode": effective_review_mode,
         "degraded_reason": degraded_reason,
         "schema_errors": schema_errors,
+        "quota_exhausted_reviewers": quota_exhausted,
         "requested_reviewer_count": len(results),
         "valid_reviewer_count": len(valid_scores),
         "mean_score": mean_score,
@@ -400,7 +530,26 @@ def run_herdr_reviewer(
     decisions_tsv: Path,
     timeout_sec: int,
     fallback: bool = True,
+    breaker_path: Path | None = None,
+    quota_cooldown_sec: int = 900,
+    ignore_quota_breaker: bool = False,
 ) -> dict:
+    vendor = detect_vendor(reviewer_model)
+    if breaker_path is not None and not ignore_quota_breaker and quota_cooldown_sec > 0:
+        tripped = check_quota_breaker(breaker_path, vendor)
+        if tripped:
+            reason = str(tripped.get("reason") or "vendor quota/rate limit active")
+            return {
+                "reviewer_model": reviewer_model,
+                "returncode": 75,
+                "report_path": str(report_out),
+                "stdout_tail": "",
+                "stderr_tail": f"Skipped by workspace quota circuit breaker for vendor '{vendor}': {reason}",
+                "quota_exhausted": True,
+                "skipped_by_quota_breaker": True,
+                "parsed": None,
+            }
+
     cmd = [
         sys.executable,
         str(cross_vendor_script),
@@ -422,12 +571,23 @@ def run_herdr_reviewer(
         rc, out, err = 124, "", f"Hard timeout after {timeout_sec + 30}s"
     raw = report_out.read_text(encoding="utf-8", errors="replace") if report_out.exists() else ""
     parsed = extract_json_block(raw) if raw else None
+    quota_hit = parsed is None and is_quota_or_rate_limit_error(rc, out, err)
+    if quota_hit and breaker_path is not None and quota_cooldown_sec > 0:
+        trip_quota_breaker(
+            breaker_path,
+            vendor,
+            reviewer_model,
+            (err or out).strip()[-240:],
+            cooldown_sec=quota_cooldown_sec,
+        )
     return {
         "reviewer_model": reviewer_model,
         "returncode": rc,
         "report_path": str(report_out),
         "stdout_tail": out[-600:] if out else "",
         "stderr_tail": err[-600:] if err else "",
+        "quota_exhausted": quota_hit,
+        "skipped_by_quota_breaker": False,
         "parsed": parsed,
     }
 
@@ -445,6 +605,9 @@ def main() -> int:
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--fallback", action=argparse.BooleanOptionalAction, default=True, help="Pass --fallback to herdr-orch cross-vendor runner (default: enabled)")
     parser.add_argument("--allow-missing-fingerprints", action="store_true", help="Allow ingest without prior prompt-fingerprints.json (legacy escape hatch)")
+    parser.add_argument("--allow-single-reviewer-pass", action="store_true", help="Allow degraded single-cross-vendor round to pass instead of failing closed with needs_second_vendor")
+    parser.add_argument("--ignore-quota-breaker", action="store_true", help="Ignore active workspace vendor quota cooldown breaker")
+    parser.add_argument("--quota-cooldown-sec", type=int, default=900, help="Cooldown seconds after vendor quota/rate-limit failure (0 disables)")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
 
@@ -531,6 +694,7 @@ def main() -> int:
             review_mode=args.review_mode,
             fingerprints=fingerprints,
             prior_rounds=prior_rounds,
+            allow_degraded_pass=args.allow_single_reviewer_pass,
         )
         save_summary(article_dir, round_dir, summary)
         print(json.dumps({
@@ -564,6 +728,7 @@ def main() -> int:
 
     prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
     decisions_tsv = article_dir / "reviews" / "decisions.tsv"
+    breaker_path = _quota_breaker_path(article_dir)
     results = []
     with ThreadPoolExecutor(max_workers=len(reviewers)) as ex:
         futs = {}
@@ -580,6 +745,9 @@ def main() -> int:
                 decisions_tsv,
                 args.timeout,
                 args.fallback,
+                breaker_path,
+                args.quota_cooldown_sec,
+                args.ignore_quota_breaker,
             )] = rev
         for fut in as_completed(futs):
             results.append(fut.result())
@@ -603,6 +771,7 @@ def main() -> int:
         review_mode="multi_vendor",
         fingerprints=fingerprints,
         prior_rounds=prior_rounds_herdr,
+        allow_degraded_pass=args.allow_single_reviewer_pass,
     )
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({
@@ -610,6 +779,7 @@ def main() -> int:
         "round": args.round,
         "review_mode": summary["review_mode"],
         "degraded_reason": summary["degraded_reason"],
+        "quota_exhausted_reviewers": summary.get("quota_exhausted_reviewers") or [],
         "valid_reviewer_count": summary["valid_reviewer_count"],
         "mean_score": summary["mean_score"],
         "min_factual_fidelity": summary["min_factual_fidelity"],

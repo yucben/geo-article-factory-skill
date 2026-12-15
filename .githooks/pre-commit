@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+python3 - <<'PY'
+import glob, py_compile
+for path in sorted(glob.glob("skills/**/*.py", recursive=True) + glob.glob("tests/**/*.py", recursive=True)):
+    py_compile.compile(path, doraise=True)
+PY
+
+for js in skills/geo-article-factory/scripts/*.mjs skills/geo-article-factory/scripts/workbench_ui/*.js; do
+    [ -f "$js" ] && node --check "$js"
+done
+
+python3 -m unittest discover -s tests -p "test_*.py" -q

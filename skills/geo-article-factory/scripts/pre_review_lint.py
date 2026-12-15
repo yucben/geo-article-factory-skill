@@ -29,7 +29,7 @@ from audit_helpers import (  # noqa: E402
     extract_svg_texts,
     resolve_referenced_assets,
 )
-from profile_loader import load_profile  # noqa: E402
+from profile_loader import audit_profile_verified_links_hosts, load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
 configure_utf8_stdio()
@@ -125,6 +125,9 @@ def lint_language(
                 svg_text_count += len(svg_lines)
                 if svg_lines:
                     surfaces.append((f"svg:{slot['rel_path']}", "\n".join(svg_lines)))
+
+    # 0. Profile verified_links host hygiene (catch cross-client domain leaks before blind review)
+    errors.extend(audit_profile_verified_links_hosts(profile))
 
     # 1. Terminology rules check across draft + SVG text + captions
     for rule in profile.get("terminology_rules") or []:
