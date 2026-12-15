@@ -147,7 +147,7 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 2. Inspect `reviews/<lang>-round-<N>/summary.json`, filter out reviewer conservatism bias, apply valid P0/P1 fixes with zero fact drift against `fact-sheet.md`, and re-run `pre_review_lint.py` before the next round.
 3. **Convergence & Anti-Stale Rule**:
    - **Rounds 1–3 ≥85.0** passes; Round 3 `<85.0` accepts if **≥80.0** (both require `factual_fidelity >= 22/25` and `p0_blockers == []`).
-   - If only 1 reviewer succeeds, `summary.json` records `single_cross_vendor_degraded` transparently.
+   - If only 1 reviewer succeeds in `multi_vendor` mode, `summary.json` records `single_cross_vendor_degraded` and fails closed with `decision: "needs_second_vendor"` (pass `--allow-single-reviewer-pass` only with explicit operator sign-off). When a reviewer hits a vendor quota/rate limit, `run_panel_review.py` trips a workspace vendor cooldown breaker so concurrent/subsequent calls stop hammering the exhausted vendor.
    - **Never report PASS after editing `draft.<lang>.md` or `.svg` without re-running blind review**: `run_panel_review.py` locks `draft_sha256` and `svg_hashes`, and Phase 2 `verify_html.py` rejects any stale post-review edits.
 
 ### Step 1.5: Secondary Language Localization (For Bilingual Profiles)

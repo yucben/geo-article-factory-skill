@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlparse
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 BUILTIN_PROFILES_DIR = SKILL_DIR / "profiles"
@@ -65,6 +66,7 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         "default_kb": str(data.get("default_kb") or "").strip(),
         "output_format": fmt,
         "verified_links": [str(u).strip() for u in (data.get("verified_links") or []) if str(u).strip()],
+        "allowed_external_hosts": [str(h).strip().lower() for h in (data.get("allowed_external_hosts") or []) if str(h).strip()],
         "deprecated_links": [str(u).strip() for u in (data.get("deprecated_links") or []) if str(u).strip()],
         "redirect_map": {
             str(k).strip(): str(v).strip()
@@ -151,6 +153,59 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         },
     }
     return normalized
+
+
+def _normalize_host_entry(raw: str) -> str:
+    """Normalize a bare hostname or full URL to lowercase without leading www."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    host = (urlparse(text).hostname if "://" in text else text.split("/", 1)[0].split(":", 1)[0]) or ""
+    host = host.strip().lower().rstrip(".")
+    if host.startswith("www.") and len(host) > 4:
+        host = host[4:]
+    return host
+
+
+def audit_profile_verified_links_hosts(profile: dict) -> list[str]:
+    """Flag verified_links pointing to hosts outside site_url unless explicitly declared as external/exempt."""
+    if profile.get("allow_any_links"):
+        return []
+    primary_host = _normalize_host_entry(str(profile.get("site_url") or ""))
+    if not primary_host:
+        return []
+    declared_external: set[str] = {
+        h for h in (_normalize_host_entry(x) for x in (profile.get("allowed_external_hosts") or [])) if h
+    }
+    for cfg in (profile.get("lang_url_rules") or {}).values():
+        if isinstance(cfg, dict):
+            for x in (cfg.get("exempt_hosts") or []):
+                h = _normalize_host_entry(x)
+                if h:
+                    declared_external.add(h)
+
+    def _matches(host: str, allowed: str) -> bool:
+        return host == allowed or host.endswith("." + allowed)
+
+    errors: list[str] = []
+    seen_bad: set[str] = set()
+    for raw_u in (profile.get("verified_links") or []):
+        u = str(raw_u).strip()
+        host = _normalize_host_entry(u)
+        if not host:
+            continue
+        if _matches(host, primary_host):
+            continue
+        if any(_matches(host, ext) for ext in declared_external):
+            continue
+        if u not in seen_bad:
+            seen_bad.add(u)
+            errors.append(
+                f"PROFILE_UNDECLARED_EXTERNAL_LINK: verified_links contains foreign host '{host}' ({u}) "
+                f"outside site_url host '{primary_host}'. Remove cross-site leak or explicitly declare '{host}' "
+                f"in profile.allowed_external_hosts / lang_url_rules.*.exempt_hosts."
+            )
+    return errors
 
 
 def _search_roots(workspace: Path | None) -> list[tuple[str, Path]]:

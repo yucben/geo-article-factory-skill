@@ -1005,8 +1005,12 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
             # P1-2: fresh prompt+ingest with empty SVG baseline, then manifest-only edit & new SVG addition must fail verify_html
             (art1 / "draft.zh.md").write_text(clean_md, encoding="utf-8")
+            rep_ok_a = ws / "gpt-6.1-sol.txt"
+            rep_ok_b = ws / "claude-opus-5-5.txt"
+            rep_ok_a.write_text('```json\n{"total_score": 88, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
+            rep_ok_b.write_text('```json\n{"total_score": 89, "scores": {"factual_fidelity": 25}, "p0_blockers": [], "p1_improvements": []}\n```', encoding="utf-8")
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "2", "--mode", "prompt-only"], check=True, capture_output=True)
-            subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "2", "--mode", "ingest", "--report", str(rep_ok), str(rep_ok)], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "2", "--mode", "ingest", "--report", str(rep_ok_a), str(rep_ok_b)], check=True, capture_output=True)
             subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art1), "--mode", "dist"], check=True, capture_output=True)
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], check=True, capture_output=True)
 
@@ -1744,6 +1748,215 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertNotEqual(mjs_bad.returncode, 0)
             self.assertIn("title_suffix_chars", mjs_bad.stderr)
+
+    def test_retro_lint_host_hygiene_compact_prompt_degraded_fail_closed_and_quota_breaker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# KB\nStandard MOQ: 1,000 / 3,000 / 5,000 pcs/SKU.\n", encoding="utf-8")
+
+            # 1. Profile verified_links host hygiene: undeclared foreign host fails pre_review_lint, exempt_hosts passes
+            prof_dir = ws / "profiles" / "acme-host"
+            prof_dir.mkdir(parents=True)
+            base_prof = {
+                "id": "acme-host",
+                "name": "Acme Host",
+                "site_url": "https://acme-host.example/",
+                "languages": ["zh"],
+                "lang_url_rules": {"zh": {"exempt_hosts": ["partner-brand.example"]}},
+                "verified_links": [
+                    "https://acme-host.example/",
+                    "https://partner-brand.example/",
+                    "https://leaked-other-client.example/",
+                    *[f"https://acme-host.example/p/{i}/" for i in range(80)],
+                ],
+                "allow_any_links": False,
+                "cms_constraints": {"require_cover_image": False},
+                "compliance_redlines": ["No invented stats."],
+                "terminology_locks": ["US FDA MoCRA facility registration"],
+                "terminology_rules": [
+                    {"pattern": "(?<!FDA )(?<!FDA)MoCRA", "expect": "美国 FDA MoCRA 设施注册", "langs": ["zh"]},
+                ],
+            }
+            (prof_dir / "profile.json").write_text(json.dumps(base_prof, ensure_ascii=False, indent=2), encoding="utf-8")
+            r_init = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_article.py"),
+                    "--workspace", str(ws),
+                    "--site", "acme-host",
+                    "--slug", "retro-gate-test",
+                    "--title", "门禁回归测试",
+                    "--date", "2026-12-15",
+                    "--purpose", "Verify retro gates",
+                    "--kb", str(kb),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            art = Path(json.loads(r_init.stdout)["article_dir"])
+            (art / "draft.zh.md").write_text(
+                "# 门禁回归测试\n\n参考[官网](https://acme-host.example/)和[合作线](https://partner-brand.example/)，遵循美国 MoCRA 要求。\n",
+                encoding="utf-8",
+            )
+            p_lint_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art), "--lang", "zh", "--skip-defensive-copy"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_lint_bad.returncode, 0)
+            lint_bad = json.loads(p_lint_bad.stdout)
+            joined_errs = "\n".join(lint_bad["reports"][0]["errors"])
+            self.assertIn("PROFILE_UNDECLARED_EXTERNAL_LINK", joined_errs)
+            self.assertIn("leaked-other-client.example", joined_errs)
+            self.assertNotIn("partner-brand.example", joined_errs)
+            self.assertIn("美国 FDA MoCRA 设施注册", joined_errs)
+
+            # Remove leaked foreign URL and fix bare MoCRA -> pre_review_lint passes
+            base_prof["verified_links"] = [u for u in base_prof["verified_links"] if "leaked-other-client" not in u]
+            (prof_dir / "profile.json").write_text(json.dumps(base_prof, ensure_ascii=False, indent=2), encoding="utf-8")
+            (art / "draft.zh.md").write_text(
+                "# 门禁回归测试\n\n"
+                "## 一\n\n参考[官网](https://acme-host.example/)和[合作线](https://partner-brand.example/)，遵循美国 FDA MoCRA 设施注册要求。\n\n"
+                "## 二\n\n质量体系与稳定交付说明。\n\n"
+                "## 三\n\n采购流程与交期确认。\n",
+                encoding="utf-8",
+            )
+            p_lint_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art), "--lang", "zh", "--skip-defensive-copy"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(p_lint_ok.stdout)["all_passed"])
+
+            # 2. Compact blind prompt omits 80 unreferenced URLs while reporting cited URLs with verification tags
+            rp = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "prompt-only"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            prompt_text = Path(rp["prompt_file"]).read_text(encoding="utf-8")
+            self.assertIn("Allowlist loaded: 82 verified site URLs", prompt_text)
+            self.assertIn("[VERIFIED] `https://acme-host.example/`", prompt_text)
+            self.assertNotIn("https://acme-host.example/p/42/", prompt_text)
+
+            # 3. Single-reviewer degraded ingest fails closed with needs_second_vendor (blocking verify_html),
+            #    and passes only with explicit --allow-single-reviewer-pass
+            rep_one = ws / "claude-opus-5-5-medium.txt"
+            rep_one.write_text(
+                '```json\n{"total_score": 89, "scores": {"factual_fidelity": 24}, "p0_blockers": [], "p1_improvements": []}\n```',
+                encoding="utf-8",
+            )
+            ing_deg = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(rep_one)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_deg["review_mode"], "single_cross_vendor_degraded")
+            self.assertEqual(ing_deg["decision"], "needs_second_vendor")
+
+            subprocess.run(["node", str(SCRIPTS_DIR / "build_html.mjs"), "--article-dir", str(art), "--mode", "dist"], check=True, capture_output=True)
+            v_deg = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art)], capture_output=True, text=True)
+            self.assertNotEqual(v_deg.returncode, 0)
+            self.assertIn("needs_second_vendor", v_deg.stdout)
+
+            ing_override = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "ingest", "--report", str(rep_one), "--allow-single-reviewer-pass"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(ing_override["decision"], "pass_target_85")
+
+            # 4. Quota circuit breaker trips on usage limit and skips subsequent calls to that vendor
+            fake_runner = ws / "fake_cross_vendor.py"
+            call_log = ws / "runner_calls.txt"
+            fake_runner.write_text(
+                "import argparse, pathlib, sys\n"
+                "ap = argparse.ArgumentParser()\n"
+                "ap.add_argument('--author-model')\n"
+                "ap.add_argument('--reviewer-model')\n"
+                "ap.add_argument('--cwd')\n"
+                "ap.add_argument('--prompt-file')\n"
+                "ap.add_argument('--report-out')\n"
+                "ap.add_argument('--decisions')\n"
+                "ap.add_argument('--exec', action='store_true')\n"
+                "ap.add_argument('--fallback', action='store_true')\n"
+                "ap.add_argument('--timeout')\n"
+                "args = ap.parse_args()\n"
+                f"with open({json.dumps(str(call_log))}, 'a', encoding='utf-8') as f: f.write(args.reviewer_model + '\\n')\n"
+                "if 'gpt' in args.reviewer_model:\n"
+                "    sys.stderr.write(\"ERROR: You've hit your usage limit. Try again later.\\n\")\n"
+                "    raise SystemExit(1)\n"
+                "pathlib.Path(args.report_out).write_text('```json\\n{\"total_score\": 88, \"scores\": {\"factual_fidelity\": 24}, \"p0_blockers\": [], \"p1_improvements\": []}\\n```', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            p_h1 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
+                    "--article-dir", str(art), "--lang", "zh", "--round", "2", "--mode", "herdr-orch",
+                    "--author-model", "gemini-4-neon-high",
+                    "--reviewers", "gpt-6.3-astra-high", "claude-opus-5-5-medium",
+                    "--herdr-script", str(fake_runner),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            out_h1 = json.loads(p_h1.stdout)
+            self.assertEqual(out_h1["decision"], "needs_second_vendor")
+            self.assertTrue((art.parent / ".panel-quota-breaker.json").is_file())
+
+            # Second round MUST skip openai reviewer via circuit breaker without invoking fake_runner for gpt again
+            p_h2 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
+                    "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "herdr-orch",
+                    "--author-model", "gemini-4-neon-high",
+                    "--reviewers", "gpt-6.3-astra-high", "claude-opus-5-5-medium",
+                    "--herdr-script", str(fake_runner),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(json.loads(p_h2.stdout)["decision"], "needs_second_vendor")
+            invoked = call_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(invoked.count("gpt-6.3-astra-high"), 1)
+            self.assertEqual(invoked.count("claude-opus-5-5-medium"), 2)
+
+            # 5. Built-in huaxia profile includes mechanical terminology_rules & Opus review edge cases
+            import re  # noqa: PLC0415
+            import profile_loader as pl  # noqa: PLC0415
+            import run_panel_review as rpr  # noqa: PLC0415
+            hx = pl.load_profile("huaxia")
+            self.assertEqual(pl.audit_profile_verified_links_hosts(hx), [])
+            # www. normalization in host audit
+            self.assertEqual(
+                pl.audit_profile_verified_links_hosts({
+                    "site_url": "https://www.example.com/",
+                    "verified_links": ["https://example.com/a/", "https://www.partner.example/"],
+                    "allowed_external_hosts": ["https://partner.example/"],
+                }),
+                [],
+            )
+            # URL normalization in blind prompt: www. + missing trailing slash still tags [VERIFIED]
+            (art / "draft.zh.md").write_text(
+                "# 门禁回归测试\n\n## 一\n\n[归一化链接](https://www.acme-host.example/p/0)\n\n## 二\n\n正文。\n\n## 三\n\n正文。\n",
+                encoding="utf-8",
+            )
+            rp_norm = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "4", "--mode", "prompt-only"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertIn("[VERIFIED] `https://www.acme-host.example/p/0`", Path(rp_norm["prompt_file"]).read_text(encoding="utf-8"))
+
+            # Huaxia terminology rules: catch FDA-approved & 小批次; allow 最小单位, 不是 FDA 认证, (MoCRA), FDA\nMoCRA
+            pats = [r["pattern"] for r in hx.get("terminology_rules") or []]
+            self.assertGreaterEqual(len(pats), 4)
+            zh_small_rx = re.compile(pats[0])
+            fda_rx = re.compile(pats[3])
+            mocra_rx = re.compile(pats[2])
+            self.assertIsNone(zh_small_rx.search("包装最小单位与缩小单品线规划"))
+            self.assertIsNotNone(zh_small_rx.search("支持小批次和小单试产"))
+            self.assertIsNotNone(fda_rx.search("Claiming FDA-approved or approved by the FDA"))
+            self.assertIsNone(fda_rx.search("MoCRA 注册不是 FDA 认证，and is not FDA approved"))
+            self.assertIsNone(mocra_rx.search("Cosmetics Regulation Act (MoCRA) and FDA\nMoCRA and FDA的MoCRA"))
+            self.assertIsNotNone(mocra_rx.search("遵循美国 MoCRA 要求"))
+
+            # Quota error regex: catch rate_limit_error / insufficient_quota; do not false-positive on bare "429"
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "rate_limit_error: slow down"))
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "insufficient_quota"))
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "HTTP 429 Too Many Requests"))
+            self.assertFalse(rpr.is_quota_or_rate_limit_error(1, "", "used 429 tokens in failed lint"))
 
 
 if __name__ == "__main__":

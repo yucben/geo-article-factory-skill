@@ -148,7 +148,14 @@ def main() -> int:
 
     fact_sheet_path = article_dir / "fact-sheet.md"
     if not fact_sheet_path.exists() or args.force:
-        links_md = "\n".join(f"- `{u}`" for u in profile.get("verified_links") or []) or "- (Add verified URLs from KB)"
+        vlinks = list(profile.get("verified_links") or [])
+        max_inline_links = 25
+        if len(vlinks) > max_inline_links:
+            links_md = "\n".join(f"- `{u}`" for u in vlinks[:max_inline_links]) + (
+                f"\n- ... (+{len(vlinks) - max_inline_links} additional verified/sitemap URLs in profile.json / sitemap-links.json; enforced by pre_review_lint.py)"
+            )
+        else:
+            links_md = "\n".join(f"- `{u}`" for u in vlinks) or "- (Add verified URLs from KB)"
         redlines_md = "\n".join(f"- {r}" for r in profile.get("compliance_redlines") or []) or "- Never fabricate unverified metrics, certifications, or claims."
         fact_sheet_path.write_text(
             f"# Locked Fact Sheet: {args.title.strip()}\n\n"
