@@ -1913,14 +1913,50 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertEqual(invoked.count("gpt-6.3-astra-high"), 1)
             self.assertEqual(invoked.count("claude-opus-5-5-medium"), 2)
 
-            # 5. Built-in huaxia profile includes mechanical terminology_rules for small-batch, bare MoCRA, and FDA approval
+            # 5. Built-in huaxia profile includes mechanical terminology_rules & Opus review edge cases
+            import re  # noqa: PLC0415
             import profile_loader as pl  # noqa: PLC0415
+            import run_panel_review as rpr  # noqa: PLC0415
             hx = pl.load_profile("huaxia")
             self.assertEqual(pl.audit_profile_verified_links_hosts(hx), [])
+            # www. normalization in host audit
+            self.assertEqual(
+                pl.audit_profile_verified_links_hosts({
+                    "site_url": "https://www.example.com/",
+                    "verified_links": ["https://example.com/a/", "https://www.partner.example/"],
+                    "allowed_external_hosts": ["https://partner.example/"],
+                }),
+                [],
+            )
+            # URL normalization in blind prompt: www. + missing trailing slash still tags [VERIFIED]
+            (art / "draft.zh.md").write_text(
+                "# 门禁回归测试\n\n## 一\n\n[归一化链接](https://www.acme-host.example/p/0)\n\n## 二\n\n正文。\n\n## 三\n\n正文。\n",
+                encoding="utf-8",
+            )
+            rp_norm = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "4", "--mode", "prompt-only"],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertIn("[VERIFIED] `https://www.acme-host.example/p/0`", Path(rp_norm["prompt_file"]).read_text(encoding="utf-8"))
+
+            # Huaxia terminology rules: catch FDA-approved & 小批次; allow 最小单位, 不是 FDA 认证, (MoCRA), FDA\nMoCRA
             pats = [r["pattern"] for r in hx.get("terminology_rules") or []]
             self.assertGreaterEqual(len(pats), 4)
-            self.assertTrue(any("小批量" in p for p in pats))
-            self.assertTrue(any("MoCRA" in p for p in pats))
+            zh_small_rx = re.compile(pats[0])
+            fda_rx = re.compile(pats[3])
+            mocra_rx = re.compile(pats[2])
+            self.assertIsNone(zh_small_rx.search("包装最小单位与缩小单品线规划"))
+            self.assertIsNotNone(zh_small_rx.search("支持小批次和小单试产"))
+            self.assertIsNotNone(fda_rx.search("Claiming FDA-approved or approved by the FDA"))
+            self.assertIsNone(fda_rx.search("MoCRA 注册不是 FDA 认证，and is not FDA approved"))
+            self.assertIsNone(mocra_rx.search("Cosmetics Regulation Act (MoCRA) and FDA\nMoCRA and FDA的MoCRA"))
+            self.assertIsNotNone(mocra_rx.search("遵循美国 MoCRA 要求"))
+
+            # Quota error regex: catch rate_limit_error / insufficient_quota; do not false-positive on bare "429"
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "rate_limit_error: slow down"))
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "insufficient_quota"))
+            self.assertTrue(rpr.is_quota_or_rate_limit_error(1, "", "HTTP 429 Too Many Requests"))
+            self.assertFalse(rpr.is_quota_or_rate_limit_error(1, "", "used 429 tokens in failed lint"))
 
 
 if __name__ == "__main__":

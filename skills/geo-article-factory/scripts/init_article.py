@@ -152,7 +152,7 @@ def main() -> int:
         max_inline_links = 25
         if len(vlinks) > max_inline_links:
             links_md = "\n".join(f"- `{u}`" for u in vlinks[:max_inline_links]) + (
-                f"\n- ... (+{len(vlinks) - max_inline_links} additional verified/sitemap URLs enforced by pre_review_lint.py)"
+                f"\n- ... (+{len(vlinks) - max_inline_links} additional verified/sitemap URLs in profile.json / sitemap-links.json; enforced by pre_review_lint.py)"
             )
         else:
             links_md = "\n".join(f"- `{u}`" for u in vlinks) or "- (Add verified URLs from KB)"

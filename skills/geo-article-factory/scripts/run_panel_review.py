@@ -34,11 +34,14 @@ SKILL_DIR = SCRIPTS_DIR.parent
 RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    audit_links,
     compute_review_fingerprints,
     extract_markdown_urls,
     extract_svg_texts,
+    normalize_url_key,
     resolve_referenced_assets,
 )
+from pre_review_lint import _load_cluster_config  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
@@ -156,7 +159,10 @@ def _try_load_profile(article_dir: Path, state: dict) -> dict | None:
 
 
 _QUOTA_ERROR_RE = re.compile(
-    r"you['’]ve hit your usage limit|usage limit reached|quota exceeded|rate[ -]?limit|too many requests|http\s*429|\b429\b",
+    r"you['’]ve hit your usage limit|usage limit reached|exceeded your current quota|"
+    r"insufficient_quota|quota exceeded|resource_exhausted|"
+    r"rate[_ -]?limit(?:_error|ed)?|too many requests|overloaded|"
+    r"(?:http|status|code|error)[\s:=]*(?:429|529)\b",
     re.I,
 )
 
@@ -226,38 +232,6 @@ def trip_quota_breaker(
         _atomic_write_text(breaker_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def _load_extra_cluster_urls(state: dict, lang: str) -> set[str]:
-    extra: set[str] = set()
-    cp_raw = str(state.get("cluster_links_path") or "").strip()
-    if not cp_raw:
-        return extra
-    cp = Path(cp_raw).expanduser()
-    if not cp.is_file():
-        return extra
-    try:
-        data = json.loads(cp.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return extra
-    slug = str(state.get("slug") or "")
-    if isinstance(data, list):
-        extra.update(str(u).strip() for u in data if str(u).strip())
-    elif isinstance(data, dict):
-        for key in (lang, "allowed"):
-            if isinstance(data.get(key), list):
-                extra.update(str(u).strip() for u in data[key] if str(u).strip())
-        if isinstance(data.get("allowed_by_lang"), dict) and isinstance(data["allowed_by_lang"].get(lang), list):
-            extra.update(str(u).strip() for u in data["allowed_by_lang"][lang] if str(u).strip())
-        for map_key in ("allowed_by_slug", "required_by_slug"):
-            mp = data.get(map_key)
-            if isinstance(mp, dict):
-                entry = mp.get(slug)
-                if isinstance(entry, list):
-                    extra.update(str(u).strip() for u in entry if str(u).strip())
-                elif isinstance(entry, dict) and isinstance(entry.get(lang), list):
-                    extra.update(str(u).strip() for u in entry[lang] if str(u).strip())
-    return extra
-
-
 def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path) -> str:
     rubric = RUBRIC_PATH.read_text(encoding="utf-8")
     fact_sheet = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
@@ -278,13 +252,26 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
             if terms:
                 parts.append("### Locked Terminology")
                 parts.extend(f"- {t}" for t in terms)
-            if vlinks:
-                # Keep blind prompts lean: full allowlist is enforced mechanically by pre_review_lint.py;
-                # only pass the allowlist summary + verification status of links actually cited in this draft.
-                allow_set = set(vlinks) | _load_extra_cluster_urls(state, lang)
+            if vlinks or profile.get("allow_any_links"):
+                # Keep blind prompts lean & consistent with pre_review_lint.py:
+                # normalize via normalize_url_key / audit_links, honor allow_any_links & forbidden sibling URLs.
+                cp_raw = str(state.get("cluster_links_path") or "").strip()
+                extra_allowed: set[str] = set()
+                forbidden_links: set[str] = set()
+                if cp_raw and Path(cp_raw).expanduser().is_file():
+                    try:
+                        extra_allowed, _, forbidden_links = _load_cluster_config(
+                            cp_raw, str(state.get("slug") or ""), lang
+                        )
+                    except (OSError, ValueError, json.JSONDecodeError):
+                        pass
                 draft_urls = list(dict.fromkeys(
                     extract_markdown_urls(draft, site_url=str(profile.get("site_url") or ""))
                 ))
+                forbidden_keys = {normalize_url_key(u) for u in forbidden_links if normalize_url_key(u)}
+                allow_keys = {
+                    normalize_url_key(u) for u in (*vlinks, *extra_allowed) if normalize_url_key(u)
+                }
                 parts.append(
                     "### Verified Internal Links (Draft Link Audit Summary — full allowlist enforced by pre_review_lint.py)"
                 )
@@ -292,8 +279,16 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                     f"- Allowlist loaded: {len(vlinks)} verified site URLs (full list omitted to save review context)."
                 )
                 if draft_urls:
+                    link_errors, _, _ = audit_links(draft_urls, profile, extra_allowed_links=extra_allowed)
+                    err_blob = "\n".join(link_errors)
                     for u in draft_urls:
-                        tag = "VERIFIED" if u in allow_set else "UNVERIFIED"
+                        ukey = normalize_url_key(u)
+                        if ukey and ukey in forbidden_keys:
+                            tag = "FORBIDDEN_FUTURE_SIBLING"
+                        elif (ukey and ukey in allow_keys) or (profile.get("allow_any_links") and u not in err_blob):
+                            tag = "VERIFIED"
+                        else:
+                            tag = "UNVERIFIED"
                         parts.append(f"- [{tag}] `{u}`")
                 else:
                     parts.append("- Draft currently cites 0 URLs (body arguments should cite 3–6 relevant verified links naturally).")

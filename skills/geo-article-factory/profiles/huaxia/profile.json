@@ -84,25 +84,25 @@
   ],
   "terminology_rules": [
     {
-      "pattern": "小批量|中小批量|中小批|小批试产|小单能接|小单|低于常规(?:起订量|MOQ)",
+      "pattern": "小批量|中小批量|中小批|小批试产|小批次|小单(?:起订|试产|能接|也接|可接|定制)|低起订量|低于常规(?:起订量|MOQ)",
       "expect": "标准阶梯 MOQ（1,000 / 3,000 / 5,000 件/SKU）与合规规模化柔性协同",
       "langs": ["zh"],
       "note": "Huaxia editorial policy: never market Huaxia as a small-batch / low-MOQ / below-MOQ trial factory"
     },
     {
-      "pattern": "(?i)\\bsmall[- ]?batch(?:es)?\\b|\\blow[- ]?MOQ\\b|\\bbelow[- ]?MOQ\\b|\\bsmall[- ]?runs?\\b|\\bsmall[- ]?pilots?\\b",
+      "pattern": "(?i)\\bsmall(?:er)?[- ]?batch(?:es)?\\b|\\blow[- ]?MOQ\\b|\\bbelow[- ]?MOQ\\b|\\blow[- ]?minimums?\\b|\\bMOQ[- ]?free\\b|\\bsmall[- ]?runs?\\b|\\bsmall[- ]?pilots?\\b",
       "expect": "tiered MOQ (1,000 / 3,000 / 5,000 pcs/SKU) and scalable cleanroom manufacturing",
       "langs": ["en"],
       "note": "Huaxia editorial policy: never market Huaxia as a small-batch / low-MOQ / below-MOQ trial factory"
     },
     {
-      "pattern": "(?<!FDA )(?<!FDA)MoCRA",
+      "pattern": "(?<!FDA )(?<!FDA\\u00a0)(?<!FDA\\n)(?<!FDA)(?<!FDA的)(?<!FDA's )(?<!FDA’s )(?<!\\()MoCRA",
       "expect": "美国 FDA MoCRA 设施注册 / US FDA MoCRA facility registration",
       "langs": ["zh", "en"],
       "note": "Always prefix MoCRA with FDA and frame as facility registration"
     },
     {
-      "pattern": "(?i)FDA\\s*(?:认证|批准|approved|approval|certified|certification)",
+      "pattern": "(?i)(?<!非)(?<!不是)(?<!并非)(?<!不是 )(?<!并非 )(?<!not )(?:FDA[\\s\\-‐–]*(?:注册)?(?:认证|批准|认可|approved|approval|certified|certification)|(?:approved|certified)\\s+by\\s+(?:the\\s+)?FDA)",
       "expect": "美国 FDA MoCRA 设施注册 / US FDA MoCRA facility registration",
       "langs": ["zh", "en"],
       "note": "FDA MoCRA is a facility registration, never FDA approval or certification"
