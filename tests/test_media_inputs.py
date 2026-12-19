@@ -181,7 +181,7 @@ class MediaProvenanceTest(unittest.TestCase):
             draft_path = art / "draft.zh.md"
             draft_text = (
                 "# 媒体溯源门禁测试\n\n"
-                "![封面图](./assets/%63over.png \"封面图注\")\n\n"
+                "![封面图](./assets/%63over.png '封面图注')\n\n"
                 "## 第一节\n\n内容一。\n\n"
                 "## 第二节\n\n![流程图](assets/flow.svg \"流程图\")\n\n内容二。\n"
             )

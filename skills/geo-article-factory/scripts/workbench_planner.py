@@ -1112,7 +1112,7 @@ def update_article_publish_state(article_dir: Path, payload: dict, *, confirmati
             parsed = urllib.parse.urlsplit(url)
             expected = resolve_expected_url(state, profile, slug, lang)
             if (not parsed.hostname or parsed.username is not None
-                    or slug not in parsed.path.strip("/").lower().split("/")
+                    or (not expected and slug not in parsed.path.strip("/").lower().split("/"))
                     or (expected and expected != url)
                     or (not expected and profile.get("site_url") and not is_first_party_url(url, profile["site_url"]))):
                 computed_slug_verified = False

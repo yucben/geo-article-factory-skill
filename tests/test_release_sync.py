@@ -54,6 +54,30 @@ class ReleaseSyncTest(unittest.TestCase):
         result = self.call(*self.panel, "--mode", "prompt-only")
         self.assertIn("关键工序", result.stderr)
 
+    def test_manual_retry_rejects_changed_draft_and_author_seat(self):
+        draft = self.article / "draft.zh.md"
+        first = self.ws / "claude.txt"
+        second = self.ws / "gpt-6.txt"
+
+        def save(path, score):
+            report = {"total_score": score, "scores": {"factual_fidelity": 24}, "p0_blockers": []}
+            path.write_text("```json\n" + json.dumps(report) + "\n```", encoding="utf-8")
+
+        save(first, 95)
+        save(second, 93)
+        self.call(*self.panel, "--mode", "prompt-only")
+        ingest = [*self.panel, "--mode", "ingest"]
+        single = self.call(*ingest, "--report", first)
+        self.assertEqual(json.loads(single.stdout)["decision"], "needs_second_vendor")
+        draft.write_text(draft.read_text(encoding="utf-8") + "\nRevision.\n", encoding="utf-8")
+        self.call(*self.panel, "--mode", "prompt-only")
+        stale = self.call(*ingest, "--report", first, second)
+        self.assertEqual(json.loads(stale.stdout)["decision"], "needs_second_vendor")
+        save(first, 91)
+        save(second, 96)
+        same_author = self.call(*ingest, "--author-model", "gpt-6", "--report", first, second)
+        self.assertEqual(json.loads(same_author.stdout)["decision"], "needs_second_vendor")
+
     def test_record_confirmed_group(self):
         reports = []
         for model, score in [("gpt-6", 90), ("claude-opus", 91)]:

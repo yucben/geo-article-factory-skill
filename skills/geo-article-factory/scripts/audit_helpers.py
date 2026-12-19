@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
-MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
+MD_IMAGE_RE = re.compile(r"""!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\)""")
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
 MD_REF_DEF_RE = re.compile(r'^\s*\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))', re.M)
 MD_FENCED_CODE_RE = re.compile(r'(?m)^```[^\n]*\n[\s\S]*?^```\s*$')
@@ -454,7 +454,7 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> 
     for m in MD_IMAGE_RE.finditer(draft_text):
         md_alt = (m.group(1) or "").strip()
         raw_src = unquote((m.group(2) or m.group(3) or "").strip())
-        md_caption = (m.group(4) or "").strip()
+        md_caption = (m.group(4) or m.group(5) or m.group(6) or "").strip()
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):
@@ -534,7 +534,8 @@ def review_round_sets(history: list[dict]) -> tuple[set[int], set[int]]:
     complete = {
         n for n, row in latest.items()
         if row.get("review_mode", "multi_vendor") == "multi_vendor"
-        and row.get("panel_complete", True) is True
+        and row.get("panel_complete") is True
+        and len(set(row.get("report_digests") or [])) >= 2
         and type(row.get("valid_reviewer_count")) is int and row["valid_reviewer_count"] >= 2
         and row.get("decision") and row["decision"] not in FAILED_PANEL_DECISIONS
     }

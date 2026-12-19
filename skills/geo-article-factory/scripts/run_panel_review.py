@@ -454,7 +454,7 @@ def evaluate_results(
         if not isinstance(p, dict):
             continue
         # Preserve any reported P0 blockers even if score fields are malformed (fail-closed)
-        p0_raw = p.get("p0_blockers", [])
+        p0_raw = p.get("p0_blockers")
         if isinstance(p0_raw, list):
             for item in p0_raw:
                 if not isinstance(item, str):
@@ -466,7 +466,8 @@ def evaluate_results(
             schema_errors.append(f"{rev_name}: p0_blockers must be a list")
             all_p0.append({"reviewer": rev_name, "item": "Malformed non-list p0_blockers field"})
 
-        if r.get("returncode", 0) != 0:
+        if (r.get("returncode", 0) != 0 or not isinstance(p0_raw, list)
+                or any(not isinstance(entry, str) for entry in p0_raw)):
             continue
         raw_total = p.get("total_score")
         if not _is_finite_num(raw_total) or not (0.0 <= float(raw_total) <= 100.0):
@@ -503,13 +504,16 @@ def evaluate_results(
             continue
         vendor = model_vendor if model_vendor != "unknown" else (declared_vendor or "unknown")
 
+        if vendor != "unknown" and vendor == detect_vendor(author_model):
+            schema_errors.append(f"{rev_name}: reviewer shares the author vendor")
+            continue
         model_key = rev_name.strip().lower()
         if model_key in seen_models:
             schema_errors.append(f"{rev_name}: duplicate reviewer ignored")
             continue
         seen_models.add(model_key)
         r["valid"] = True
-        valid_scores.append(float(p["total_score"]))
+        valid_scores.append(float(raw_total))
         factual_scores.append(fact_val)
         valid_reviewers.append({"model": rev_name, "vendor": vendor})
         for item in p1_raw:
@@ -522,7 +526,7 @@ def evaluate_results(
     max_rounds = max(3, int(policy.get("max_rounds", 3)))
     fact_floor = max(22.0, float(policy.get("factual_fidelity_floor", 22.0)))
 
-    mean_score = round(sum(valid_scores) / len(valid_scores), 2) if valid_scores else None
+    mean_score = math.fsum(valid_scores) / len(valid_scores) if valid_scores else None
     min_fact = min(factual_scores) if factual_scores else None
 
     effective_review_mode = review_mode
@@ -625,6 +629,8 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
         history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
         history.append({
             "summary_sha256": _sha256_text(serialized),
+            "prompt_sha256": summary["prompt_sha256"],
+            "author_model": summary["author_model"],
             "scoring_policy_sha256": summary["scoring_policy_sha256"],
             "timestamp": summary["timestamp"],
             "lang": summary["lang"],
@@ -735,6 +741,8 @@ def main() -> int:
     parser.add_argument("--review-mode", default="multi_vendor", choices=["multi_vendor", "single_vendor_fallback"])
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--fallback", action=argparse.BooleanOptionalAction, default=True, help="Pass --fallback to herdr-orch cross-vendor runner (default: enabled)")
+    parser.add_argument("--allow-unverified-first-party", action="store_true",
+                        help="Use a site-authorized first-party exception with allow_any_links profiles")
     parser.add_argument("--allow-missing-fingerprints", action="store_true", help="Allow ingest without prior prompt-fingerprints.json (legacy escape hatch)")
     parser.add_argument("--allow-single-reviewer-pass", action="store_true", help="Allow degraded single-cross-vendor round to pass instead of failing closed with needs_second_vendor")
     parser.add_argument("--ignore-quota-breaker", action="store_true", help="Ignore active workspace vendor quota cooldown breaker")
@@ -752,7 +760,8 @@ def main() -> int:
         return 2
 
     try:
-        report = lint_article(article_dir, state, args.lang)["reports"][0]
+        report = lint_article(article_dir, state, args.lang,
+                              allow_unverified_first_party=args.allow_unverified_first_party)["reports"][0]
     except (OSError, ValueError, KeyError) as exc:
         print(f"PRE_REVIEW_LINT: {exc}", file=sys.stderr)
         return 2
@@ -821,8 +830,14 @@ def main() -> int:
                 return 2
         history = _round_history(article_dir, args.lang)
         prior_attempts, prior_complete = review_round_sets(history)
-        consumed = {digest for row in history if row["round"] != args.round and row.get("panel_complete")
-                    for digest in row.get("report_digests", [])}
+        # Only an unfinished report on identical inputs can be carried into another attempt.
+        consumed = set()
+        for row in history:
+            if (row.get("prompt_sha256") != prompt_sha256 or row.get("author_model") != args.author_model
+                    or row.get("scoring_policy_sha256") != scoring_policy_sha256(state)
+                    or any(row.get(k) != v for k, v in _review_inputs(fingerprints).items())
+                    or (row.get("panel_complete") and row["round"] != args.round)):
+                consumed.update(row.get("report_digests", []))
         prompt_sha256 = _sha256_text(prompt_file.read_text(encoding="utf-8")) if prompt_file.is_file() else ""
         results = []
         for rep_str in args.report:

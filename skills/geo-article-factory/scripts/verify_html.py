@@ -401,7 +401,9 @@ def audit_build_provenance(
             # when referenced raster images exist because their provenance cannot be verified.
             draft_text = draft_path.read_text(encoding="utf-8", errors="replace") if draft_path.is_file() else ""
             legacy_slots = resolve_referenced_assets(article_dir, lang, draft_text)
-            if any(not slot.get("is_svg") for slot in legacy_slots):
+            compiled_photos = any(not str(asset.get("file", "")).lower().endswith(".svg")
+                                  for asset in matched.get("assets", []) if isinstance(asset, dict))
+            if compiled_photos or any(not slot.get("is_svg") for slot in legacy_slots):
                 errors.append(
                     f"BUILD_PROVENANCE_INCOMPLETE ({lang}): legacy dist/build-manifest.json lacks raster_hashes for referenced raster images. Re-run build_html.mjs."
                 )

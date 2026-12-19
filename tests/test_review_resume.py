@@ -433,6 +433,13 @@ class ReviewResumeTest(unittest.TestCase):
         self.assertEqual(out_retry["reused_reviewers"], [])
         self.assertEqual(self.calls().count(REVIEWER_B), before_b + 1)
 
+    def test_scores_below_threshold_are_not_rounded_up(self):
+        for rnd, score in ((1, 84.01), (2, 84.01), (3, 79.01)):
+            self.set_behaviors({REVIEWER_A: {"mode": "success", "score": score},
+                                REVIEWER_B: {"mode": "success", "score": score + 1.97}})
+            result = self.run_panel(rnd)
+            self.assertFalse(result["decision"].startswith("pass_"))
+
     def test_duplicate_reviewer_cannot_inflate_score_or_lower_the_floor(self):
         state_path = self.art / "state.json"
         state = json.loads(state_path.read_bytes())
@@ -448,7 +455,9 @@ class ReviewResumeTest(unittest.TestCase):
         self.assertEqual(self.run_panel(2)["decision"], "revise_p0_or_fact_floor")
         self.set_behaviors({REVIEWER_A: {"mode": "success", "p0": [{"item": "wrong fact"}]},
                             REVIEWER_B: {"mode": "success"}})
-        self.assertEqual(self.run_panel(3)["decision"], "escalate_to_human")
+        malformed = self.run_panel(3)
+        self.assertFalse(malformed["panel_complete"])
+        self.assertGreater(malformed["p0_count"], 0)
 
     def test_quota_breaker_and_distinct_vendor_gates_preserved_on_retry(self) -> None:
         self.set_behaviors({

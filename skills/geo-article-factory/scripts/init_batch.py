@@ -22,6 +22,7 @@ import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from init_article import validate_date  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
@@ -90,7 +91,10 @@ def main() -> int:
     if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
         print(f"ERROR: Invalid batch_id '{batch_id}'. Use a single safe name (letters, digits, '.', '_', '-').", file=sys.stderr)
         return 2
-    dates = [str(it.get("date") or "").strip() for it in items]
+    try:
+        dates = [validate_date(str(it.get("date") or "")) for it in items]
+    except ValueError as exc:
+        parser.error(str(exc))
     unique_dates = {d for d in dates if d}
     link_mode = args.link_mode
     if link_mode == "auto":
@@ -98,9 +102,8 @@ def main() -> int:
 
     # Build expected URLs per article
     article_records: list[dict] = []
-    for it in items:
+    for it, pub_date in zip(items, dates):
         slug = str(it.get("slug") or "").strip().lower()
-        pub_date = str(it.get("date") or "").strip()
         if not slug or not pub_date or not str(it.get("title") or "").strip():
             print(f"ERROR: Each batch item requires 'slug', 'title', and 'date': {it}", file=sys.stderr)
             return 2
