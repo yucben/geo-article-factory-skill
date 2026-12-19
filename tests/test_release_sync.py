@@ -88,6 +88,13 @@ class ReleaseSyncTest(unittest.TestCase):
             reports.append(path)
         for lang in ("zh", "en"):
             self.call(*self.panel, "--lang", lang, "--mode", "prompt-only")
+            if lang == "en":
+                repeated = self.call(*self.panel, "--lang", lang, "--mode", "ingest", "--report", *reports, ok=False)
+                self.assertEqual(json.loads(repeated.stdout)["valid_reviewer_count"], 0)
+                for report in reports:
+                    report.write_text(report.read_text(encoding="utf-8").replace('"p1_improvements": []',
+                                                                             '"p1_improvements": ["English wording"]'),
+                                      encoding="utf-8")
             self.call(*self.panel, "--lang", lang, "--mode", "ingest", "--report", *reports)
         self.call("build_html.mjs", "--article-dir", self.article, "--mode", "dist")
         self.call("verify_html.py", "--article-dir", self.article, "--require-review-gate")

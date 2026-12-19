@@ -129,14 +129,14 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 
 ### Step 1.4: Multi-Vendor Blind Scoring Loop (Target ≥85, Max 3 Rounds, Fallback ≥80)
 1. Run blind review (prompt automatically injects active profile redlines, locked terminology, verified links, referenced figure captions, and extracted `.svg` text while hiding author model and prior scores):
-   - **Universal mode (Tier B/C/D)**:
+   - **Universal mode (Tier B/C/D)**: Record the writing model in `state.json` as `author_model` for workbench reviews or supply it at ingestion. Without this information, only reviewer-to-reviewer independence can be checked.
      ```bash
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
        --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode prompt-only
      # After collecting reviewer replies:
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
        --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode ingest \
-       --report <reviewer1.txt> <reviewer2.txt> [--review-mode multi_vendor|single_vendor_fallback]
+       --author-model <author-model-slug> --report <reviewer1.txt> <reviewer2.txt> [--review-mode multi_vendor|single_vendor_fallback]
      ```
    - **Automated `herdr-orch` mode (Tier A, `--fallback` enabled by default)**:
      ```bash

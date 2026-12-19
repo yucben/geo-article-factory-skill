@@ -229,6 +229,13 @@ class MediaProvenanceTest(unittest.TestCase):
             errors = vh.audit_build_provenance(art, html_path, "zh", state=state)
             self.assertTrue(any("BUILD_PROVENANCE_INCOMPLETE" in e and "raster_hashes" in e for e in errors), errors)
 
+            # A reference-style image is resolved by MarkdownIt but not by the inline regex.
+            ref_text = draft_text.replace("![封面图](./assets/%63over.png '封面图注')", "![封面图][cover]")
+            draft_path.write_text(ref_text + "\n[cover]: assets/cover.png\n", encoding="utf-8")
+            output = self._build(art)["outputs"][0]
+            self.assertIn("assets/cover.png", output["inputs"]["raster_hashes"])
+            self.assertEqual(vh.audit_build_provenance(art, Path(output["file"]), "zh", state=state), [])
+
             # Legacy-compatible SVG-only article (no referenced raster) still validates without raster_hashes.
             draft_path.write_text(
                 "# 媒体溯源门禁测试\n\n"

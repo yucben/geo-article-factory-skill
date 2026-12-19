@@ -1416,7 +1416,9 @@ def make_handler(
                 cmd = [
                     sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
                     "--article-dir", str(d), "--lang", lang, "--round", str(rnd),
-                    "--mode", "ingest", "--review-mode", review_mode, "--report", *rep_paths,
+                    "--mode", "ingest", "--review-mode", review_mode,
+                    "--author-model", str(body.get("author_model") or "unknown-author"),
+                    "--report", *rep_paths,
                 ]
                 proc = run_utf8(cmd)
                 if proc.returncode != 0:

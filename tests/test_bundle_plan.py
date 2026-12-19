@@ -247,6 +247,16 @@ class BundlePlanTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "directory does not match"):
                 epb.export_bundle(ws, ws / "out", allow_unverified=True)
 
+    def test_query_string_is_part_of_target_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            self._make_profile(ws, ["zh"])
+            for slug in ("first", "second"):
+                self._make_article(ws, slug, "2026-12-01", ["zh"],
+                                   state_extra={"expected_urls": {"zh": f"https://bundleco.example/view?slug={slug}"}})
+            result = epb.export_bundle(ws, ws / "out", allow_unverified=True)
+            self.assertEqual(result["count"], 2)
+
     def test_single_language_workspace_draft_ignored_and_duplicates_block(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)

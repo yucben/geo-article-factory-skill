@@ -123,7 +123,16 @@ def _canonical_json_sha256(obj: object) -> str:
 
 
 def _report_parsed_sha256(parsed: dict | None) -> str | None:
-    return _canonical_json_sha256(parsed) if isinstance(parsed, dict) else None
+    if not isinstance(parsed, dict):
+        return None
+    # Older summaries normalized numeric fields to floats, while raw JSON may use integers.
+    data = dict(parsed)
+    if _is_finite_num(data.get("total_score")):
+        data["total_score"] = float(data["total_score"])
+    scores = data.get("scores")
+    if isinstance(scores, dict) and _is_finite_num(scores.get("factual_fidelity")):
+        data["scores"] = {**scores, "factual_fidelity": float(scores["factual_fidelity"])}
+    return _canonical_json_sha256(data)
 
 
 def _review_inputs(fp: dict) -> dict:
@@ -135,6 +144,19 @@ def _round_history(article_dir: Path, lang: str) -> list[dict]:
     rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
     return [row for row in rows if isinstance(row, dict) and row.get("lang", "zh") == lang
             and type(row.get("round")) is int and row["round"] > 0]
+
+
+def _recorded_reports(article_dir: Path, row: dict) -> set[str]:
+    if "report_digests" in row:
+        return set(row["report_digests"])
+    # Legacy rows lack a prompt binding. Retire any identifiable report in their saved summary.
+    folder = f"{row.get('lang', 'zh')}-round-{row['round']}"
+    path = article_dir / "reviews" / folder / "summary.json"
+    if not path.is_file():
+        return set()
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    return {digest for result in summary.get("results", [])
+            if (digest := _report_parsed_sha256(result.get("parsed")))}
 
 
 def _archive_round_attempt(round_dir: Path) -> Path | None:
@@ -457,8 +479,8 @@ def evaluate_results(
         p0_raw = p.get("p0_blockers")
         if isinstance(p0_raw, list):
             for item in p0_raw:
-                if not isinstance(item, str):
-                    schema_errors.append(f"{rev_name}: P0 entries must be strings")
+                if not isinstance(item, str) or not item.strip():
+                    schema_errors.append(f"{rev_name}: P0 entries must be nonempty strings")
                     all_p0.append({"reviewer": rev_name, "item": "Malformed P0 entry"})
                 elif item.strip():
                     all_p0.append({"reviewer": rev_name, "item": item.strip()})
@@ -467,7 +489,7 @@ def evaluate_results(
             all_p0.append({"reviewer": rev_name, "item": "Malformed non-list p0_blockers field"})
 
         if (r.get("returncode", 0) != 0 or not isinstance(p0_raw, list)
-                or any(not isinstance(entry, str) for entry in p0_raw)):
+                or any(not isinstance(entry, str) or not entry.strip() for entry in p0_raw)):
             continue
         raw_total = p.get("total_score")
         if not _is_finite_num(raw_total) or not (0.0 <= float(raw_total) <= 100.0):
@@ -754,6 +776,8 @@ def main() -> int:
 
     article_dir = Path(args.article_dir).expanduser().resolve()
     state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+    if args.author_model == "unknown-author" and state.get("author_model"):
+        args.author_model = str(state["author_model"])
     draft_path = article_dir / f"draft.{args.lang}.md"
     if not draft_path.is_file():
         print(f"ERROR: Draft not found: {draft_path}", file=sys.stderr)
@@ -831,13 +855,15 @@ def main() -> int:
         history = _round_history(article_dir, args.lang)
         prior_attempts, prior_complete = review_round_sets(history)
         # Only an unfinished report on identical inputs can be carried into another attempt.
-        consumed = set()
+        other_lang = "en" if args.lang == "zh" else "zh"
+        consumed = {digest for row in _round_history(article_dir, other_lang)
+                    for digest in _recorded_reports(article_dir, row)}
         for row in history:
             if (row.get("prompt_sha256") != prompt_sha256 or row.get("author_model") != args.author_model
                     or row.get("scoring_policy_sha256") != scoring_policy_sha256(state)
                     or any(row.get(k) != v for k, v in _review_inputs(fingerprints).items())
                     or (row.get("panel_complete") and row["round"] != args.round)):
-                consumed.update(row.get("report_digests", []))
+                consumed.update(_recorded_reports(article_dir, row))
         prompt_sha256 = _sha256_text(prompt_file.read_text(encoding="utf-8")) if prompt_file.is_file() else ""
         results = []
         for rep_str in args.report:

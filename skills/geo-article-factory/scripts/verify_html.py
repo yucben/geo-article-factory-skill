@@ -392,10 +392,26 @@ def audit_build_provenance(
                 errors.append(
                     f"BUILD_PROVENANCE_INCOMPLETE ({lang}): invalid raster_hashes in dist/build-manifest.json. Re-run build_html.mjs."
                 )
-            elif current_raster_hashes != inputs.get("raster_hashes"):
-                errors.append(
-                    f"STALE_HTML_BUILD_RASTER ({lang}): referenced raster image(s) changed since dist HTML was compiled. Re-run build_html.mjs."
-                )
+            else:
+                # MarkdownIt can resolve reference-style images and escaped captions that the
+                # lightweight draft scanner misses. Recheck every file actually encoded.
+                assets = matched.get("assets")
+                if isinstance(assets, list):
+                    root = article_dir.resolve()
+                    current_raster_hashes = {}
+                    for asset in assets:
+                        name = str(asset.get("file", "")).replace("\\", "/")
+                        if name.lower().endswith(".svg"):
+                            continue
+                        path = (root / name).resolve()
+                        if not path.is_relative_to(root) or not path.is_file():
+                            current_raster_hashes[name] = None
+                        else:
+                            current_raster_hashes[name] = sha256_file(path)
+                if current_raster_hashes != inputs["raster_hashes"]:
+                    errors.append(
+                        f"STALE_HTML_BUILD_RASTER ({lang}): referenced raster image(s) changed since dist HTML was compiled. Re-run build_html.mjs."
+                    )
         else:
             # Legacy build manifests (pre-raster_hashes) stay valid for SVG-only articles, but fail closed
             # when referenced raster images exist because their provenance cannot be verified.

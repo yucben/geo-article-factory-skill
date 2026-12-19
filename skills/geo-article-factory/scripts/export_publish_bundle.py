@@ -157,7 +157,7 @@ def publish_groups(articles: list[dict]) -> list[dict]:
 
 
 def _link_key(url: str) -> str:
-    return normalize_url_key(url.split("?", 1)[0])
+    return normalize_url_key(url)
 
 
 def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -> list:
@@ -215,8 +215,13 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
             parser.close()
             lang = item["lang"]
             for href in parser.hrefs:
-                key = _link_key(urljoin(item["expected_url"], href))
+                absolute = urljoin(item["expected_url"], href)
+                key = _link_key(absolute)
                 target = targets.get((site, lang, key))
+                if not target and "?" in absolute:
+                    # Preserve query-based article identities; allow tracking on clean permalinks.
+                    key = _link_key(absolute.split("?", 1)[0])
+                    target = targets.get((site, lang, key))
                 if not target or target == slug:
                     continue
                 dest = (site, target)
