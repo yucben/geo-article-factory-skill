@@ -1145,6 +1145,10 @@ def make_handler(
                     "--languages", languages,
                     "--theme-preset", theme_preset,
                 ]
+                for locale in ("zh", "en"):
+                    template = str(body.get(f"article_url_{locale}") or "").strip()
+                    if template:
+                        cmd.extend([f"--article-url-{locale}", template])
                 if layout in ("single-column", "sidebar-toc"):
                     cmd.extend(["--layout", layout])
                 if site_url:

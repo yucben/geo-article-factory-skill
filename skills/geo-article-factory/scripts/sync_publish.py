@@ -42,6 +42,9 @@ def check_plan(workspace: Path, path: Path) -> dict:
         if sha256_file(safe_resolve_child(path.parent, name)) != item["html_sha256"]:
             raise ValueError(f"Missing or changed exported HTML: {name}")
         url = _validate_http_url(item["expected_url"])
+        if not url:
+            raise ValueError(f"Missing live URL for {name}. Set article_url_template.{item['lang']} "
+                             f"in the {item['site_id']} profile and export again.")
         parsed = urlsplit(url)
         key = publish_url_key(url)
         if not key or not parsed.hostname or parsed.username is not None or key in seen_urls:

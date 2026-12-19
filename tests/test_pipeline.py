@@ -1899,7 +1899,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
             # 4. Quota circuit breaker trips on usage limit and skips subsequent calls to that vendor
             fake_runner = ws / "fake_cross_vendor.py"
-            call_log = ws / "runner_calls.txt"
+            call_log = ws / "runner-calls"
+            call_log.mkdir()
             fake_runner.write_text(
                 "import argparse, pathlib, sys\n"
                 "ap = argparse.ArgumentParser()\n"
@@ -1913,7 +1914,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 "ap.add_argument('--fallback', action='store_true')\n"
                 "ap.add_argument('--timeout')\n"
                 "args = ap.parse_args()\n"
-                f"with open({json.dumps(str(call_log))}, 'a', encoding='utf-8') as f: f.write(args.reviewer_model + '\\n')\n"
+                f"calls = pathlib.Path({json.dumps(str(call_log))})\n"
+                "(calls / pathlib.Path(args.report_out).name).write_text(args.reviewer_model, encoding='utf-8')\n"
                 "if 'gpt' in args.reviewer_model:\n"
                 "    sys.stderr.write(\"ERROR: You've hit your usage limit. Try again later.\\n\")\n"
                 "    raise SystemExit(1)\n"
@@ -1946,7 +1948,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
             self.assertEqual(json.loads(p_h2.stdout)["decision"], "needs_second_vendor")
-            invoked = call_log.read_text(encoding="utf-8").splitlines()
+            invoked = [file.read_text(encoding="utf-8") for file in call_log.iterdir()]
             self.assertEqual(invoked.count("gpt-6.3-astra-high"), 1)
             self.assertEqual(invoked.count("claude-opus-5-5-medium"), 1)
             self.assertEqual(json.loads(p_h2.stdout)["reused_reviewers"], ["claude-opus-5-5-medium"])

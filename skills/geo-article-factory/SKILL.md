@@ -189,6 +189,8 @@ Verifies blind review pass + SHA-256 anti-stale lock, scoped container class, si
 ```bash
 python3 <SKILL_DIR>/scripts/export_publish_bundle.py --workspace . --site <site-id> [--slugs <s1> <s2>]
 ```
+Before the first CMS release, configure `article_url_template` for each language in `profiles/<site>/profile.json` using the site's actual route and `{slug}`. For a new profile, use `init_profile.py --article-url-zh ... --article-url-en ...` or send `article_url_zh` and `article_url_en` to the workbench profile API. Workbench sites created without templates need these values before publication. Existing per-article `expected_urls` take precedence.
+
 Each explicitly selected slug must have every declared language. The manifest retains one `articles` row per HTML file with its SHA-256 digest and adds `publish_groups` in publication order. Actual same-language links determine dependencies. Include unpublished siblings in the selection, or confirm the exact live URLs in the workbench. Resolve date conflicts and circular links before export. Rebuild and re-review any affected content.
 
 Only after explicit user authorization, give the companion `geo-cms-publisher` the manifest, workspace and site guide. It checks the export before upload and runs `scripts/sync_publish.py` after each confirmed group to update the local workbench. This tool only reads local files and records confirmed releases. See the [publisher procedure](../geo-cms-publisher/SKILL.md) for the receipt format.

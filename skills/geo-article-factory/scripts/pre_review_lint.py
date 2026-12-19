@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -29,6 +29,7 @@ from audit_helpers import (  # noqa: E402
     extract_svg_texts,
     resolve_referenced_assets,
     publish_url_key,
+    inspect_markdown,
 )
 from profile_loader import audit_profile_verified_links_hosts, load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
@@ -92,6 +93,7 @@ def lint_language(
     skip_defensive_copy: bool = False,
     state_title: str = "",
     allow_unverified_first_party: bool = False,
+    expected_url: str = "",
 ) -> dict:
     draft_path = article_dir / f"draft.{lang}.md"
     errors: list[str] = []
@@ -187,9 +189,15 @@ def lint_language(
     urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
+    anchors = set()
+    if required_links or forbidden_links:
+        template = (profile.get("article_url_template") or {}).get(lang, "")
+        base = expected_url or template.replace("{slug}", slug) or profile.get("site_url") or ""
+        anchors = {urljoin(base, href) for href in inspect_markdown(draft_text)["hrefs"]
+                   if href and not href.startswith("#")}
     if forbidden_links:
         forbidden_keys = {publish_url_key(u) for u in forbidden_links}
-        hit_forbidden = sorted({u for u in urls if publish_url_key(u) in forbidden_keys})
+        hit_forbidden = sorted({u for u in anchors if publish_url_key(u) in forbidden_keys})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
@@ -223,7 +231,7 @@ def lint_language(
                 errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
 
     # Required sibling links (for batch interlinking)
-    url_set = {publish_url_key(u) for u in urls}
+    url_set = {publish_url_key(u) for u in anchors}
     missing_req = [u for u in required_links if publish_url_key(u) not in url_set]
     if missing_req:
         errors.append(f"Missing required cluster sibling link(s): {missing_req}")
@@ -282,6 +290,7 @@ def lint_article(article_dir: Path, state: dict, lang: str = "", *, profile_path
             cluster_links_path=cluster_path,
             skip_defensive_copy=skip_defensive_copy,
             state_title=str(state_titles.get(lang) or ""),
+            expected_url=(state.get("expected_urls") or {}).get(lang, ""),
             allow_unverified_first_party=allow_unverified_first_party,
         )
         for lang in langs

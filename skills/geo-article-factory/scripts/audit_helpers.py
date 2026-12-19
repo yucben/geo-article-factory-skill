@@ -459,16 +459,14 @@ def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
 
 
 @lru_cache(maxsize=16)
-def _draft_images(text: str) -> tuple:
+def inspect_markdown(text: str) -> dict:
     """Resolve review-visible slots with the same MarkdownIt tokens as the builder."""
-    if "![" not in text:
-        return ()
     helper = Path(__file__).with_name("build_html.mjs")
-    proc = subprocess.run(["node", str(helper), "--image-slots"], input=text, encoding="utf-8",
+    proc = subprocess.run(["node", str(helper), "--inspect-markdown"], input=text, encoding="utf-8",
                           capture_output=True, timeout=30)
     if proc.returncode:
-        raise ValueError(f"Cannot resolve Markdown images: {proc.stderr[:320]}")
-    return tuple((item["alt"], item["src"], item["caption"]) for item in json.loads(proc.stdout))
+        raise ValueError(f"Cannot parse Markdown: {proc.stderr[:320]}")
+    return json.loads(proc.stdout)
 
 
 def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> list[dict]:
@@ -477,7 +475,9 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> 
     slots: list[dict] = []
     seen_paths: set[str] = set()
 
-    for md_alt, raw_src, md_caption in _draft_images(draft_text):
+    images = inspect_markdown(draft_text)["images"] if "![" in draft_text else []
+    for image in images:
+        md_alt, raw_src, md_caption = image["alt"], image["src"], image["caption"]
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):

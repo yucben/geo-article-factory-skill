@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "skills" / "geo-article-factory" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+from pre_review_lint import lint_language  # noqa: E402
 import export_publish_bundle as epb  # noqa: E402
 from audit_helpers import sha256_file  # noqa: E402
 
@@ -245,6 +246,26 @@ class BundlePlanTest(unittest.TestCase):
                 epb.export_bundle(ws, ws / "out", allow_unverified=True)
             parent.rename(parent.with_name("other-directory"))
             with self.assertRaisesRegex(ValueError, "directory does not match"):
+                epb.export_bundle(ws, ws / "out", allow_unverified=True)
+
+    def test_required_links_need_real_anchors_in_draft_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            self._make_profile(ws, ["zh"])
+            base = "https://bundleco.example/view?slug="
+            cluster = ws / "links.json"
+            cluster.write_text(json.dumps({"required_by_slug": {"second": {"zh": [base + "first"]}}}), encoding="utf-8")
+            profile = epb.load_profile(self.site, workspace=ws)
+            article = self._make_article(ws, "second", "2026-12-02", ["zh"],
+                                         state_extra={"cluster_links_path": str(cluster)})
+            draft = article / "draft.zh.md"
+            def check(text):
+                draft.write_text(text, encoding="utf-8")
+                return lint_language(article, profile, "second", "zh", str(cluster), skip_defensive_copy=True,
+                                     expected_url=base + "second")["errors"]
+            self.assertIn("Missing required", str(check(base + "first")))
+            self.assertEqual(check("[First](?slug=first)"), [])
+            with self.assertRaisesRegex(ValueError, "MISSING_REQUIRED_LINK"):
                 epb.export_bundle(ws, ws / "out", allow_unverified=True)
 
     def test_query_string_is_part_of_target_identity(self):

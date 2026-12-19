@@ -17,6 +17,7 @@ from urllib.parse import urljoin
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import publish_url_key, sha256_file  # noqa: E402
+from pre_review_lint import _load_cluster_config  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
@@ -210,6 +211,16 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
             parser.feed(path.read_text(encoding="utf-8"))
             parser.close()
             lang = item["lang"]
+            cluster = states[source].get("cluster_links_path")
+            if cluster:
+                _, required, forbidden = _load_cluster_config(str(workspace / cluster), slug, lang)
+                linked = {publish_url_key(urljoin(item["expected_url"], h)) for h in parser.hrefs}
+                for url in required:
+                    if publish_url_key(url) not in linked:
+                        raise ValueError(f"MISSING_REQUIRED_LINK: {slug} ({lang}) needs {url}")
+                for url in forbidden:
+                    if publish_url_key(url) in linked:
+                        raise ValueError(f"FORBIDDEN_LINK: {slug} ({lang}) links to {url}")
             for href in parser.hrefs:
                 absolute = urljoin(item["expected_url"], href)
                 key = publish_url_key(absolute)

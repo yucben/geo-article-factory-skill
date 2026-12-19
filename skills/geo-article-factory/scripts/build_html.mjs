@@ -722,10 +722,13 @@ ${css}
 }
 
 async function main() {
-  if (process.argv[2] === '--image-slots') {
-    const { bodyMd } = extractSpecialBlocks(stripLeadingH1(fs.readFileSync(0, 'utf8')));
+  if (process.argv[2] === '--inspect-markdown') {
+    const raw = stripLeadingH1(fs.readFileSync(0, 'utf8'));
+    const { bodyMd } = extractSpecialBlocks(raw);
     const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
-    console.log(JSON.stringify(extractImageSlots(md.parse(bodyMd, {}))));
+    const hrefs = md.parse(raw, {}).flatMap(token => token.children || [])
+      .filter(token => token.type === 'link_open').map(token => token.attrGet('href'));
+    console.log(JSON.stringify({ images: extractImageSlots(md.parse(bodyMd, {})), hrefs }));
     return;
   }
   const args = parseArgs(process.argv);
