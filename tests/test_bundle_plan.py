@@ -254,8 +254,10 @@ class BundlePlanTest(unittest.TestCase):
             for slug in ("first", "second"):
                 self._make_article(ws, slug, "2026-12-01", ["zh"],
                                    state_extra={"expected_urls": {"zh": f"https://bundleco.example/view?slug={slug}"}})
+            html = ws / "articles/first/dist/first-zh.html"
+            html.write_text('<a href="/view?utm_source=x&amp;slug=second">second</a>', encoding="utf-8")
             result = epb.export_bundle(ws, ws / "out", allow_unverified=True)
-            self.assertEqual(result["count"], 2)
+            self.assertEqual([g["slug"] for g in result["publish_groups"]], ["second", "first"])
 
     def test_single_language_workspace_draft_ignored_and_duplicates_block(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

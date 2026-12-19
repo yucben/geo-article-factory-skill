@@ -151,12 +151,20 @@ def _recorded_reports(article_dir: Path, row: dict) -> set[str]:
         return set(row["report_digests"])
     # Legacy rows lack a prompt binding. Retire any identifiable report in their saved summary.
     folder = f"{row.get('lang', 'zh')}-round-{row['round']}"
-    path = article_dir / "reviews" / folder / "summary.json"
-    if not path.is_file():
-        return set()
-    summary = json.loads(path.read_text(encoding="utf-8"))
-    return {digest for result in summary.get("results", [])
-            if (digest := _report_parsed_sha256(result.get("parsed")))}
+    root = article_dir / "reviews" / folder
+    paths = [root / "summary.json", *sorted((root / "attempts").glob("attempt-*/summary.json"))]
+    retired = set()
+    for path in paths:
+        if not path.is_file():
+            continue
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        if "input_fingerprints" in summary:
+            continue  # A newer attempt has its own report_digests row.
+        for result in summary.get("results", []):
+            digest = _report_parsed_sha256(result.get("parsed"))
+            if digest:
+                retired.add(digest)
+    return retired
 
 
 def _archive_round_attempt(round_dir: Path) -> Path | None:

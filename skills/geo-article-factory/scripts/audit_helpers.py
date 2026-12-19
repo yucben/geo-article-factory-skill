@@ -2,13 +2,15 @@
 """Shared deterministic audit helpers for draft/SVG hashing, SVG text extraction, and caption collection."""
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import xml.etree.ElementTree as ET
 
-from urllib.parse import unquote, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit
 
 MD_IMAGE_RE = re.compile(r"""!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\)""")
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
@@ -177,6 +179,17 @@ def normalize_url_key(url: str) -> str:
     path = raw_path if raw_path == "/" else (raw_path.rstrip("/") or "/")
     query_s = f"?{query}" if query else ""
     return f"{canon_host}{port_s}{path}{query_s}"
+
+
+def publish_url_key(url: str) -> str:
+    """Keep query-based routing while ignoring common tracking parameters."""
+    key = normalize_url_key(url)
+    path, _, query = key.partition("?")
+    if not query:
+        return path
+    fields = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True)
+              if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid", "msclkid"}]
+    return path + ("?" + urlencode(sorted(fields)) if fields else "")
 
 
 def _strict_redirect_key(url: str) -> str:
@@ -445,16 +458,28 @@ def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
     return None
 
 
+@lru_cache(maxsize=16)
+def _draft_images(text: str) -> tuple:
+    """Use the builder for reference definitions, escaped quotes and complex image syntax."""
+    inline = list(MD_IMAGE_RE.finditer(text))
+    if len(inline) == text.count("![") and not ("![" in text and "\\" in text):
+        return tuple(((m[1] or "").strip(), unquote((m[2] or m[3] or "").strip()),
+                      (m[4] or m[5] or m[6] or "").strip()) for m in inline)
+    helper = Path(__file__).with_name("build_html.mjs")
+    proc = subprocess.run(["node", str(helper), "--image-slots"], input=text, encoding="utf-8",
+                          capture_output=True, timeout=30)
+    if proc.returncode:
+        raise ValueError(f"Cannot resolve Markdown images: {proc.stderr[:320]}")
+    return tuple((item["alt"], item["src"], item["caption"]) for item in json.loads(proc.stdout))
+
+
 def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> list[dict]:
     """Return ordered list of visual slots referenced by draft.<lang>.md, resolved for lang."""
     manifest = load_manifest(article_dir)
     slots: list[dict] = []
     seen_paths: set[str] = set()
 
-    for m in MD_IMAGE_RE.finditer(draft_text):
-        md_alt = (m.group(1) or "").strip()
-        raw_src = unquote((m.group(2) or m.group(3) or "").strip())
-        md_caption = (m.group(4) or m.group(5) or m.group(6) or "").strip()
+    for md_alt, raw_src, md_caption in _draft_images(draft_text):
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):

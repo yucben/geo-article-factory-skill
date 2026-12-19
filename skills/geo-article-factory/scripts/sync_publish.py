@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from urllib.parse import urlsplit
 
-from audit_helpers import sha256_file
+from audit_helpers import publish_url_key, sha256_file
 from export_publish_bundle import build_publish_manifest_entries, publish_groups
 from workbench import SLUG_RE, _article_write_lock, safe_resolve_child
 from workbench_planner import _validate_http_url, update_article_publish_state
@@ -43,9 +43,10 @@ def check_plan(workspace: Path, path: Path) -> dict:
             raise ValueError(f"Missing or changed exported HTML: {name}")
         url = _validate_http_url(item["expected_url"])
         parsed = urlsplit(url)
-        if not parsed.hostname or parsed.username is not None or url in seen_urls:
+        key = publish_url_key(url)
+        if not key or not parsed.hostname or parsed.username is not None or key in seen_urls:
             raise ValueError(f"Invalid or duplicate live URL for {name}.")
-        seen_urls.add(url)
+        seen_urls.add(key)
     groups = publish_groups(articles)
     if groups != manifest.get("publish_groups"):
         raise ValueError("Publish groups do not match the article manifest.")

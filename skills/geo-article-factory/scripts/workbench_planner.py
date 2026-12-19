@@ -34,7 +34,7 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
-from audit_helpers import is_first_party_url, sha256_file
+from audit_helpers import is_first_party_url, publish_url_key, sha256_file
 from export_publish_bundle import _check_verified_and_fresh, article_profile_path, resolve_expected_url
 from profile_loader import list_profiles, load_profile
 from runtime_env import run_utf8, utf8_env
@@ -1105,8 +1105,9 @@ def update_article_publish_state(article_dir: Path, payload: dict, *, confirmati
         profile = load_profile(state.get("site") or state.get("profile_id"), workspace=article_dir.parent.parent,
                                profile_path=article_profile_path(state))
     langs = state.get("languages", profile.get("languages", list(live_urls)))
+    url_keys = {publish_url_key(url) for url in live_urls.values()}
     computed_slug_verified = bool(slug and langs and set(live_urls) == set(langs)
-                                  and len(set(live_urls.values())) == len(langs))
+                                  and "" not in url_keys and len(url_keys) == len(langs))
     if computed_slug_verified:
         for lang, url in live_urls.items():
             parsed = urllib.parse.urlsplit(url)

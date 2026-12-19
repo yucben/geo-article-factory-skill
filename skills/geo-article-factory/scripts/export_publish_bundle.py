@@ -16,7 +16,7 @@ from urllib.parse import urljoin
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from audit_helpers import normalize_url_key, sha256_file  # noqa: E402
+from audit_helpers import publish_url_key, sha256_file  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
@@ -156,10 +156,6 @@ def publish_groups(articles: list[dict]) -> list[dict]:
     return groups
 
 
-def _link_key(url: str) -> str:
-    return normalize_url_key(url)
-
-
 def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -> list:
     """Order by date, breaking ties with actual links between language peers."""
     targets = {}
@@ -167,7 +163,7 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
     seen_clusters = set()
 
     def register(site, slug, lang, url):
-        key = (site, lang, _link_key(url))
+        key = (site, lang, publish_url_key(url))
         if key[-1] and targets.setdefault(key, slug) != slug:
             raise ValueError(f"Ambiguous publication URL: {url}")
 
@@ -216,22 +212,18 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
             lang = item["lang"]
             for href in parser.hrefs:
                 absolute = urljoin(item["expected_url"], href)
-                key = _link_key(absolute)
+                key = publish_url_key(absolute)
                 target = targets.get((site, lang, key))
-                if not target and "?" in absolute:
-                    # Preserve query-based article identities; allow tracking on clean permalinks.
-                    key = _link_key(absolute.split("?", 1)[0])
-                    target = targets.get((site, lang, key))
                 if not target or target == slug:
                     continue
                 dest = (site, target)
                 if dest not in groups:
                     pub = states.get(dest, {}).get("publish") or {}
                     live = (pub.get("live_urls") or {}).get(lang, "")
-                    if pub.get("status") != "published" or _link_key(live) != key:
+                    if pub.get("status") != "published" or publish_url_key(live) != key:
                         raise ValueError(f"UNCONFIRMED_LIVE_TARGET: {slug} ({lang}) links to {target}. "
                                          "Include that article or confirm its live URL.")
-                elif not any(row["lang"] == lang and _link_key(row["expected_url"]) == key
+                elif not any(row["lang"] == lang and publish_url_key(row["expected_url"]) == key
                              for _, _, row in groups[dest]):
                     raise ValueError(f"MISSING_LINK_TARGET: {slug} ({lang}) links to unavailable {href}")
                 elif dates[dest] > dates[source]:

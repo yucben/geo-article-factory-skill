@@ -236,6 +236,12 @@ class MediaProvenanceTest(unittest.TestCase):
             self.assertIn("assets/cover.png", output["inputs"]["raster_hashes"])
             self.assertEqual(vh.audit_build_provenance(art, Path(output["file"]), "zh", state=state), [])
 
+            before = ah.compute_review_fingerprints(art, "zh", draft_path)
+            manifest["images"][0]["caption_zh"] = "新版中文图注"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            after = ah.compute_review_fingerprints(art, "zh", draft_path)
+            self.assertNotEqual(before["review_manifest_sha256"], after["review_manifest_sha256"])
+
             # Legacy-compatible SVG-only article (no referenced raster) still validates without raster_hashes.
             draft_path.write_text(
                 "# 媒体溯源门禁测试\n\n"

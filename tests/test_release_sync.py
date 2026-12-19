@@ -69,11 +69,26 @@ class ReleaseSyncTest(unittest.TestCase):
         ingest = [*self.panel, "--mode", "ingest"]
         single = self.call(*ingest, "--report", first)
         self.assertEqual(json.loads(single.stdout)["decision"], "needs_second_vendor")
+        # Simulate a pre-upgrade partial review, before history contained report digests.
+        history = self.article / "reviews/score-history.json"
+        summary = self.article / "reviews/zh-round-1/summary.json"
+        row = json.loads(history.read_bytes())[0]
+        row.pop("report_digests")
+        history.write_text(json.dumps([row]), encoding="utf-8")
+        saved = json.loads(summary.read_bytes())
+        saved.pop("input_fingerprints")
+        summary.write_text(json.dumps(saved), encoding="utf-8")
         draft.write_text(draft.read_text(encoding="utf-8") + "\nRevision.\n", encoding="utf-8")
         self.call(*self.panel, "--mode", "prompt-only")
         stale = self.call(*ingest, "--report", first, second)
         self.assertEqual(json.loads(stale.stdout)["decision"], "needs_second_vendor")
+        # The retired first seat remains unavailable after the round summary is overwritten.
+        again = self.call(*ingest, "--report", first, second)
+        self.assertEqual(json.loads(again.stdout)["decision"], "needs_second_vendor")
         save(first, 91)
+        fresh = self.call(*ingest, "--report", first, second)
+        self.assertEqual(json.loads(fresh.stdout)["decision"], "pass_target_85")
+        save(first, 92)
         save(second, 96)
         same_author = self.call(*ingest, "--author-model", "gpt-6", "--report", first, second)
         self.assertEqual(json.loads(same_author.stdout)["decision"], "needs_second_vendor")
@@ -122,6 +137,11 @@ class ReleaseSyncTest(unittest.TestCase):
         self.assertIn("STALE_SCORING_POLICY", self.call(*cli, ok=False).stderr)
         state.write_bytes(before)
         urls = {item["lang"]: item["expected_url"] for item in rows}
+        equivalents = {"en": urls["en"], "zh": urls["en"].replace(".com/", ".COM:443/")}
+        state.write_text(json.dumps({**json.loads(before), "expected_urls": equivalents}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            update_article_publish_state(self.article, dict(status="published", live_urls=equivalents))
+        state.write_bytes(before)
         receipt = dict(slug=self.slug, site_id="huaxia", manifest_sha256=preflight["manifest_sha256"],
                        live_urls=urls, confirmed_release_id="release-1", status="published",
                        published_at="2026-12-19T14:15:16+08:00")
