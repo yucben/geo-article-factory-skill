@@ -407,6 +407,7 @@ async function encodeImageToWebp(filePath, tier, maxEdgeCap = 2000) {
   const outMeta = await sharp(outBuf).metadata();
   const b64 = outBuf.toString('base64');
   return {
+    inputSha256: crypto.createHash('sha256').update(rawBuf).digest('hex'),
     buffer: outBuf,
     dataUri: `data:image/webp;base64,${b64}`,
     width: outMeta.width,
@@ -468,6 +469,36 @@ function renderCtaHtml(ctaMd, mdParser) {
   return `<section class="gf-cta">\n${innerHtml}\n${actionsHtml}\n</section>`;
 }
 
+function extractImageSlots(tokens) {
+  const imageSlots = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (
+      tokens[i].type === 'paragraph_open' &&
+      tokens[i + 1]?.type === 'inline' &&
+      tokens[i + 1].children?.length === 1 &&
+      tokens[i + 1].children[0].type === 'image' &&
+      tokens[i + 2]?.type === 'paragraph_close'
+    ) {
+      const imgTok = tokens[i + 1].children[0];
+      const rawSrc = imgTok.attrGet('src') || '';
+      let src = rawSrc;
+      try {
+        src = decodeURIComponent(rawSrc);
+      } catch {}
+      const alt = imgTok.content || '';
+      const caption = imgTok.attrGet('title') || '';
+      const slotIndex = imageSlots.length;
+      imageSlots.push({ src, alt, caption, slotIndex });
+      tokens[i].hidden = true;
+      tokens[i + 1].children = [];
+      tokens[i + 1].content = `@@IMG_SLOT_${slotIndex}@@`;
+      tokens[i + 1].type = 'html_block';
+      tokens[i + 2].hidden = true;
+    }
+  }
+  return imageSlots;
+}
+
 async function compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode, tier, outDir }) {
   const wrapClass = profile.theme.container_class;
   const draftPath = path.join(articleDir, `draft.${lang}.md`);
@@ -478,6 +509,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   const draftShaSnapshot = sha256Text(rawMd);
   const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
   const svgHashesSnapshot = {};
+  const rasterHashesSnapshot = {};
   const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
@@ -510,32 +542,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   md.renderer.rules.table_open = (t, idx, opt, env, self) => `<div class="gf-table-wrap">${defaultTableOpen(t, idx, opt, env, self)}`;
   md.renderer.rules.table_close = (t, idx, opt, env, self) => `${defaultTableClose(t, idx, opt, env, self)}</div>`;
 
-  const imageSlots = [];
-  for (let i = 0; i < tokens.length; i++) {
-    if (
-      tokens[i].type === 'paragraph_open' &&
-      tokens[i + 1]?.type === 'inline' &&
-      tokens[i + 1].children?.length === 1 &&
-      tokens[i + 1].children[0].type === 'image' &&
-      tokens[i + 2]?.type === 'paragraph_close'
-    ) {
-      const imgTok = tokens[i + 1].children[0];
-      const rawSrc = imgTok.attrGet('src') || '';
-      let src = rawSrc;
-      try {
-        src = decodeURIComponent(rawSrc);
-      } catch {}
-      const alt = imgTok.content || '';
-      const caption = imgTok.attrGet('title') || '';
-      const slotIndex = imageSlots.length;
-      imageSlots.push({ src, alt, caption, slotIndex });
-      tokens[i].hidden = true;
-      tokens[i + 1].children = [];
-      tokens[i + 1].content = `@@IMG_SLOT_${slotIndex}@@`;
-      tokens[i + 1].type = 'html_block';
-      tokens[i + 2].hidden = true;
-    }
-  }
+  const imageSlots = extractImageSlots(tokens);
 
   md.renderer.rules.html_block = (t, idx) => {
     const content = t[idx].content;
@@ -560,11 +567,13 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
 
     let replacementHtml = '';
     if (fs.existsSync(fullPath)) {
-      if (path.extname(fullPath).toLowerCase() === '.svg') {
-        const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
-        svgHashesSnapshot[normalizedRel] = sha256File(fullPath);
-      }
+      const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
       const encoded = await encodeImageToWebp(fullPath, tier, maxEdgeCap);
+      const hashes = encoded.wasSvg ? svgHashesSnapshot : rasterHashesSnapshot;
+      if (hashes[normalizedRel] && hashes[normalizedRel] !== encoded.inputSha256) {
+        throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): ${normalizedRel}`);
+      }
+      hashes[normalizedRel] = encoded.inputSha256;
       assetStats.push({
         slot: slot.slotIndex,
         file: path.relative(articleDir, fullPath),
@@ -703,6 +712,7 @@ ${css}
       draft_sha256: draftShaSnapshot,
       manifest_sha256: manifestShaSnapshot,
       svg_hashes: svgHashesSnapshot,
+      raster_hashes: rasterHashesSnapshot,
       title,
       explicit_meta_description: explicitMetaDescription,
       publish_date: pubDate,
@@ -712,6 +722,15 @@ ${css}
 }
 
 async function main() {
+  if (process.argv[2] === '--inspect-markdown') {
+    const raw = stripLeadingH1(fs.readFileSync(0, 'utf8'));
+    const { bodyMd } = extractSpecialBlocks(raw);
+    const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    const hrefs = md.parse(raw, {}).flatMap(token => token.children || [])
+      .filter(token => token.type === 'link_open').map(token => token.attrGet('href'));
+    console.log(JSON.stringify({ images: extractImageSlots(md.parse(bodyMd, {})), hrefs }));
+    return;
+  }
   const args = parseArgs(process.argv);
   const articleDir = fs.realpathSync(path.resolve(args.articleDir));
   const state = JSON.parse(fs.readFileSync(path.join(articleDir, 'state.json'), 'utf8'));

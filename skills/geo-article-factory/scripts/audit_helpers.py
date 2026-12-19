@@ -2,15 +2,17 @@
 """Shared deterministic audit helpers for draft/SVG hashing, SVG text extraction, and caption collection."""
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import xml.etree.ElementTree as ET
 
-from urllib.parse import unquote, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit
 
-MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
+MD_IMAGE_RE = re.compile(r"""!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\)""")
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
 MD_REF_DEF_RE = re.compile(r'^\s*\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))', re.M)
 MD_FENCED_CODE_RE = re.compile(r'(?m)^```[^\n]*\n[\s\S]*?^```\s*$')
@@ -177,6 +179,17 @@ def normalize_url_key(url: str) -> str:
     path = raw_path if raw_path == "/" else (raw_path.rstrip("/") or "/")
     query_s = f"?{query}" if query else ""
     return f"{canon_host}{port_s}{path}{query_s}"
+
+
+def publish_url_key(url: str) -> str:
+    """Keep query-based routing while ignoring common tracking parameters."""
+    key = normalize_url_key(url)
+    path, _, query = key.partition("?")
+    if not query:
+        return path
+    fields = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True)
+              if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid", "msclkid"}]
+    return path + ("?" + urlencode(sorted(fields)) if fields else "")
 
 
 def _strict_redirect_key(url: str) -> str:
@@ -445,16 +458,26 @@ def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
     return None
 
 
+@lru_cache(maxsize=16)
+def inspect_markdown(text: str) -> dict:
+    """Resolve review-visible slots with the same MarkdownIt tokens as the builder."""
+    helper = Path(__file__).with_name("build_html.mjs")
+    proc = subprocess.run(["node", str(helper), "--inspect-markdown"], input=text, encoding="utf-8",
+                          capture_output=True, timeout=30)
+    if proc.returncode:
+        raise ValueError(f"Cannot parse Markdown: {proc.stderr[:320]}")
+    return json.loads(proc.stdout)
+
+
 def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> list[dict]:
     """Return ordered list of visual slots referenced by draft.<lang>.md, resolved for lang."""
     manifest = load_manifest(article_dir)
     slots: list[dict] = []
     seen_paths: set[str] = set()
 
-    for m in MD_IMAGE_RE.finditer(draft_text):
-        md_alt = (m.group(1) or "").strip()
-        raw_src = (m.group(2) or m.group(3) or "").strip()
-        md_caption = (m.group(4) or "").strip()
+    images = inspect_markdown(draft_text)["images"] if "![" in draft_text else []
+    for image in images:
+        md_alt, raw_src, md_caption = image["alt"], image["src"], image["caption"]
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):
@@ -520,23 +543,85 @@ def extract_svg_texts(svg_path: Path) -> list[str]:
     return texts
 
 
+FAILED_PANEL_DECISIONS = {
+    "review_failed_no_valid_json",
+    "review_failed_same_vendor",
+    "review_failed_unverified_vendor",
+    "needs_second_vendor",
+}
+
+
+def review_round_sets(history: list[dict]) -> tuple[set[int], set[int]]:
+    latest = {row["round"]: row for row in history
+              if type(row.get("round")) is int and row["round"] > 0}
+    complete = {
+        n for n, row in latest.items()
+        if row.get("review_mode", "multi_vendor") == "multi_vendor"
+        and row.get("panel_complete") is True
+        and len(set(row.get("report_digests") or [])) >= 2
+        and type(row.get("valid_reviewer_count")) is int and row["valid_reviewer_count"] >= 2
+        and row.get("decision") and row["decision"] not in FAILED_PANEL_DECISIONS
+    }
+    return set(latest), complete
+
+
+def scoring_policy_sha256(state: dict) -> str:
+    policy = state.get("scoring_policy") or {}
+    canonical = json.dumps(policy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _compute_media_hashes(article_dir: Path, slots: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (svg_hashes, raster_hashes) keyed by resolved slot rel_path for existing referenced files."""
+    svg_hashes: dict[str, str] = {}
+    raster_hashes: dict[str, str] = {}
+    for slot in slots:
+        fp = slot["full_path"].resolve()
+        if not fp.is_file() or not fp.is_relative_to(article_dir.resolve()):
+            continue
+        h = sha256_file(fp)
+        if not h:
+            continue
+        if slot["is_svg"]:
+            svg_hashes[slot["rel_path"]] = h
+        else:
+            raster_hashes[fp.relative_to(article_dir.resolve()).as_posix()] = h
+    return svg_hashes, raster_hashes
+
+
+def _effective_review_manifest_sha256(slots: list[dict]) -> str:
+    """Hash only the effective language-specific review-visible manifest fields per referenced slot."""
+    effective = [
+        {
+            "id": str(slot.get("id") or ""),
+            "alt": str(slot.get("alt") or ""),
+            "caption": str(slot.get("caption") or ""),
+            "rel_path": str(slot.get("rel_path") or ""),
+        }
+        for slot in slots
+    ]
+    canonical = json.dumps(effective, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def compute_review_fingerprints(article_dir: Path, lang: str, draft_path: Path) -> dict:
-    """Compute SHA-256 fingerprints of draft.<lang>.md, referenced SVGs, and manifest.json."""
+    """Compute SHA-256 fingerprints of draft.<lang>.md, referenced assets, and manifest.json.
+
+    ``manifest_sha256`` remains the raw manifest.json hash for legacy review gates.
+    ``review_manifest_sha256`` hashes only effective language-specific referenced review content
+    (id, alt, caption, rel_path), ignoring unrelated fields and other-language metadata.
+    """
     draft_sha = sha256_file(draft_path)
     draft_text = draft_path.read_text(encoding="utf-8", errors="replace") if draft_path.is_file() else ""
     slots = resolve_referenced_assets(article_dir, lang, draft_text)
-    svg_hashes: dict[str, str] = {}
-    for slot in slots:
-        fp: Path = slot["full_path"]
-        if slot["is_svg"] and fp.is_file():
-            h = sha256_file(fp)
-            if h:
-                svg_hashes[slot["rel_path"]] = h
+    svg_hashes, raster_hashes = _compute_media_hashes(article_dir, slots)
     manifest_sha = sha256_file(article_dir / "assets" / "manifest.json")
     return {
         "draft_sha256": draft_sha,
         "svg_hashes": svg_hashes,
+        "raster_hashes": raster_hashes,
         "manifest_sha256": manifest_sha,
+        "review_manifest_sha256": _effective_review_manifest_sha256(slots),
     }
 
 

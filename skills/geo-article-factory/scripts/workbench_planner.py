@@ -34,8 +34,8 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
-from audit_helpers import sha256_file
-from export_publish_bundle import _check_verified_and_fresh
+from audit_helpers import is_first_party_url, publish_url_key, sha256_file
+from export_publish_bundle import _check_verified_and_fresh, article_profile_path, resolve_expected_url
 from profile_loader import list_profiles, load_profile
 from runtime_env import run_utf8, utf8_env
 
@@ -1065,7 +1065,7 @@ def _validate_http_url(url: str) -> str:
     return u
 
 
-def update_article_publish_state(article_dir: Path, payload: dict) -> dict:
+def update_article_publish_state(article_dir: Path, payload: dict, *, confirmation: dict | None = None) -> dict:
     """Safely record publishing status, locked live URLs, and notes in state.json['publish']."""
     state_path = article_dir / "state.json"
     state = read_json_if_exists(state_path, None)
@@ -1100,13 +1100,32 @@ def update_article_publish_state(article_dir: Path, payload: dict) -> dict:
         pub_at = ""
 
     slug = str(state.get("slug") or article_dir.name).strip().lower()
-    computed_slug_verified = False
-    if slug and live_urls:
-        for raw_u in live_urls.values():
-            segs = [s.lower() for s in urllib.parse.urlparse(raw_u).path.strip("/").split("/") if s]
-            if slug in segs:
-                computed_slug_verified = True
+    profile = {}
+    if status == "published":
+        profile = load_profile(state.get("site") or state.get("profile_id"), workspace=article_dir.parent.parent,
+                               profile_path=article_profile_path(state))
+    langs = state.get("languages", profile.get("languages", list(live_urls)))
+    url_keys = {publish_url_key(url) for url in live_urls.values()}
+    computed_slug_verified = bool(slug and langs and set(live_urls) == set(langs)
+                                  and "" not in url_keys and len(url_keys) == len(langs))
+    if computed_slug_verified:
+        for lang, url in live_urls.items():
+            parsed = urllib.parse.urlsplit(url)
+            expected = resolve_expected_url(state, profile, slug, lang)
+            if (not parsed.hostname or parsed.username is not None
+                    or (not expected and slug not in parsed.path.strip("/").lower().split("/"))
+                    or (expected and expected != url)
+                    or (not expected and profile.get("site_url") and not is_first_party_url(url, profile["site_url"]))):
+                computed_slug_verified = False
                 break
+    if status == "published" and not computed_slug_verified:
+        raise ValueError("Check the live URL for every article language and the locked slug.")
+
+    # A manual change to the recorded release invalidates any prior CMS confirmation.
+    if status != existing.get("status") or live_urls != existing.get("live_urls") or pub_at != existing.get("published_at"):
+        existing.pop("confirmation", None)
+    if confirmation is not None:
+        existing["confirmation"] = confirmation
 
     state["publish"] = {
         **existing,

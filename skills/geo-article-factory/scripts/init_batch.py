@@ -4,11 +4,11 @@
 Link modes:
   - auto (default): selects 'same_day_mesh' when all articles share one publish date,
     or 'staggered_dag' when dates span multiple days (forbidding links to future unpublished posts).
-  - same_day_mesh: all batch siblings are allowed & mutually recommended (ideal for same-day cluster publish).
+  - same_day_mesh: allow same-day siblings, recommend earlier entries for sequential release.
   - staggered_dag: each article may only link to siblings with date <= its own publish date.
 
 Sibling links are soft recommendations by default (articles may link freely to live site pages/products/older guides);
-pass --strict-siblings only when every sibling link should be enforced as mandatory.
+pass --strict-siblings to require all recommended earlier links.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from init_article import validate_date  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
@@ -90,7 +91,10 @@ def main() -> int:
     if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
         print(f"ERROR: Invalid batch_id '{batch_id}'. Use a single safe name (letters, digits, '.', '_', '-').", file=sys.stderr)
         return 2
-    dates = [str(it.get("date") or "").strip() for it in items]
+    try:
+        dates = [validate_date(str(it.get("date") or "")) for it in items]
+    except ValueError as exc:
+        parser.error(str(exc))
     unique_dates = {d for d in dates if d}
     link_mode = args.link_mode
     if link_mode == "auto":
@@ -98,9 +102,8 @@ def main() -> int:
 
     # Build expected URLs per article
     article_records: list[dict] = []
-    for it in items:
+    for it, pub_date in zip(items, dates):
         slug = str(it.get("slug") or "").strip().lower()
-        pub_date = str(it.get("date") or "").strip()
         if not slug or not pub_date or not str(it.get("title") or "").strip():
             print(f"ERROR: Each batch item requires 'slug', 'title', and 'date': {it}", file=sys.stderr)
             return 2
@@ -121,21 +124,27 @@ def main() -> int:
             "urls": _build_article_urls(slug, langs, templates),
         })
 
+    if args.strict_siblings and len(article_records) > 1:
+        for lang in langs:
+            if any(not item["urls"].get(lang) for item in article_records):
+                parser.error(f"--strict-siblings requires article_url_template.{lang} before initialization")
+
     # Compute per-article allowed, recommended & forbidden sibling URLs
     allowed_by_slug: dict[str, dict[str, list[str]]] = {}
     recommended_by_slug: dict[str, dict[str, list[str]]] = {}
     forbidden_by_slug: dict[str, dict[str, list[str]]] = {}
     required_by_slug: dict[str, dict[str, list[str]]] = {}
 
-    for rec in article_records:
+    for index, rec in enumerate(article_records):
         slug = rec["slug"]
         allowed_lang: dict[str, list[str]] = {l: [] for l in langs}
         rec_lang: dict[str, list[str]] = {l: [] for l in langs}
         forb_lang: dict[str, list[str]] = {l: [] for l in langs}
-        for other in article_records:
+        for other_index, other in enumerate(article_records):
             if other["slug"] == slug:
                 continue
-            if link_mode == "staggered_dag" and other["date"] > rec["date"]:
+            earlier = (other["date"], other_index) < (rec["date"], index)
+            if other["date"] > rec["date"] or (args.strict_siblings and not earlier):
                 # Explicitly forbid links to future-dated unpublished articles (even if allow_any_links=True)
                 for l in langs:
                     u = other["urls"].get(l)
@@ -146,7 +155,8 @@ def main() -> int:
                 u = other["urls"].get(l)
                 if u:
                     allowed_lang[l].append(u)
-                    rec_lang[l].append(u)
+                    if earlier:
+                        rec_lang[l].append(u)
         allowed_by_slug[slug] = allowed_lang
         recommended_by_slug[slug] = rec_lang
         forbidden_by_slug[slug] = forb_lang

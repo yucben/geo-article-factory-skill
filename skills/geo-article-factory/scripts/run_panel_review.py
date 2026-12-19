@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,9 +40,12 @@ from audit_helpers import (  # noqa: E402
     extract_markdown_urls,
     extract_svg_texts,
     normalize_url_key,
+    publish_url_key,
     resolve_referenced_assets,
+    scoring_policy_sha256,
+    review_round_sets,
 )
-from pre_review_lint import _load_cluster_config  # noqa: E402
+from pre_review_lint import _load_cluster_config, lint_article  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
@@ -108,6 +112,127 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def _is_finite_num(val: object) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical_json_sha256(obj: object) -> str:
+    blob = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _report_parsed_sha256(parsed: dict | None, *, legacy: bool = False) -> str | None:
+    if not isinstance(parsed, dict):
+        return None
+    # Only old persisted summaries lost precision. Current reviewers must remain distinct.
+    number = (lambda value: round(float(value), 2)) if legacy else float
+    data = dict(parsed)
+    if _is_finite_num(data.get("total_score")):
+        data["total_score"] = number(data["total_score"])
+    scores = data.get("scores")
+    if isinstance(scores, dict) and _is_finite_num(scores.get("factual_fidelity")):
+        data["scores"] = {**scores, "factual_fidelity": number(scores["factual_fidelity"])}
+    return _canonical_json_sha256(data)
+
+
+def _review_inputs(fp: dict) -> dict:
+    return {key: fp.get(key) for key in ("draft_sha256", "svg_hashes", "review_manifest_sha256")}
+
+
+def _round_history(article_dir: Path, lang: str) -> list[dict]:
+    path = article_dir / "reviews" / "score-history.json"
+    rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    return [row for row in rows if isinstance(row, dict) and row.get("lang", "zh") == lang
+            and type(row.get("round")) is int and row["round"] > 0]
+
+
+def _recorded_reports(article_dir: Path, row: dict) -> set[str]:
+    if "report_digests" in row:
+        return set(row["report_digests"])
+    # Legacy rows lack a prompt binding. Retire any identifiable report in their saved summary.
+    folder = f"{row.get('lang', 'zh')}-round-{row['round']}"
+    root = article_dir / "reviews" / folder
+    paths = [root / "summary.json", *sorted((root / "attempts").glob("attempt-*/summary.json"))]
+    retired = set()
+    for path in paths:
+        if not path.is_file():
+            continue
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        if "input_fingerprints" in summary:
+            continue  # A newer attempt has its own report_digests row.
+        for result in summary.get("results", []):
+            digest = _report_parsed_sha256(result.get("parsed"), legacy=True)
+            if digest:
+                retired.add("legacy:" + digest)
+    return retired
+
+
+def _archive_round_attempt(round_dir: Path) -> Path | None:
+    """Copy existing round-level evidence before a same-round retry overwrites it."""
+    if not round_dir.is_dir():
+        return None
+    files = [p for p in round_dir.iterdir() if p.is_file()]
+    if not any(p.name == "summary.json" for p in files):
+        return None
+    attempts_dir = round_dir / "attempts"
+    attempts_dir.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (attempts_dir / f"attempt-{n:04d}").exists():
+        n += 1
+    dest = attempts_dir / f"attempt-{n:04d}"
+    dest.mkdir(parents=True)
+    for src in files:
+        shutil.copy2(src, dest / src.name)
+    return dest
+
+
+def find_reusable_reports(
+    article_dir: Path, reviewers: list[str], *, lang: str, round_num: int,
+    author_model: str, prompt_sha256: str, scoring_policy_sha256: str, fingerprints: dict,
+) -> dict[str, dict]:
+    """Only resume the immediately preceding unfinished automated panel for this language."""
+    history = _round_history(article_dir, lang)
+    if not history or history[-1].get("decision") != "needs_second_vendor":
+        return {}
+    last = history[-1]
+    n = last["round"]
+    if round_num not in (n, n + 1):
+        return {}
+    reviews = article_dir / "reviews"
+    summary_path = reviews / f"{lang}-round-{n}" / "summary.json"
+    try:
+        text = summary_path.read_text(encoding="utf-8")
+        if _sha256_text(text) != last.get("summary_sha256"):
+            return {}
+        summary = json.loads(text)
+        expected = {
+            "lang": lang, "round": n, "author_model": author_model, "source": "herdr-orch",
+            "decision": "needs_second_vendor", "valid_reviewer_count": 1, "p0_count": 0,
+            "prompt_sha256": prompt_sha256, "scoring_policy_sha256": scoring_policy_sha256,
+            "input_fingerprints": _review_inputs(fingerprints),
+        }
+        if any(summary.get(k) != v for k, v in expected.items()):
+            return {}
+        for result in summary["results"]:
+            model = result["reviewer_model"]
+            if not result.get("valid") or result.get("returncode") != 0 or model not in reviewers:
+                continue
+            origin = result.get("reused_from_round", n)
+            path = Path(result["report_path"]).resolve()
+            if path.parent != reviews / f"{lang}-round-{origin}":
+                return {}
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != result["raw_sha256"]:
+                return {}
+            parsed = extract_json_block(raw.decode("utf-8", errors="replace"))
+            if not parsed or _report_parsed_sha256(parsed) != result["parsed_sha256"]:
+                return {}
+            return {model: {**result, "parsed": parsed, "reused": True, "reused_from_round": origin}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {}
 
 
 def detect_vendor(model: str) -> str:
@@ -268,7 +393,7 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                 draft_urls = list(dict.fromkeys(
                     extract_markdown_urls(draft, site_url=str(profile.get("site_url") or ""))
                 ))
-                forbidden_keys = {normalize_url_key(u) for u in forbidden_links if normalize_url_key(u)}
+                forbidden_keys = {publish_url_key(u) for u in forbidden_links if publish_url_key(u)}
                 allow_keys = {
                     normalize_url_key(u) for u in (*vlinks, *extra_allowed) if normalize_url_key(u)
                 }
@@ -283,7 +408,7 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                     err_blob = "\n".join(link_errors)
                     for u in draft_urls:
                         ukey = normalize_url_key(u)
-                        if ukey and ukey in forbidden_keys:
+                        if ukey and publish_url_key(u) in forbidden_keys:
                             tag = "FORBIDDEN_FUTURE_SIBLING"
                         elif (ukey and ukey in allow_keys) or (profile.get("allow_any_links") and u not in err_blob):
                             tag = "VERIFIED"
@@ -342,13 +467,17 @@ def evaluate_results(
     fingerprints: dict | None = None,
     prior_rounds: set[int] | None = None,
     allow_degraded_pass: bool = False,
+    prior_attempt_rounds: set[int] | None = None,
+    prompt_sha256: str | None = None,
+    used_reports: set[str] | None = None,
 ) -> dict:
     valid_scores: list[float] = []
     factual_scores: list[float] = []
     all_p0: list[dict] = []
     all_p1: list[dict] = []
     schema_errors: list[str] = []
-    seen_hashes: set[str] = set()
+    seen_hashes = set(used_reports or ())
+    seen_models: set[str] = set()
     valid_reviewers: list[dict] = []
 
     for r in results:
@@ -357,15 +486,21 @@ def evaluate_results(
         if not isinstance(p, dict):
             continue
         # Preserve any reported P0 blockers even if score fields are malformed (fail-closed)
-        p0_raw = p.get("p0_blockers", [])
+        p0_raw = p.get("p0_blockers")
         if isinstance(p0_raw, list):
             for item in p0_raw:
-                if isinstance(item, str) and item.strip():
+                if not isinstance(item, str) or not item.strip():
+                    schema_errors.append(f"{rev_name}: P0 entries must be nonempty strings")
+                    all_p0.append({"reviewer": rev_name, "item": "Malformed P0 entry"})
+                elif item.strip():
                     all_p0.append({"reviewer": rev_name, "item": item.strip()})
-        elif p0_raw is not None:
+        else:
             schema_errors.append(f"{rev_name}: p0_blockers must be a list")
             all_p0.append({"reviewer": rev_name, "item": "Malformed non-list p0_blockers field"})
 
+        if (r.get("returncode", 0) != 0 or not isinstance(p0_raw, list)
+                or any(not isinstance(entry, str) or not entry.strip() for entry in p0_raw)):
+            continue
         raw_total = p.get("total_score")
         if not _is_finite_num(raw_total) or not (0.0 <= float(raw_total) <= 100.0):
             schema_errors.append(f"{rev_name}: total_score must be a finite number in 0..100")
@@ -384,11 +519,12 @@ def evaluate_results(
             continue
 
         # Normalize numeric total_score in parsed payload to prevent raw string/HTML injection downstream
-        p["total_score"] = round(float(raw_total), 2)
-        sub["factual_fidelity"] = round(fact_val, 2)
+        p["total_score"] = float(raw_total)
+        sub["factual_fidelity"] = fact_val
 
-        chash = str(r.get("content_sha256") or "")
-        if chash and chash in seen_hashes:
+        chash = str(r.get("parsed_sha256") or r.get("content_sha256") or "")
+        legacy_match = used_reports and ("legacy:" + _report_parsed_sha256(p, legacy=True)) in used_reports
+        if legacy_match or (chash and chash in seen_hashes):
             schema_errors.append(f"{rev_name}: duplicate report content ignored")
             continue
         if chash:
@@ -401,7 +537,16 @@ def evaluate_results(
             continue
         vendor = model_vendor if model_vendor != "unknown" else (declared_vendor or "unknown")
 
-        valid_scores.append(float(p["total_score"]))
+        if vendor != "unknown" and vendor == detect_vendor(author_model):
+            schema_errors.append(f"{rev_name}: reviewer shares the author vendor")
+            continue
+        model_key = rev_name.strip().lower()
+        if model_key in seen_models:
+            schema_errors.append(f"{rev_name}: duplicate reviewer ignored")
+            continue
+        seen_models.add(model_key)
+        r["valid"] = True
+        valid_scores.append(float(raw_total))
         factual_scores.append(fact_val)
         valid_reviewers.append({"model": rev_name, "vendor": vendor})
         for item in p1_raw:
@@ -409,12 +554,12 @@ def evaluate_results(
                 all_p1.append({"reviewer": rev_name, "item": item.strip()})
 
     policy = state.get("scoring_policy") or {}
-    target = float(policy.get("target_score", 85.0))
-    fallback = float(policy.get("fallback_score_after_round_3", 80.0))
-    max_rounds = int(policy.get("max_rounds", 3))
-    fact_floor = float(policy.get("factual_fidelity_floor", 22.0))
+    target = max(85.0, float(policy.get("target_score", 85.0)))
+    fallback = max(80.0, float(policy.get("fallback_score_after_round_3", 80.0)))
+    max_rounds = max(3, int(policy.get("max_rounds", 3)))
+    fact_floor = max(22.0, float(policy.get("factual_fidelity_floor", 22.0)))
 
-    mean_score = round(sum(valid_scores) / len(valid_scores), 2) if valid_scores else None
+    mean_score = math.fsum(valid_scores) / len(valid_scores) if valid_scores else None
     min_fact = min(factual_scores) if factual_scores else None
 
     effective_review_mode = review_mode
@@ -440,26 +585,33 @@ def evaluate_results(
                 effective_review_mode = "single_vendor_duplicate"
                 degraded_reason = f"same_vendor_reviewers:{known_vendors[0]}"
 
-    prior_set = prior_rounds if prior_rounds is not None else set()
-    has_prior_progression = all(r_idx in prior_set for r_idx in range(1, max_rounds)) if max_rounds > 1 else True
+    prior_complete = {n for n in (prior_rounds or set()) if 0 < n < round_num}
+    attempts = prior_attempt_rounds if prior_attempt_rounds is not None else prior_complete
+    current_is_full_panel = review_mode == "multi_vendor" and len(valid_scores) >= 2 and not vendor_violation
+    max_rounds_reached = current_is_full_panel and len(prior_complete) + 1 >= max_rounds
+    # Failed attempts explain skipped numbers, but never consume a full panel.
+    round_gap = round_num >= max_rounds and sum(0 < n < round_num for n in attempts) != round_num - 1
+    round_limit_reached = max_rounds_reached or round_gap
 
     if not valid_scores:
         decision = "review_failed_no_valid_json"
     elif vendor_violation:
         decision = "review_failed_same_vendor" if effective_review_mode == "single_vendor_duplicate" else "review_failed_unverified_vendor"
     elif all_p0 or min_fact is None or min_fact < fact_floor:
-        decision = "revise_p0_or_fact_floor" if round_num < max_rounds else "escalate_to_human"
+        decision = "escalate_to_human" if round_limit_reached else "revise_p0_or_fact_floor"
     elif effective_review_mode == "single_cross_vendor_degraded" and not allow_degraded_pass:
         decision = "needs_second_vendor"
     elif mean_score >= target:
         decision = "pass_target_85"
-    elif round_num >= max_rounds and has_prior_progression:
-        decision = "pass_fallback_80" if mean_score >= fallback else "escalate_to_human"
-    elif round_num >= max_rounds:
-        decision = "escalate_to_human"
+    elif round_limit_reached:
+        if max_rounds_reached and not round_gap and mean_score >= fallback:
+            decision = "pass_fallback_80"
+        else:
+            decision = "escalate_to_human"
     else:
         decision = "revise_for_next_round"
 
+    panel_complete = current_is_full_panel
     fp = fingerprints or {}
     quota_exhausted = [
         str(r.get("reviewer_model") or "unknown")
@@ -480,12 +632,23 @@ def evaluate_results(
         "mean_score": mean_score,
         "min_factual_fidelity": min_fact,
         "decision": decision,
+        "panel_complete": panel_complete,
+        "completed_panel_count": len(prior_complete) + int(panel_complete),
         "p0_count": len(all_p0),
         "p0_blockers": all_p0,
         "p1_improvements": all_p1,
         "draft_sha256": fp.get("draft_sha256"),
         "svg_hashes": fp.get("svg_hashes") or {},
         "manifest_sha256": fp.get("manifest_sha256"),
+        "review_manifest_sha256": fp.get("review_manifest_sha256"),
+        "input_fingerprints": _review_inputs(fp),
+        "prompt_sha256": prompt_sha256 or "",
+        "scoring_policy_sha256": scoring_policy_sha256(state),
+        "reused_reviewers": [
+            str(r.get("reviewer_model") or "unknown")
+            for r in results
+            if isinstance(r, dict) and r.get("reused")
+        ],
         "results": results,
     }
 
@@ -493,10 +656,15 @@ def evaluate_results(
 def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
     reviews_dir = article_dir / "reviews"
     with _score_history_lock(reviews_dir):
-        _atomic_write_text(round_dir / "summary.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        serialized = json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
+        _atomic_write_text(round_dir / "summary.json", serialized)
         history_path = reviews_dir / "score-history.json"
         history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
         history.append({
+            "summary_sha256": _sha256_text(serialized),
+            "prompt_sha256": summary["prompt_sha256"],
+            "author_model": summary["author_model"],
+            "scoring_policy_sha256": summary["scoring_policy_sha256"],
             "timestamp": summary["timestamp"],
             "lang": summary["lang"],
             "round": summary["round"],
@@ -510,6 +678,10 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
             "draft_sha256": summary.get("draft_sha256"),
             "svg_hashes": summary.get("svg_hashes") or {},
             "manifest_sha256": summary.get("manifest_sha256"),
+            "review_manifest_sha256": summary.get("review_manifest_sha256"),
+            "panel_complete": bool(summary.get("panel_complete")),
+            "completed_panel_count": summary["completed_panel_count"],
+            "report_digests": [r["parsed_sha256"] for r in summary["results"] if r.get("valid")],
             "decision": summary["decision"],
         })
         _atomic_write_text(history_path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")
@@ -564,7 +736,8 @@ def run_herdr_reviewer(
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired:
         rc, out, err = 124, "", f"Hard timeout after {timeout_sec + 30}s"
-    raw = report_out.read_text(encoding="utf-8", errors="replace") if report_out.exists() else ""
+    raw_bytes = report_out.read_bytes() if report_out.exists() else b""
+    raw = raw_bytes.decode("utf-8", errors="replace")
     parsed = extract_json_block(raw) if raw else None
     quota_hit = parsed is None and is_quota_or_rate_limit_error(rc, out, err)
     if quota_hit and breaker_path is not None and quota_cooldown_sec > 0:
@@ -579,6 +752,8 @@ def run_herdr_reviewer(
         "reviewer_model": reviewer_model,
         "returncode": rc,
         "report_path": str(report_out),
+        "raw_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "parsed_sha256": _report_parsed_sha256(parsed),
         "stdout_tail": out[-600:] if out else "",
         "stderr_tail": err[-600:] if err else "",
         "quota_exhausted": quota_hit,
@@ -591,7 +766,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Blind multi-vendor GEO review prompt generator & score evaluator.")
     parser.add_argument("--article-dir", required=True)
     parser.add_argument("--lang", default="zh", choices=["zh", "en"])
-    parser.add_argument("--round", required=True, type=int, help="Review round number (1, 2, 3)")
+    parser.add_argument("--round", required=True, type=int, help="Positive review attempt number")
     parser.add_argument("--mode", default="prompt-only", choices=["prompt-only", "ingest", "herdr-orch"])
     parser.add_argument("--author-model", default="unknown-author")
     parser.add_argument("--reviewers", nargs="*", default=None, help="Explicit cross-vendor reviewer models (herdr-orch mode)")
@@ -599,18 +774,36 @@ def main() -> int:
     parser.add_argument("--review-mode", default="multi_vendor", choices=["multi_vendor", "single_vendor_fallback"])
     parser.add_argument("--herdr-script", default=os.environ.get("HERDR_CROSS_VENDOR_SCRIPT", ""))
     parser.add_argument("--fallback", action=argparse.BooleanOptionalAction, default=True, help="Pass --fallback to herdr-orch cross-vendor runner (default: enabled)")
+    parser.add_argument("--allow-unverified-first-party", action="store_true",
+                        help="Use a site-authorized first-party exception with allow_any_links profiles")
     parser.add_argument("--allow-missing-fingerprints", action="store_true", help="Allow ingest without prior prompt-fingerprints.json (legacy escape hatch)")
     parser.add_argument("--allow-single-reviewer-pass", action="store_true", help="Allow degraded single-cross-vendor round to pass instead of failing closed with needs_second_vendor")
     parser.add_argument("--ignore-quota-breaker", action="store_true", help="Ignore active workspace vendor quota cooldown breaker")
     parser.add_argument("--quota-cooldown-sec", type=int, default=900, help="Cooldown seconds after vendor quota/rate-limit failure (0 disables)")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    if args.round < 1:
+        parser.error("--round must be positive")
 
     article_dir = Path(args.article_dir).expanduser().resolve()
     state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+    if args.author_model == "unknown-author" and state.get("author_model"):
+        args.author_model = str(state["author_model"])
     draft_path = article_dir / f"draft.{args.lang}.md"
     if not draft_path.is_file():
         print(f"ERROR: Draft not found: {draft_path}", file=sys.stderr)
+        return 2
+
+    try:
+        report = lint_article(article_dir, state, args.lang,
+                              allow_unverified_first_party=args.allow_unverified_first_party)["reports"][0]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"PRE_REVIEW_LINT: {exc}", file=sys.stderr)
+        return 2
+    for warning in report["warnings"]:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    if not report["passed"]:
+        print("PRE_REVIEW_LINT: " + " | ".join(report["errors"]), file=sys.stderr)
         return 2
 
     round_dir = article_dir / "reviews" / f"{args.lang}-round-{args.round}"
@@ -619,8 +812,12 @@ def main() -> int:
     prompt_fp_file = round_dir / "prompt-fingerprints.json"
     fingerprints = compute_review_fingerprints(article_dir, args.lang, draft_path)
 
+    prompt_text = build_blind_prompt(article_dir, state, args.lang, draft_path)
+    prompt_sha256 = _sha256_text(prompt_text)
     if args.mode == "prompt-only":
-        prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+        fingerprints["prompt_sha256"] = prompt_sha256
+        fingerprints["scoring_policy_sha256"] = scoring_policy_sha256(state)
+        prompt_file.write_text(prompt_text, encoding="utf-8")
         prompt_fp_file.write_text(json.dumps(fingerprints, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
             "mode": "prompt-only",
@@ -649,36 +846,50 @@ def main() -> int:
             if not isinstance(expected_fp, dict):
                 print("ERROR: INGEST_INPUT_DRIFT — prompt-fingerprints.json is unreadable.", file=sys.stderr)
                 return 2
+            manifest_key = "review_manifest_sha256" if "review_manifest_sha256" in expected_fp else "manifest_sha256"
             if (
                 expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
                 or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
-                or expected_fp.get("manifest_sha256") != fingerprints.get("manifest_sha256")
+                or expected_fp.get(manifest_key) != fingerprints.get(manifest_key)
+                or expected_fp.get("scoring_policy_sha256", scoring_policy_sha256(state)) != scoring_policy_sha256(state)
+                or ("prompt_sha256" in expected_fp and (
+                    expected_fp["prompt_sha256"] != prompt_sha256 or not prompt_file.is_file()
+                    or _sha256_text(prompt_file.read_text(encoding="utf-8")) != prompt_sha256
+                ))
             ):
                 print(
-                    "ERROR: INGEST_INPUT_DRIFT — draft, SVG, or manifest changed after blind-prompt.md was generated. "
+                    "ERROR: INGEST_INPUT_DRIFT — prompt, policy, draft, SVG, or manifest changed after blind-prompt.md was generated. "
                     "Re-run --mode prompt-only before ingesting reviewer reports.",
                     file=sys.stderr,
                 )
                 return 2
-        prior_rounds: set[int] = set()
-        hist_path = article_dir / "reviews" / "score-history.json"
-        if hist_path.is_file():
-            try:
-                for row in json.loads(hist_path.read_text(encoding="utf-8")):
-                    if isinstance(row, dict) and row.get("lang", "zh") == args.lang and isinstance(row.get("round"), int):
-                        prior_rounds.add(int(row["round"]))
-            except (OSError, json.JSONDecodeError):
-                pass
+        history = _round_history(article_dir, args.lang)
+        prior_attempts, prior_complete = review_round_sets(history)
+        # Only an unfinished report on identical inputs can be carried into another attempt.
+        other_lang = "en" if args.lang == "zh" else "zh"
+        consumed = {digest for row in _round_history(article_dir, other_lang)
+                    for digest in _recorded_reports(article_dir, row)}
+        for row in history:
+            if (row.get("prompt_sha256") != prompt_sha256 or row.get("author_model") != args.author_model
+                    or row.get("scoring_policy_sha256") != scoring_policy_sha256(state)
+                    or any(row.get(k) != v for k, v in _review_inputs(fingerprints).items())
+                    or (row.get("panel_complete") and row["round"] != args.round)):
+                consumed.update(_recorded_reports(article_dir, row))
+        prompt_sha256 = _sha256_text(prompt_file.read_text(encoding="utf-8")) if prompt_file.is_file() else ""
         results = []
         for rep_str in args.report:
             rp = Path(rep_str).expanduser().resolve()
-            raw = rp.read_text(encoding="utf-8", errors="replace")
+            raw_bytes = rp.read_bytes()
+            raw = raw_bytes.decode("utf-8", errors="replace")
+            parsed = extract_json_block(raw)
             results.append({
                 "reviewer_model": rp.stem,
                 "returncode": 0,
                 "report_path": str(rp),
+                "raw_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "parsed_sha256": _report_parsed_sha256(parsed),
                 "content_sha256": hashlib.sha256(raw.strip().encode("utf-8")).hexdigest(),
-                "parsed": extract_json_block(raw),
+                "parsed": parsed,
             })
         summary = evaluate_results(
             results,
@@ -688,9 +899,13 @@ def main() -> int:
             args.author_model,
             review_mode=args.review_mode,
             fingerprints=fingerprints,
-            prior_rounds=prior_rounds,
+            prior_rounds=prior_complete,
+            used_reports=consumed,
             allow_degraded_pass=args.allow_single_reviewer_pass,
+            prior_attempt_rounds=prior_attempts,
+            prompt_sha256=prompt_sha256,
         )
+        _archive_round_attempt(round_dir)
         save_summary(article_dir, round_dir, summary)
         print(json.dumps({
             "lang": args.lang,
@@ -702,6 +917,8 @@ def main() -> int:
             "mean_score": summary["mean_score"],
             "min_factual_fidelity": summary["min_factual_fidelity"],
             "decision": summary["decision"],
+            "panel_complete": summary.get("panel_complete", False),
+            "reused_reviewers": summary.get("reused_reviewers") or [],
             "p0_count": len(summary["p0_blockers"]),
             "p1_count": len(summary["p1_improvements"]),
             "draft_sha256": summary["draft_sha256"],
@@ -716,19 +933,36 @@ def main() -> int:
 
     author_vendor = detect_vendor(args.author_model)
     reviewers = args.reviewers or DEFAULT_PANEL_BY_AUTHOR_VENDOR.get(author_vendor, ["gpt-6.2-sol", "claude-opus-5-5-medium"])
+    reviewers = list({r.strip().lower(): r.strip() for r in reviewers}.values())
     for r in reviewers:
         if author_vendor != "unknown" and detect_vendor(r) == author_vendor:
             print(f"ERROR: Reviewer '{r}' shares vendor '{author_vendor}' with author '{args.author_model}'.", file=sys.stderr)
             return 2
 
-    prompt_file.write_text(build_blind_prompt(article_dir, state, args.lang, draft_path), encoding="utf-8")
+    # Preserve prior attempt evidence before overwriting same-round files on retry.
+    _archive_round_attempt(round_dir)
+    reused_results = find_reusable_reports(
+        article_dir,
+        reviewers,
+        round_num=args.round,
+        lang=args.lang,
+        author_model=args.author_model,
+        prompt_sha256=prompt_sha256,
+        scoring_policy_sha256=scoring_policy_sha256(state),
+        fingerprints=fingerprints,
+    )
+    prompt_file.write_text(prompt_text, encoding="utf-8")
     decisions_tsv = article_dir / "reviews" / "decisions.tsv"
     breaker_path = _quota_breaker_path(article_dir)
     results = []
-    with ThreadPoolExecutor(max_workers=len(reviewers)) as ex:
+    with ThreadPoolExecutor(max_workers=max(1, len(reviewers))) as ex:
         futs = {}
         for idx, rev in enumerate(reviewers, 1):
-            rep = round_dir / f"reviewer-{idx}-{rev}.txt"
+            if rev in reused_results:
+                results.append(reused_results[rev])
+                continue
+            safe_model = re.sub(r"[^a-zA-Z0-9_.-]", "_", rev)
+            rep = round_dir / f"reviewer-{idx}-{safe_model}-{time.time_ns()}.txt"
             futs[ex.submit(
                 run_herdr_reviewer,
                 candidate_script,
@@ -747,16 +981,7 @@ def main() -> int:
         for fut in as_completed(futs):
             results.append(fut.result())
 
-    prior_rounds_herdr: set[int] = set()
-    hist_path_h = article_dir / "reviews" / "score-history.json"
-    if hist_path_h.is_file():
-        try:
-            for row in json.loads(hist_path_h.read_text(encoding="utf-8")):
-                if isinstance(row, dict) and row.get("lang", "zh") == args.lang and isinstance(row.get("round"), int):
-                    prior_rounds_herdr.add(int(row["round"]))
-        except (OSError, json.JSONDecodeError):
-            pass
-
+    prior_attempts_herdr, prior_complete_herdr = review_round_sets(_round_history(article_dir, args.lang))
     summary = evaluate_results(
         results,
         state,
@@ -765,9 +990,12 @@ def main() -> int:
         args.author_model,
         review_mode="multi_vendor",
         fingerprints=fingerprints,
-        prior_rounds=prior_rounds_herdr,
+        prior_rounds=prior_complete_herdr,
         allow_degraded_pass=args.allow_single_reviewer_pass,
+        prior_attempt_rounds=prior_attempts_herdr,
+        prompt_sha256=prompt_sha256,
     )
+    summary["source"] = "herdr-orch"
     save_summary(article_dir, round_dir, summary)
     print(json.dumps({
         "lang": args.lang,
@@ -779,6 +1007,8 @@ def main() -> int:
         "mean_score": summary["mean_score"],
         "min_factual_fidelity": summary["min_factual_fidelity"],
         "decision": summary["decision"],
+        "panel_complete": summary.get("panel_complete", False),
+        "reused_reviewers": summary.get("reused_reviewers") or [],
         "p0_count": len(summary["p0_blockers"]),
         "p1_count": len(summary["p1_improvements"]),
         "draft_sha256": summary["draft_sha256"],

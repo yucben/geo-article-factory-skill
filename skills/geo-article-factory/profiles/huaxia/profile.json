@@ -106,6 +106,20 @@
       "expect": "美国 FDA MoCRA 设施注册 / US FDA MoCRA facility registration",
       "langs": ["zh", "en"],
       "note": "FDA MoCRA is a facility registration, never FDA approval or certification"
+    },
+    {
+      "pattern": "(?<!关键工序 )(?<!关键工序)100% *在线监测|100% *监测",
+      "expect": "关键工序 100% 在线监测",
+      "langs": ["zh"],
+      "svg_only": true,
+      "severity": "warning"
+    },
+    {
+      "pattern": "(?i)100% (?:in-process (?:online )?monitoring(?! at key stages)|key[ -]stage monitoring)",
+      "expect": "100% online monitoring at key stages",
+      "langs": ["en"],
+      "svg_only": true,
+      "severity": "warning"
     }
   ],
   "terminology_locks": [

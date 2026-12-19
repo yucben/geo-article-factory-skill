@@ -46,7 +46,7 @@ Every reviewer must end its response with a fenced ```json block:
 
 1. **Multi-vendor panel**: Use at least 2 cross-vendor models different from the author model (e.g., OpenAI + Anthropic when drafted by Gemini, or Gemini + Anthropic when drafted by OpenAI).
 2. **Pass bar (Rounds 1–3)**: Panel mean `>= 85.0` AND every reviewer's `factual_fidelity >= 22` AND `p0_blockers` empty.
-3. **Round 3 fallback bar**: If Round 3 finishes below `85.0`, accept if panel mean `>= 80.0` AND `factual_fidelity >= 22` AND `p0_blockers` empty. Otherwise mark `escalate_to_human` and stop.
+3. **Round 3 fallback bar**: Count only completed independent panels. Keep retries for missing reviewers in their original round. If Round 3 finishes below `85.0`, accept if panel mean `>= 80.0` AND `factual_fidelity >= 22` AND `p0_blockers` empty. Otherwise mark `escalate_to_human` and stop.
 4. **Anti-conservatism filter**:
    - Accept all `p0_blockers` citing real mismatches against `fact-sheet.md` or statutory redlines.
    - **Reject** reviewer feedback exhibiting conservatism bias (asking to add blanket disclaimers, qualify verified facts with "typically/generally/for reference only", or soften confirmed numbers).

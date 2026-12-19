@@ -52,18 +52,47 @@ Detect which browser tool your current agent host provides (do not assume any si
 2. Read the site's `<workspace>/profiles/<site-id>/publish-guide.md` for the CMS admin URL, field selectors/order, and whether to save as `draft` or `publish`.
 3. Select the best available browser driver from the list above (or switch to Guided Manual Fallback if none exists).
 
-### Step 2: Publish Articles in Batched Browser Actions
-For each item in `publish-manifest.json`:
-1. Navigate to the CMS "New Article" (or matched existing slug "Edit") form in the active browser driver.
-2. Fill **Title**, **Slug** (verify the exact input value equals `item.slug` before saving), **Meta Description / Summary** (if present, fill `item.meta_description` verbatim), **Publish Date**, **Language**, and upload/paste the full HTML from `<bundle-dir>/<item.html_file>`.
-3. Verify the CMS preview/validation shows zero sanitizer warnings. If the CMS uses a two-stage Preview -> Publish flow, trigger preview first, wait for the publish control (`:not([disabled])`) via its semantic selector from `publish-guide.md` (accounting for Create vs. Edit button label differences), click **Save Draft** or **Publish**, and confirm any `<dialog>` / modal confirmation prompt.
-4. **Verify persistence before marking success**: wait for the documented persistence signal (success banner, redirect, or reload check confirming `slug` and updated relations persisted). If the submit control was not matched, remained `disabled`, or no persistence signal appeared, mark the item `blocked` with the exact error instead of reporting success.
+Before uploading, run the local preflight from the matching article workspace. Regenerate legacy bundles using the current exporter. Keep the manifest digest returned by this command for the whole run.
+
+```bash
+python3 <GEO_FACTORY_SKILL_DIR>/scripts/sync_publish.py --workspace <workspace> --manifest <bundle-dir>/publish-manifest.json
+```
+
+### Step 2: Publish and record one confirmed group at a time
+
+1. Stop on any preflight failure. Follow `publish_groups` in order. Verify the CMS list for existing slugs and titles, including items the workbench already considers published. Skip an identical confirmed version. Resolve discrepancies with the user before replacing anything. Recheck that linked prior groups are live before submitting dependent content.
+2. For each site and slug, load every declared language from `articles`. Apply the exact title, slug, description, publish date and HTML for each locale. For a bilingual CMS with atomic publishing, prepare both locales in one entity. For separate language forms, confirm every locale before marking the whole group published. Honor the site guide, including top-level slug locking when the URL is read-only.
+3. Preview all locales and require zero validation errors and warnings. Use the documented save action for the authorized mode. If a submission has an unknown outcome, use the CMS request ID or saved record for read-only reconciliation and stop further writes until resolved.
+4. Read back the confirmed version, slug, category, date, locale titles, descriptions, media and URLs. A preview, queue entry or partial group cannot establish publication. Keep drafts, incomplete groups and failures out of the published count.
+5. After each successful publication, automatically save a credential-free JSON receipt for that group beside the manifest. Populate it with the original manifest digest and the **observed** CMS release identifier, timezone-aware publication time and confirmed per-language live URLs. Use the actual release time even for a backdated article. If a field is unavailable, report the local sync gap and preserve the CMS result. Never resubmit a publication to repair a local sync failure.
+
+```json
+{
+  "manifest_sha256": "<digest from the original preflight>",
+  "site_id": "<site>",
+  "slug": "<slug>",
+  "status": "published",
+  "confirmed_release_id": "<saved CMS release ID>",
+  "published_at": "2026-12-18T09:00:00+08:00",
+  "confirmed_titles": {"zh": "<read-back Chinese title>", "en": "<read-back English title>"},
+  "body_matches": {"zh": true, "en": true},
+  "live_urls": {"zh": "<confirmed Chinese URL>", "en": "<confirmed English URL>"}
+}
+```
+
+Record exactly the languages in the group. Read titles from the saved version. If the CMS returns the original upload bytes, include `confirmed_html_sha256` with a digest per language computed from those returned bytes. For CMSs that transform markup or extract images, compare the saved paragraphs, headings, media and links for each language to the corresponding source, and set `body_matches` only for confirmed matches. The local importer relies on this publisher-side comparison. Stop on a mismatch or unavailable readback.
+
+Run the following command immediately after confirmation. Omit `--apply` for a local preview. An identical receipt is safe to replay. If a conflict is reported, stop and reconcile before proceeding. This command makes no CMS requests.
+
+```bash
+python3 <GEO_FACTORY_SKILL_DIR>/scripts/sync_publish.py --workspace <workspace> --manifest <bundle-dir>/publish-manifest.json --receipt <bundle-dir>/<slug>.receipt.json --apply
+```
 
 ### Step 3: Return Compact Summary
 Return a concise report to the user/parent conversation containing ONLY:
 - Active browser driver (and session/tab identifier such as `spaceId` when applicable)
 - Per-article table: `slug`, `lang`, `publish_date`, CMS status (`published` / `draft` / `blocked`), and `expected_url`
-- Any auth/CAPTCHA/form blockers requiring human action
+- Local workbench sync status for each group and any auth/CAPTCHA/form blockers requiring human action
 - Optional on-demand post-deploy audit command (run after server build completes; on Windows use `python` or `py -3` if `python3` is unavailable):
   ```bash
   python3 <GEO_FACTORY_SKILL_DIR>/scripts/audit_site_links.py \

@@ -100,7 +100,7 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Articl
    python3 <SKILL_DIR>/scripts/init_batch.py \
      --workspace . --site <site-id> --spec <batch.json> [--link-mode auto|same_day_mesh|staggered_dag]
    ```
-   - `same_day_mesh` (recommended when publishing a 3–5 article cluster on the same day): full mutual interlinking with zero 404s.
+   - `same_day_mesh` allows same-day links. For sequential publication, link to earlier entries in the input list. With `--strict-siblings`, earlier links are required and forward links are blocked. Resolve cycles before export.
    - `staggered_dag` (auto-selected when dates span multiple days): only links to live site pages and earlier-dated articles—blocks accidental links to future unpublished posts. Sibling links are optional contextual recommendations; weave site product/capability/FAQ/older-guide URLs freely.
 2. **Verbatim Fact-Sheet Protocol**: Read the **positive fact sections** of the KB and populate `articles/<slug>/fact-sheet.md` by **quoting figures, certifications, capacity vs. output wording, regulatory scopes, and URLs verbatim** from the source KB. Preserve every scope qualifier (e.g., "factory-side technical files", "annual capacity", "key stages", "most destination markets")—never compress or paraphrase away boundaries.
 3. List any required missing facts under `## Missing Facts`. If critical claims lack source evidence, stop and ask the user before drafting.
@@ -118,7 +118,7 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Articl
 2. **Pass 2 (compliance trim)**: Audit against the profile's `compliance_redlines` and the KB's compliance section. Replace overreach with real standards/tests/workflows—state boundaries cleanly once without hedging adverbs or blanket disclaimers.
 
 ### Step 1.3: Deterministic Pre-Review Lint Gate (Mandatory Before Blind Scoring)
-Run the fast zero-LLM lint gate across `draft.<lang>.md`, referenced `.svg` `<text>` nodes, and `assets/manifest.json` captions:
+Every review entry point (prompt generation, automated review, and manual report ingestion) runs the same checks before proceeding. Inspect warnings, including site-specific SVG wording suggestions. To check a draft separately, run the zero-LLM lint gate across `draft.<lang>.md`, referenced `.svg` `<text>` nodes, and `assets/manifest.json` captions:
 
 ```bash
 python3 <SKILL_DIR>/scripts/pre_review_lint.py \
@@ -129,14 +129,14 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 
 ### Step 1.4: Multi-Vendor Blind Scoring Loop (Target ≥85, Max 3 Rounds, Fallback ≥80)
 1. Run blind review (prompt automatically injects active profile redlines, locked terminology, verified links, referenced figure captions, and extracted `.svg` text while hiding author model and prior scores):
-   - **Universal mode (Tier B/C/D)**:
+   - **Universal mode (Tier B/C/D)**: Record the writing model in `state.json` as `author_model` for workbench reviews or supply it at ingestion. Without this information, only reviewer-to-reviewer independence can be checked.
      ```bash
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
        --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode prompt-only
      # After collecting reviewer replies:
      python3 <SKILL_DIR>/scripts/run_panel_review.py \
        --article-dir articles/<slug> --lang <lang> --round <1|2|3> --mode ingest \
-       --report <reviewer1.txt> <reviewer2.txt> [--review-mode multi_vendor|single_vendor_fallback]
+       --author-model <author-model-slug> --report <reviewer1.txt> <reviewer2.txt> [--review-mode multi_vendor|single_vendor_fallback]
      ```
    - **Automated `herdr-orch` mode (Tier A, `--fallback` enabled by default)**:
      ```bash
@@ -148,7 +148,9 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 3. **Convergence & Anti-Stale Rule**:
    - **Rounds 1–3 ≥85.0** passes; Round 3 `<85.0` accepts if **≥80.0** (both require `factual_fidelity >= 22/25` and `p0_blockers == []`).
    - If only 1 reviewer succeeds in `multi_vendor` mode, `summary.json` records `single_cross_vendor_degraded` and fails closed with `decision: "needs_second_vendor"` (pass `--allow-single-reviewer-pass` only with explicit operator sign-off). When a reviewer hits a vendor quota/rate limit, `run_panel_review.py` trips a workspace vendor cooldown breaker so concurrent/subsequent calls stop hammering the exhausted vendor.
-   - **Never report PASS after editing `draft.<lang>.md` or `.svg` without re-running blind review**: `run_panel_review.py` locks `draft_sha256` and `svg_hashes`, and Phase 2 `verify_html.py` rejects any stale post-review edits.
+   - If the decision is `needs_second_vendor`, retry the same automated command when an independent reviewer is available. The runner checks the original report, prompt, language, author and scoring policy before retaining the successful review. A changed review input requires a fresh panel. For manual ingestion, keep the original valid report and submit it alongside the missing independent report for that same prompt. Always inspect `decision` in the result. Exit code zero alone only indicates successful processing.
+   - Count completed independent panels for the fallback threshold. A missing reviewer or a transport failure consumes no editorial round. Prefer retrying with the same round number. Stop at `escalate_to_human`. Older fallback decisions without distinct panel evidence need fresh reviews. An explicitly authorized first-party URL exception can be passed through with `--allow-unverified-first-party` on sites permitting it.
+   - **Never report PASS after editing `draft.<lang>.md` or `.svg` without re-running blind review**: `run_panel_review.py` locks `draft_sha256` and `svg_hashes`, and locks the effective captions and alt text for the reviewed language. Legacy reviews still use the full asset manifest. A photo replacement at the same path requires a fresh build and verification. A changed draft, referenced SVG or review-visible caption also requires a fresh blind review.
 
 ### Step 1.5: Secondary Language Localization (For Bilingual Profiles)
 If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `pre_review_lint.py` + multi-vendor blind review on `draft.en.md`.
@@ -175,7 +177,7 @@ If `profile.languages` contains a second language (e.g., `["zh", "en"]`), locali
 ```bash
 node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode dist
 ```
-Compresses photos (≤1800px WebP, never upscaling), rasterizes `.svg` at 192 DPI to WebP, embeds complete Base64 data URIs, injects profile-scoped CSS variables, and enforces the profile's HTML byte budget.
+Records the bytes of each referenced image during encoding. Rebuild legacy photo-based exports once to capture those fingerprints. Compresses photos (≤1800px WebP, never upscaling), rasterizes `.svg` at 192 DPI to WebP, embeds complete Base64 data URIs, injects profile-scoped CSS variables, and enforces the profile's HTML byte budget.
 
 ### Step 2.2: Objective Verification Gate (Auto-Loads Local CMS Hooks & Advances Phase)
 ```bash
@@ -187,7 +189,11 @@ Verifies blind review pass + SHA-256 anti-stale lock, scoped container class, si
 ```bash
 python3 <SKILL_DIR>/scripts/export_publish_bundle.py --workspace . --site <site-id> [--slugs <s1> <s2>]
 ```
-Outputs a clean folder containing only compiled `.html` files plus `publish-manifest.json` (locking exact `slug`, `publish_date`, `title`, `lang`, and `expected_url`). When the user explicitly asks to publish, delegate this bundle to the companion `geo-cms-publisher` skill.
+Before the first CMS release, configure `article_url_template` for each language in `profiles/<site>/profile.json` using the site's actual route and `{slug}`. For a new profile, use `init_profile.py --article-url-zh ... --article-url-en ...` or send `article_url_zh` and `article_url_en` to the workbench profile API. Workbench sites created without templates need these values before publication. Existing per-article `expected_urls` take precedence.
+
+Each explicitly selected slug must have every declared language. The manifest retains one `articles` row per HTML file with its SHA-256 digest and adds `publish_groups` in publication order. Actual same-language links determine dependencies. Include unpublished siblings in the selection, or confirm the exact live URLs in the workbench. Resolve date conflicts and circular links before export. Rebuild and re-review any affected content.
+
+Only after explicit user authorization, give the companion `geo-cms-publisher` the manifest, workspace and site guide. It checks the export before upload and runs `scripts/sync_publish.py` after each confirmed group to update the local workbench. This tool only reads local files and records confirmed releases. See the [publisher procedure](../geo-cms-publisher/SKILL.md) for the receipt format.
 
 ### On-Demand Post-Deploy Live Audit (Run After Server Deploy Settles)
 ```bash

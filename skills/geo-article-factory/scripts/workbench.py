@@ -1145,6 +1145,10 @@ def make_handler(
                     "--languages", languages,
                     "--theme-preset", theme_preset,
                 ]
+                for locale in ("zh", "en"):
+                    template = str(body.get(f"article_url_{locale}") or "").strip()
+                    if template:
+                        cmd.extend([f"--article-url-{locale}", template])
                 if layout in ("single-column", "sidebar-toc"):
                     cmd.extend(["--layout", layout])
                 if site_url:
@@ -1416,7 +1420,9 @@ def make_handler(
                 cmd = [
                     sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"),
                     "--article-dir", str(d), "--lang", lang, "--round", str(rnd),
-                    "--mode", "ingest", "--review-mode", review_mode, "--report", *rep_paths,
+                    "--mode", "ingest", "--review-mode", review_mode,
+                    "--author-model", str(body.get("author_model") or "unknown-author"),
+                    "--report", *rep_paths,
                 ]
                 proc = run_utf8(cmd)
                 if proc.returncode != 0:

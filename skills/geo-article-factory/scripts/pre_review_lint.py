@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -28,6 +28,8 @@ from audit_helpers import (  # noqa: E402
     extract_markdown_urls,
     extract_svg_texts,
     resolve_referenced_assets,
+    publish_url_key,
+    inspect_markdown,
 )
 from profile_loader import audit_profile_verified_links_hosts, load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
@@ -91,6 +93,7 @@ def lint_language(
     skip_defensive_copy: bool = False,
     state_title: str = "",
     allow_unverified_first_party: bool = False,
+    expected_url: str = "",
 ) -> dict:
     draft_path = article_dir / f"draft.{lang}.md"
     errors: list[str] = []
@@ -143,11 +146,14 @@ def lint_language(
             warnings.append(f"Invalid terminology_rules regex '{pat}': {exc}")
             continue
         for surf_name, surf_text in surfaces:
+            if rule.get("svg_only") and not surf_name.startswith("svg:"):
+                continue
             for m in rx.finditer(surf_text):
                 snippet = m.group(0)
                 hint = f" -> use '{expect}'" if expect else ""
                 extra = f" ({note})" if note else ""
-                errors.append(f"Terminology rule violated in {surf_name}: matched '{snippet}'{hint}{extra}")
+                findings = warnings if rule.get("severity") == "warning" else errors
+                findings.append(f"Terminology rule violated in {surf_name}: matched '{snippet}'{hint}{extra}")
 
     # 2. Unconditional local/Markdown dead-link ban (NEVER bypassed by allow_any_links)
     local_doc_links = extract_forbidden_local_doc_links(draft_text)
@@ -183,8 +189,15 @@ def lint_language(
     urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
+    anchors = set()
+    if required_links or forbidden_links:
+        template = (profile.get("article_url_template") or {}).get(lang, "")
+        base = expected_url or template.replace("{slug}", slug) or profile.get("site_url") or ""
+        anchors = {urljoin(base, href) for href in inspect_markdown(draft_text)["hrefs"]
+                   if href and not href.startswith("#")}
     if forbidden_links:
-        hit_forbidden = sorted({u for u in urls if u in forbidden_links})
+        forbidden_keys = {publish_url_key(u) for u in forbidden_links}
+        hit_forbidden = sorted({u for u in anchors if publish_url_key(u) in forbidden_keys})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
@@ -218,8 +231,8 @@ def lint_language(
                 errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
 
     # Required sibling links (for batch interlinking)
-    url_set = set(urls)
-    missing_req = [u for u in required_links if u not in url_set]
+    url_set = {publish_url_key(u) for u in anchors}
+    missing_req = [u for u in required_links if publish_url_key(u) not in url_set]
     if missing_req:
         errors.append(f"Missing required cluster sibling link(s): {missing_req}")
 
@@ -251,6 +264,46 @@ def lint_language(
     }
 
 
+def lint_article(article_dir: Path, state: dict, lang: str = "", *, profile_path: str = "",
+                 cluster_links: str = "", skip_defensive_copy: bool = False,
+                 allow_unverified_first_party: bool = False) -> dict:
+    """Use the same site, cluster, and language rules for CLI and review jobs."""
+    pid = state.get("profile_id") or state.get("site")
+    explicit_pp = Path(profile_path) if profile_path else (
+        Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
+    )
+    profile = load_profile(pid, workspace=article_dir.parent.parent, profile_path=explicit_pp)
+    langs = [lang] if lang else (state.get("languages") or profile["languages"])
+    slug = state["slug"]
+
+    cluster_path = cluster_links.strip()
+    if not cluster_path and state.get("cluster_links_path"):
+        cluster_path = str(state["cluster_links_path"])
+
+    state_titles = state.get("titles") if isinstance(state.get("titles"), dict) else {}
+    reports = [
+        lint_language(
+            article_dir=article_dir,
+            profile=profile,
+            slug=slug,
+            lang=lang,
+            cluster_links_path=cluster_path,
+            skip_defensive_copy=skip_defensive_copy,
+            state_title=str(state_titles.get(lang) or ""),
+            expected_url=(state.get("expected_urls") or {}).get(lang, ""),
+            allow_unverified_first_party=allow_unverified_first_party,
+        )
+        for lang in langs
+    ]
+    all_passed = all(r["passed"] for r in reports)
+    return {
+        "site": profile["id"],
+        "slug": slug,
+        "all_passed": all_passed,
+        "reports": reports,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic pre-review linter for GEO drafts, SVG text, and URLs.")
     parser.add_argument("--article-dir", required=True)
@@ -263,41 +316,11 @@ def main() -> int:
 
     article_dir = Path(args.article_dir).expanduser().resolve()
     state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
-    pid = state.get("profile_id") or state.get("site")
-    explicit_pp = Path(args.profile_path) if args.profile_path else (
-        Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
-    )
-    profile = load_profile(pid, workspace=article_dir.parent.parent, profile_path=explicit_pp)
-    langs = [args.lang] if args.lang else (state.get("languages") or profile["languages"])
-    slug = state["slug"]
-
-    cluster_path = args.cluster_links.strip()
-    if not cluster_path and state.get("cluster_links_path") and Path(state["cluster_links_path"]).is_file():
-        cluster_path = str(state["cluster_links_path"])
-
-    state_titles = state.get("titles") if isinstance(state.get("titles"), dict) else {}
-    reports = [
-        lint_language(
-            article_dir=article_dir,
-            profile=profile,
-            slug=slug,
-            lang=lang,
-            cluster_links_path=cluster_path,
-            skip_defensive_copy=args.skip_defensive_copy,
-            state_title=str(state_titles.get(lang) or ""),
-            allow_unverified_first_party=args.allow_unverified_first_party,
-        )
-        for lang in langs
-    ]
-    all_passed = all(r["passed"] for r in reports)
-    out = {
-        "site": profile["id"],
-        "slug": slug,
-        "all_passed": all_passed,
-        "reports": reports,
-    }
+    out = lint_article(article_dir, state, args.lang, profile_path=args.profile_path,
+                       cluster_links=args.cluster_links, skip_defensive_copy=args.skip_defensive_copy,
+                       allow_unverified_first_party=args.allow_unverified_first_party)
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0 if all_passed else 1
+    return 0 if out["all_passed"] else 1
 
 
 if __name__ == "__main__":
