@@ -198,6 +198,10 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
             if isinstance(data, dict):
                 if data.get("site_id", site) != site:
                     raise ValueError(f"Wrong site in batch for {slug}")
+                if data.get("strict_siblings") and len(data.get("articles", [])) > 1:
+                    for peer in data["articles"]:
+                        if not all((peer.get("urls") or {}).get(row["lang"]) for _, _, row in items):
+                            raise ValueError(f"Missing strict batch URL for {peer['slug']}. Reconcile the batch links.")
                 for sibling in data.get("articles", []):
                     for lang, url in sibling.get("urls", {}).items():
                         register(site, sibling["slug"], lang, url)

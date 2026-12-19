@@ -265,6 +265,13 @@ class BundlePlanTest(unittest.TestCase):
                                      expected_url=base + "second")["errors"]
             self.assertIn("Missing required", str(check(base + "first")))
             self.assertEqual(check("[First](?slug=first)"), [])
+            from verify_html import audit_file
+            probe = ws / "probe.html"
+            probe.write_text('<a href="?slug=first">first</a>', encoding="utf-8")
+            profile["article_url_template"] = {"zh": base + "{slug}"}
+            rep = audit_file(probe, profile, article_dir=article, forbidden_links={base + "first"},
+                             skip_review_gate=True)
+            self.assertIn("Forbidden future-dated", str(rep["errors"]))
             with self.assertRaisesRegex(ValueError, "MISSING_REQUIRED_LINK"):
                 epb.export_bundle(ws, ws / "out", allow_unverified=True)
 

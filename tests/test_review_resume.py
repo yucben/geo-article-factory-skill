@@ -432,6 +432,19 @@ class ReviewResumeTest(unittest.TestCase):
         self.assertEqual(out_retry["reused_reviewers"], [])
         self.assertEqual(self.calls().count(REVIEWER_B), before_b + 1)
 
+    def test_precise_scores_are_distinct_in_both_arrival_orders(self):
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        from run_panel_review import evaluate_results, _report_parsed_sha256
+        for reverse in (False, True):
+            results = []
+            for model, score, fact in [(REVIEWER_A, 85, 22), (REVIEWER_B, 84.999, 21.999), (AUTHOR, 86, 23)]:
+                parsed = {"total_score": score, "scores": {"factual_fidelity": fact}, "p0_blockers": []}
+                results.append({"reviewer_model": model, "parsed": parsed,
+                                "parsed_sha256": _report_parsed_sha256(parsed)})
+            out = evaluate_results(results[::-1] if reverse else results, {}, "zh", 1, "unknown-author")
+            self.assertEqual(out["valid_reviewer_count"], 3)
+            self.assertEqual(out["decision"], "revise_p0_or_fact_floor")
+
     def test_scores_below_threshold_are_not_rounded_up(self):
         for rnd, score in ((1, 84.01), (2, 84.01), (3, 79.01)):
             self.set_behaviors({REVIEWER_A: {"mode": "success", "score": score},

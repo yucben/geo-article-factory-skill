@@ -143,6 +143,8 @@ class ReleaseSyncTest(unittest.TestCase):
             update_article_publish_state(self.article, dict(status="published", live_urls=equivalents))
         state.write_bytes(before)
         receipt = dict(slug=self.slug, site_id="huaxia", manifest_sha256=preflight["manifest_sha256"],
+                       confirmed_titles={r["lang"]: r["title"] for r in rows},
+                       body_matches={"zh": True, "en": True},
                        live_urls=urls, confirmed_release_id="release-1", status="published",
                        published_at="2026-12-19T14:15:16+08:00")
         path = self.ws / "receipt.json"
@@ -157,7 +159,8 @@ class ReleaseSyncTest(unittest.TestCase):
             update_article_publish_state(self.article, dict(status="published", live_urls=wrong))
         with self.assertRaises(ValueError):
             update_article_publish_state(self.article, dict(status="published", live_urls={"en": urls["zh"], "zh": urls["en"]}))
-        for mismatch in [dict(live_urls=wrong), dict(live_urls={"zh": urls["zh"]}),
+        for mismatch in [dict(confirmed_titles={}), dict(confirmed_html_sha256={"en": "old"}),
+                         dict(body_matches={"zh": True, "en": False}), dict(live_urls=wrong), dict(live_urls={"zh": urls["zh"]}),
                          dict(status="draft"), dict(confirmed_release_id=""), dict(site_id="other"),
                          dict(slug="../bad"), dict(manifest_sha256="0"*64), dict(published_at="2026-12-15")]:
             submit(ok=False, **mismatch)

@@ -74,11 +74,15 @@ python3 <GEO_FACTORY_SKILL_DIR>/scripts/sync_publish.py --workspace <workspace> 
   "status": "published",
   "confirmed_release_id": "<saved CMS release ID>",
   "published_at": "2026-12-18T09:00:00+08:00",
+  "confirmed_titles": {"zh": "<read-back Chinese title>", "en": "<read-back English title>"},
+  "body_matches": {"zh": true, "en": true},
   "live_urls": {"zh": "<confirmed Chinese URL>", "en": "<confirmed English URL>"}
 }
 ```
 
-Record exactly the languages in the group. Run the following command immediately after confirmation. Omit `--apply` for a local preview. An identical receipt is safe to replay. If a conflict is reported, stop and reconcile before proceeding. This command makes no CMS requests.
+Record exactly the languages in the group. Read titles from the saved version. If the CMS returns the original upload bytes, include `confirmed_html_sha256` with a digest per language computed from those returned bytes. For CMSs that transform markup or extract images, compare the saved paragraphs, headings, media and links for each language to the corresponding source, and set `body_matches` only for confirmed matches. The local importer relies on this publisher-side comparison. Stop on a mismatch or unavailable readback.
+
+Run the following command immediately after confirmation. Omit `--apply` for a local preview. An identical receipt is safe to replay. If a conflict is reported, stop and reconcile before proceeding. This command makes no CMS requests.
 
 ```bash
 python3 <GEO_FACTORY_SKILL_DIR>/scripts/sync_publish.py --workspace <workspace> --manifest <bundle-dir>/publish-manifest.json --receipt <bundle-dir>/<slug>.receipt.json --apply

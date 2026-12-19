@@ -30,6 +30,7 @@ from audit_helpers import (  # noqa: E402
     is_forbidden_local_doc_href,
     resolve_referenced_assets,
     scoring_policy_sha256,
+    publish_url_key,
     review_round_sets,
     sha256_file,
 )
@@ -120,7 +121,7 @@ class StaticAuditor(HTMLParser):
                 scheme = self.site_url.split("://", 1)[0] if "://" in self.site_url else "https"
                 self.external_links.append(f"{scheme}:{href}".split("#", 1)[0])
             elif self.site_url and href and not href.startswith(("mailto:", "tel:", "javascript:", "data:")):
-                resolved = urljoin(self.site_url.rstrip("/") + "/", href).split("#", 1)[0]
+                resolved = urljoin(self.site_url, href).split("#", 1)[0]
                 if re.match(r"^https?://", resolved, re.I):
                     self.external_links.append(resolved)
         elif t == "table":
@@ -510,7 +511,16 @@ def audit_file(
     cms_cfg = profile["cms_constraints"]
     max_bytes = int(cms_cfg.get("max_html_bytes", 2 * 1024 * 1024))
 
-    auditor = StaticAuditor(wrapper, site_url=profile.get("site_url", ""))
+    state_obj = None
+    base = profile.get("site_url", "")
+    if article_dir is not None:
+        sp = article_dir / "state.json"
+        if sp.is_file():
+            state_obj = json.loads(sp.read_text(encoding="utf-8"))
+        slug = (state_obj or {}).get("slug") or article_dir.name
+        template = (profile.get("article_url_template") or {}).get(lang, "")
+        base = ((state_obj or {}).get("expected_urls") or {}).get(lang) or template.replace("{slug}", slug) or base
+    auditor = StaticAuditor(wrapper, site_url=base)
     auditor.feed(raw)
     auditor.close()
 
@@ -575,7 +585,8 @@ def audit_file(
     warnings.extend(audit_meta_description(meta_desc, auditor.h1_texts[0] if auditor.h1_texts else "", lang=lang))
 
     if forbidden_links:
-        hit_forbidden = sorted({u for u in auditor.external_links if u in forbidden_links})
+        forbidden_keys = {publish_url_key(u) for u in forbidden_links}
+        hit_forbidden = sorted({u for u in auditor.external_links if publish_url_key(u) in forbidden_keys})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
@@ -622,13 +633,6 @@ def audit_file(
 
     review_gate: dict = {"status": "skipped"}
     if article_dir is not None:
-        state_obj = None
-        sp = article_dir / "state.json"
-        if sp.is_file():
-            try:
-                state_obj = json.loads(sp.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                state_obj = None
         if not skip_review_gate:
             errors.extend(audit_build_provenance(article_dir, html_path, lang, state=state_obj))
         rg_errors, rg_warnings, review_gate = audit_review_gate(

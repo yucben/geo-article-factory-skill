@@ -124,6 +124,11 @@ def main() -> int:
             "urls": _build_article_urls(slug, langs, templates),
         })
 
+    if args.strict_siblings and len(article_records) > 1:
+        for lang in langs:
+            if any(not item["urls"].get(lang) for item in article_records):
+                parser.error(f"--strict-siblings requires article_url_template.{lang} before initialization")
+
     # Compute per-article allowed, recommended & forbidden sibling URLs
     allowed_by_slug: dict[str, dict[str, list[str]]] = {}
     recommended_by_slug: dict[str, dict[str, list[str]]] = {}

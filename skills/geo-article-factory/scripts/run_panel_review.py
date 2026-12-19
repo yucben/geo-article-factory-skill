@@ -123,17 +123,17 @@ def _canonical_json_sha256(obj: object) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _report_parsed_sha256(parsed: dict | None) -> str | None:
+def _report_parsed_sha256(parsed: dict | None, *, legacy: bool = False) -> str | None:
     if not isinstance(parsed, dict):
         return None
-    # Legacy summaries kept two decimals. Match their identity without rounding the
-    # values used for scoring. Automated reuse also verifies the full raw bytes.
+    # Only old persisted summaries lost precision. Current reviewers must remain distinct.
+    number = (lambda value: round(float(value), 2)) if legacy else float
     data = dict(parsed)
     if _is_finite_num(data.get("total_score")):
-        data["total_score"] = round(float(data["total_score"]), 2)
+        data["total_score"] = number(data["total_score"])
     scores = data.get("scores")
     if isinstance(scores, dict) and _is_finite_num(scores.get("factual_fidelity")):
-        data["scores"] = {**scores, "factual_fidelity": round(float(scores["factual_fidelity"]), 2)}
+        data["scores"] = {**scores, "factual_fidelity": number(scores["factual_fidelity"])}
     return _canonical_json_sha256(data)
 
 
@@ -163,9 +163,9 @@ def _recorded_reports(article_dir: Path, row: dict) -> set[str]:
         if "input_fingerprints" in summary:
             continue  # A newer attempt has its own report_digests row.
         for result in summary.get("results", []):
-            digest = _report_parsed_sha256(result.get("parsed"))
+            digest = _report_parsed_sha256(result.get("parsed"), legacy=True)
             if digest:
-                retired.add(digest)
+                retired.add("legacy:" + digest)
     return retired
 
 
@@ -519,11 +519,12 @@ def evaluate_results(
             continue
 
         # Normalize numeric total_score in parsed payload to prevent raw string/HTML injection downstream
-        p["total_score"] = round(float(raw_total), 2)
-        sub["factual_fidelity"] = round(fact_val, 2)
+        p["total_score"] = float(raw_total)
+        sub["factual_fidelity"] = fact_val
 
         chash = str(r.get("parsed_sha256") or r.get("content_sha256") or "")
-        if chash and chash in seen_hashes:
+        legacy_match = used_reports and ("legacy:" + _report_parsed_sha256(p, legacy=True)) in used_reports
+        if legacy_match or (chash and chash in seen_hashes):
             schema_errors.append(f"{rev_name}: duplicate report content ignored")
             continue
         if chash:

@@ -71,10 +71,18 @@ def record_release(workspace: Path, path: Path, receipt: dict, *, apply: bool = 
         plan = check_plan(workspace, path)
         if receipt["manifest_sha256"] != plan["manifest_sha256"]:
             raise ValueError("Receipt belongs to a different export.")
-        urls = {a["lang"]: a["expected_url"] for a in plan["articles"]
-                if (a["site_id"], a["slug"]) == (receipt["site_id"], slug)}
+        rows = [a for a in plan["articles"] if (a["site_id"], a["slug"]) == (receipt["site_id"], slug)]
+        urls = {a["lang"]: a["expected_url"] for a in rows}
         if not urls or urls != receipt["live_urls"]:
             raise ValueError("CMS did not confirm every expected URL in the correct language.")
+        if receipt.get("confirmed_titles") != {a["lang"]: a["title"] for a in rows}:
+            raise ValueError("Confirmed CMS titles differ from the selected languages.")
+        hashes = {a["lang"]: a["html_sha256"] for a in rows}
+        if "confirmed_html_sha256" in receipt:
+            if receipt["confirmed_html_sha256"] != hashes:
+                raise ValueError("CMS source HTML differs from the selected version.")
+        elif any((receipt.get("body_matches") or {}).get(lang) is not True for lang in urls):
+            raise ValueError("Confirm each published body against the selected HTML after CMS processing.")
         release = receipt["confirmed_release_id"]
         if receipt["status"] != "published" or not isinstance(release, str) or not release.strip():
             raise ValueError("CMS has not confirmed this release.")
@@ -85,9 +93,12 @@ def record_release(workspace: Path, path: Path, receipt: dict, *, apply: bool = 
         if (state.get("site") or state.get("profile_id")) != receipt["site_id"] or state.get("slug") != slug:
             raise ValueError("Article identity does not match the confirmed site and slug.")
         existing = state.get("publish") or {}
-        confirmation = {"manifest_sha256": plan["manifest_sha256"], "release_id": release}
+        confirmation = {"manifest_sha256": plan["manifest_sha256"], "release_id": release,
+                        "content_check": "source_sha256" if "confirmed_html_sha256" in receipt else "publisher_readback"}
         if existing.get("status") == "published":
-            if (existing.get("confirmation") == confirmation and existing.get("live_urls") == urls
+            old = existing.get("confirmation") or {}
+            if (old.get("manifest_sha256") == confirmation["manifest_sha256"] and old.get("release_id") == release
+                    and existing.get("live_urls") == urls
                     and existing.get("published_at") == timestamp):
                 return {"slug": slug, "action": "unchanged"}
             raise ValueError("Conflicting local publication. Reconcile the saved release first.")
