@@ -193,7 +193,7 @@ class MediaProvenanceTest(unittest.TestCase):
             self.assertIn("raster_hashes", declared)
             self.assertEqual(set(declared["raster_hashes"]), {"assets/cover.png"})
             self.assertEqual(declared["raster_hashes"]["assets/cover.png"], _sha256_bytes(PNG_A))
-            self.assertEqual(declared["svg_hashes"]["assets/flow.svg"], _sha256_bytes(SAMPLE_SVG.encode("utf-8")))
+            self.assertEqual(declared["svg_hashes"]["assets/flow.svg"], _sha256_bytes((assets / "flow.svg").read_bytes()))
 
             html_path = Path(out["file"])
             state = json.loads((art / "state.json").read_text(encoding="utf-8"))

@@ -41,7 +41,8 @@ class ReviewResumeTest(unittest.TestCase):
         self.draft.write_text("# 盲评重试测试\n\n正文第一版。\n", encoding="utf-8")
 
         self.config_path = self.ws / "stub-config.json"
-        self.log_path = self.ws / "stub-calls.log"
+        self.log_path = self.ws / "stub-calls"
+        self.log_path.mkdir()
         self.stub = self.ws / "offline_runner.py"
         self.stub.write_text(
             "import argparse, json, pathlib, sys\n"
@@ -56,8 +57,8 @@ class ReviewResumeTest(unittest.TestCase):
             "ap.add_argument('--fallback', action='store_true')\n"
             "ap.add_argument('--timeout')\n"
             "args = ap.parse_args()\n"
-            f"with open({repr(str(self.log_path))}, 'a', encoding='utf-8') as f:\n"
-            "    f.write(args.reviewer_model + '\\n')\n"
+            f"calls = pathlib.Path({repr(str(self.log_path))})\n"
+            "(calls / pathlib.Path(args.report_out).name).write_text(args.reviewer_model, encoding='utf-8')\n"
             f"cfg = json.loads(pathlib.Path({repr(str(self.config_path))}).read_text(encoding='utf-8'))\n"
             "b = cfg.get(args.reviewer_model, {'mode': 'fail'})\n"
             "if b.get('mode') == 'quota':\n"
@@ -91,9 +92,7 @@ class ReviewResumeTest(unittest.TestCase):
         self.config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def calls(self) -> list[str]:
-        if not self.log_path.is_file():
-            return []
-        return self.log_path.read_text(encoding="utf-8").splitlines()
+        return [file.read_text(encoding="utf-8") for file in self.log_path.iterdir()]
 
     def run_panel(
         self,
