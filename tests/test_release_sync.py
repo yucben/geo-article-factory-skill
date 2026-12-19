@@ -63,7 +63,7 @@ class ReleaseSyncTest(unittest.TestCase):
             report = {"total_score": score, "scores": {"factual_fidelity": 24}, "p0_blockers": []}
             path.write_text("```json\n" + json.dumps(report) + "\n```", encoding="utf-8")
 
-        save(first, 95)
+        save(first, 95.125)
         save(second, 93)
         self.call(*self.panel, "--mode", "prompt-only")
         ingest = [*self.panel, "--mode", "ingest"]

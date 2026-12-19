@@ -460,11 +460,9 @@ def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
 
 @lru_cache(maxsize=16)
 def _draft_images(text: str) -> tuple:
-    """Use the builder for reference definitions, escaped quotes and complex image syntax."""
-    inline = list(MD_IMAGE_RE.finditer(text))
-    if len(inline) == text.count("![") and not ("![" in text and "\\" in text):
-        return tuple(((m[1] or "").strip(), unquote((m[2] or m[3] or "").strip()),
-                      (m[4] or m[5] or m[6] or "").strip()) for m in inline)
+    """Resolve review-visible slots with the same MarkdownIt tokens as the builder."""
+    if "![" not in text:
+        return ()
     helper = Path(__file__).with_name("build_html.mjs")
     proc = subprocess.run(["node", str(helper), "--image-slots"], input=text, encoding="utf-8",
                           capture_output=True, timeout=30)

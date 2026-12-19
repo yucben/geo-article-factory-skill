@@ -37,6 +37,19 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 class MediaProvenanceTest(unittest.TestCase):
+    def test_parenthesized_photo_caption_is_reviewed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            art = Path(tmp)
+            (art / "assets").mkdir()
+            draft = art / "draft.zh.md"
+            draft.write_text("![](assets/cover(1).png)", encoding="utf-8")
+            hashes = []
+            for caption in ("first", "second"):
+                data = {"images": [{"file": "cover(1).png", "caption_zh": caption}]}
+                (art / "assets/manifest.json").write_text(json.dumps(data), encoding="utf-8")
+                hashes.append(ah.compute_review_fingerprints(art, "zh", draft)["review_manifest_sha256"])
+            self.assertNotEqual(*hashes)
+
     def test_review_manifest_scope_and_legacy_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             art = Path(tmp) / "article"

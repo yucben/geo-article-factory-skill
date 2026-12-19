@@ -28,7 +28,7 @@ from audit_helpers import (  # noqa: E402
     extract_markdown_urls,
     extract_svg_texts,
     resolve_referenced_assets,
-    normalize_url_key,
+    publish_url_key,
 )
 from profile_loader import audit_profile_verified_links_hosts, load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
@@ -188,8 +188,8 @@ def lint_language(
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
     if forbidden_links:
-        forbidden_keys = {normalize_url_key(u) for u in forbidden_links}
-        hit_forbidden = sorted({u for u in urls if normalize_url_key(u) in forbidden_keys})
+        forbidden_keys = {publish_url_key(u) for u in forbidden_links}
+        hit_forbidden = sorted({u for u in urls if publish_url_key(u) in forbidden_keys})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
@@ -223,8 +223,8 @@ def lint_language(
                 errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
 
     # Required sibling links (for batch interlinking)
-    url_set = {normalize_url_key(u) for u in urls}
-    missing_req = [u for u in required_links if normalize_url_key(u) not in url_set]
+    url_set = {publish_url_key(u) for u in urls}
+    missing_req = [u for u in required_links if publish_url_key(u) not in url_set]
     if missing_req:
         errors.append(f"Missing required cluster sibling link(s): {missing_req}")
 

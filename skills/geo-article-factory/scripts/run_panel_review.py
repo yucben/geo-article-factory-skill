@@ -40,6 +40,7 @@ from audit_helpers import (  # noqa: E402
     extract_markdown_urls,
     extract_svg_texts,
     normalize_url_key,
+    publish_url_key,
     resolve_referenced_assets,
     scoring_policy_sha256,
     review_round_sets,
@@ -125,13 +126,14 @@ def _canonical_json_sha256(obj: object) -> str:
 def _report_parsed_sha256(parsed: dict | None) -> str | None:
     if not isinstance(parsed, dict):
         return None
-    # Older summaries normalized numeric fields to floats, while raw JSON may use integers.
+    # Legacy summaries kept two decimals. Match their identity without rounding the
+    # values used for scoring. Automated reuse also verifies the full raw bytes.
     data = dict(parsed)
     if _is_finite_num(data.get("total_score")):
-        data["total_score"] = float(data["total_score"])
+        data["total_score"] = round(float(data["total_score"]), 2)
     scores = data.get("scores")
     if isinstance(scores, dict) and _is_finite_num(scores.get("factual_fidelity")):
-        data["scores"] = {**scores, "factual_fidelity": float(scores["factual_fidelity"])}
+        data["scores"] = {**scores, "factual_fidelity": round(float(scores["factual_fidelity"]), 2)}
     return _canonical_json_sha256(data)
 
 
@@ -391,7 +393,7 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                 draft_urls = list(dict.fromkeys(
                     extract_markdown_urls(draft, site_url=str(profile.get("site_url") or ""))
                 ))
-                forbidden_keys = {normalize_url_key(u) for u in forbidden_links if normalize_url_key(u)}
+                forbidden_keys = {publish_url_key(u) for u in forbidden_links if publish_url_key(u)}
                 allow_keys = {
                     normalize_url_key(u) for u in (*vlinks, *extra_allowed) if normalize_url_key(u)
                 }
@@ -406,7 +408,7 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                     err_blob = "\n".join(link_errors)
                     for u in draft_urls:
                         ukey = normalize_url_key(u)
-                        if ukey and ukey in forbidden_keys:
+                        if ukey and publish_url_key(u) in forbidden_keys:
                             tag = "FORBIDDEN_FUTURE_SIBLING"
                         elif (ukey and ukey in allow_keys) or (profile.get("allow_any_links") and u not in err_blob):
                             tag = "VERIFIED"
