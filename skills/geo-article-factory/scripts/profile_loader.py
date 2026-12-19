@@ -92,6 +92,8 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
                 "expect": str(rule.get("expect") or "").strip(),
                 "langs": [str(l).strip() for l in (rule.get("langs") or []) if str(l).strip() in VALID_LANGS],
                 "note": str(rule.get("note") or "").strip(),
+                "severity": "warning" if rule.get("severity") == "warning" else "error",
+                "svg_only": rule.get("svg_only") is True,
             }
             for rule in (data.get("terminology_rules") or [])
             if isinstance(rule, dict) and str(rule.get("pattern") or "").strip()

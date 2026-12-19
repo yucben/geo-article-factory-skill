@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from graphlib import CycleError, TopologicalSorter
+import heapq
 from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
 import shutil
 import sys
+from urllib.parse import urljoin
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from audit_helpers import sha256_file  # noqa: E402
+from audit_helpers import normalize_url_key, sha256_file  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
 configure_utf8_stdio()
 from verify_html import audit_build_provenance, audit_review_gate  # noqa: E402
+
+def article_profile_path(state: dict) -> Path | None:
+    path = state.get("profile_path")
+    return Path(path) if path and Path(path).is_file() else None
 
 
 def resolve_expected_url(state: dict, profile: dict | None, slug: str, lang: str) -> str:
@@ -123,6 +130,124 @@ def _extract_meta_description(article_dir: Path, html_file: Path, lang: str, sta
     return ""
 
 
+class _AnchorHrefParser(HTMLParser):
+    """Collect parsed <a href> values from compiled formal HTML."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        href = attr_map.get("href", "").strip()
+        if href:
+            self.hrefs.append(href)
+
+
+def publish_groups(articles: list[dict]) -> list[dict]:
+    groups = []
+    for item in articles:
+        if not groups or (groups[-1]["site_id"], groups[-1]["slug"]) != (item["site_id"], item["slug"]):
+            groups.append({k: item[k] for k in ("site_id", "slug", "publish_date")})
+            groups[-1]["languages"] = []
+        groups[-1]["languages"].append(item["lang"])
+    return groups
+
+
+def _link_key(url: str) -> str:
+    return normalize_url_key(url.split("?", 1)[0])
+
+
+def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -> list:
+    """Order by date, breaking ties with actual links between language peers."""
+    targets = {}
+    dates = {}
+    seen_clusters = set()
+
+    def register(site, slug, lang, url):
+        key = (site, lang, _link_key(url))
+        if key[-1] and targets.setdefault(key, slug) != slug:
+            raise ValueError(f"Ambiguous publication URL: {url}")
+
+    # Unselected articles may still be linked, including articles from another batch.
+    selected_sites = {site for site, _ in groups}
+    for (site, slug), state in states.items():
+        if site not in selected_sites:
+            continue
+        for lang, url in (state.get("expected_urls") or {}).items():
+            register(site, slug, lang, url)
+        if (site, slug) not in groups:
+            try:
+                profile_key = (site, article_profile_path(state))
+                if profile_key not in profiles:
+                    profiles[profile_key] = load_profile(site, workspace=workspace, profile_path=profile_key[1])
+                profile = profiles[profile_key]
+            except FileNotFoundError:
+                continue
+            for lang in state.get("languages") or profile["languages"]:
+                register(site, slug, lang, resolve_expected_url(state, profile, slug, lang))
+
+    for (site, slug), items in groups.items():
+        dates[site, slug] = items[0][2]["publish_date"]
+        for _, _, item in items:
+            register(site, slug, item["lang"], item["expected_url"])
+        cluster = states[site, slug].get("cluster_links_path")
+        if cluster and cluster not in seen_clusters:
+            seen_clusters.add(cluster)
+            path = workspace / cluster
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                if data.get("site_id", site) != site:
+                    raise ValueError(f"Wrong site in batch for {slug}")
+                for sibling in data.get("articles", []):
+                    for lang, url in sibling.get("urls", {}).items():
+                        register(site, sibling["slug"], lang, url)
+
+    graph = TopologicalSorter()
+    for source, items in groups.items():
+        site, slug = source
+        graph.add(source)
+        for _, path, item in items:
+            parser = _AnchorHrefParser()
+            parser.feed(path.read_text(encoding="utf-8"))
+            parser.close()
+            lang = item["lang"]
+            for href in parser.hrefs:
+                key = _link_key(urljoin(item["expected_url"], href))
+                target = targets.get((site, lang, key))
+                if not target or target == slug:
+                    continue
+                dest = (site, target)
+                if dest not in groups:
+                    pub = states.get(dest, {}).get("publish") or {}
+                    live = (pub.get("live_urls") or {}).get(lang, "")
+                    if pub.get("status") != "published" or _link_key(live) != key:
+                        raise ValueError(f"UNCONFIRMED_LIVE_TARGET: {slug} ({lang}) links to {target}. "
+                                         "Include that article or confirm its live URL.")
+                elif not any(row["lang"] == lang and _link_key(row["expected_url"]) == key
+                             for _, _, row in groups[dest]):
+                    raise ValueError(f"MISSING_LINK_TARGET: {slug} ({lang}) links to unavailable {href}")
+                elif dates[dest] > dates[source]:
+                    raise ValueError(f"DEPENDENCY_DATE_CONFLICT: {slug} links to later article {target}")
+                else:
+                    graph.add(source, dest)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise ValueError(f"DEPENDENCY_CYCLE: {exc.args[1]}") from exc
+    ready = []
+    ordered = []
+    while graph.is_active():
+        for group in graph.get_ready():
+            heapq.heappush(ready, (dates[group], group))
+        _, group = heapq.heappop(ready)
+        ordered.extend(groups[group])
+        graph.done(group)
+    return ordered
+
+
 def build_publish_manifest_entries(
     workspace: Path,
     site_filter: str = "all",
@@ -130,69 +255,78 @@ def build_publish_manifest_entries(
     allow_unverified: bool = False,
     allow_unreviewed: bool = False,
 ) -> tuple[list[tuple[str, Path, dict]], dict, list[str]]:
-    """Collect verified dist/*.html files and construct verbatim publish-manifest entries."""
+    """Validate the declared delivery set before writing any files."""
     ws = workspace.expanduser().resolve()
-    articles_root = ws / "articles"
-    items: list[tuple[str, Path, dict]] = []
-    skipped_reasons: list[str] = []
-    profile_cache: dict[str, dict | None] = {}
-
-    if not articles_root.is_dir():
-        return [], {}, []
-
-    for p in sorted(articles_root.iterdir()):
-        if not p.is_dir() or not (p / "state.json").is_file():
+    groups, states, profiles, guides = {}, {}, {}, {}
+    names = set()
+    errors = []
+    missing = set(slug_filter or ())
+    for state_path in sorted((ws / "articles").glob("*/state.json")):
+        folder = state_path.parent
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        site = state.get("site") or state.get("profile_id") or ""
+        slug = state.get("slug") or folder.name
+        if site_filter != "all" and site != site_filter:
             continue
-        st = json.loads((p / "state.json").read_text(encoding="utf-8"))
-        slug = str(st.get("slug") or p.name)
-        art_site = str(st.get("site") or st.get("profile_id") or "")
-        if site_filter != "all" and art_site != site_filter:
-            continue
+        if (site, slug) in states:
+            raise ValueError(f"DUPLICATE_ARTICLE_LANG_PAIR: duplicate slug {slug} for {site}")
+        states[site, slug] = state
         if slug_filter and slug not in slug_filter:
             continue
-        dist_dir = p / "dist"
-        if not dist_dir.is_dir():
+        missing.discard(slug)
+        if folder.name != slug or folder.is_symlink() or state_path.is_symlink():
+            errors.append(f"Article directory does not match slug: {slug}")
             continue
-
-        if art_site not in profile_cache:
-            try:
-                profile_cache[art_site] = load_profile(art_site, workspace=ws)
-            except Exception:
-                profile_cache[art_site] = None
-        prof = profile_cache[art_site]
-        pub_date = re.sub(r"[^0-9-]", "", str(st.get("publish_date") or ""))
-        titles = st.get("titles") or {}
-
-        for hf in sorted(dist_dir.glob("*.html")):
+        dist = folder / "dist"
+        if not any(dist.glob("*.html")):
+            if slug_filter or state.get("phase") == "completed":
+                errors.append(f"MISSING_DIST: {slug} has no compiled HTML")
+            continue
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+            raise ValueError(f"Invalid article slug: {slug}")
+        profile_key = (site, article_profile_path(state))
+        if profile_key not in profiles:
+            profiles[profile_key] = load_profile(site, workspace=ws, profile_path=profile_key[1])
+        profile = profiles[profile_key]
+        guide = profile.get("_meta", {}).get("publish_guide_path")
+        if guide:
+            guides[site] = guide
+        langs = state.get("languages", profile["languages"])
+        if not langs or not isinstance(langs, list) or not set(langs) <= {"en", "zh"} or len(set(langs)) != len(langs):
+            raise ValueError(f"Invalid or duplicate languages for {slug}")
+        date = state.get("publish_date") or ""
+        if date and datetime.strptime(date, "%Y-%m-%d").strftime("%Y-%m-%d") != date:
+            raise ValueError(f"Invalid publish date for {slug}")
+        titles = state.get("titles") or {}
+        for lang in langs:
+            hf = dist / f"{slug}-{lang}.html"
             if not hf.is_file():
+                errors.append(f"INCOMPLETE_DIST: missing {slug} ({lang})")
                 continue
-            m = re.search(r"-(zh|en)\.html$", hf.name)
-            lang = m.group(1) if m else (st.get("languages") or ["zh"])[0]
+            digest = sha256_file(hf)
             if not allow_unverified:
-                err = _check_verified_and_fresh(p, hf, lang, require_review_gate=not allow_unreviewed)
-                if err:
-                    skipped_reasons.append(err)
+                error = _check_verified_and_fresh(folder, hf, lang, require_review_gate=not allow_unreviewed)
+                if error:
+                    errors.append(error)
                     continue
-            raw_out_name = f"{pub_date}_{hf.name}" if pub_date else hf.name
-            safe_out_name = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(raw_out_name).name)
+            name = f"{date}_{hf.name}" if date else hf.name
+            if name in names:
+                raise ValueError(f"DUPLICATE_OUTPUT_NAME: {name}")
+            names.add(name)
             entry = {
-                "site_id": art_site,
-                "slug": slug,
-                "lang": lang,
+                "site_id": site, "slug": slug, "lang": lang,
                 "title": str(titles.get(lang) or titles.get("zh") or titles.get("en") or slug),
-                "meta_description": _extract_meta_description(p, hf, lang, st),
-                "publish_date": str(st.get("publish_date") or ""),
-                "expected_url": resolve_expected_url(st, prof, slug, lang),
-                "html_file": safe_out_name,
+                "meta_description": _extract_meta_description(folder, hf, lang, state),
+                "publish_date": date,
+                "expected_url": resolve_expected_url(state, profile, slug, lang),
+                "html_file": name, "html_sha256": digest,
             }
-            items.append((safe_out_name, hf, entry))
-
-    publish_guides = {}
-    for sid, prof in profile_cache.items():
-        if prof and prof.get("_meta", {}).get("publish_guide_path"):
-            publish_guides[sid] = prof["_meta"]["publish_guide_path"]
-
-    return items, publish_guides, skipped_reasons
+            groups.setdefault((site, slug), []).append((name, hf, entry))
+    if missing:
+        errors.append(f"MISSING_REQUESTED_SLUG: {sorted(missing)}")
+    if errors:
+        return [], guides, errors
+    return _order_groups(ws, groups, states, profiles), guides, []
 
 
 def export_bundle(
@@ -210,7 +344,7 @@ def export_bundle(
         allow_unverified=allow_unverified,
         allow_unreviewed=allow_unreviewed,
     )
-    if skipped_reasons and not allow_unverified:
+    if skipped_reasons:
         raise ValueError("Blocked unverified or stale dist HTML(s): " + " | ".join(skipped_reasons))
     if not items:
         raise ValueError("No verified dist/*.html files matched the requested filter.")
@@ -220,9 +354,12 @@ def export_bundle(
     copied_htmls: list[str] = []
     for safe_out_name, src_html, entry in items:
         shutil.copy2(src_html, dest_dir / safe_out_name)
+        if sha256_file(dest_dir / safe_out_name) != entry["html_sha256"]:
+            raise ValueError(f"HTML changed during export: {safe_out_name}")
         copied_htmls.append(safe_out_name)
         manifest_articles.append(entry)
 
+    plan = publish_groups(manifest_articles)
     manifest = {
         "schema_version": 1,
         "site_filter": site_filter,
@@ -231,6 +368,7 @@ def export_bundle(
         "publish_guides": publish_guides,
         "article_count": len(manifest_articles),
         "articles": manifest_articles,
+        "publish_groups": plan,
     }
     manifest_path = dest_dir / "publish-manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -241,6 +379,7 @@ def export_bundle(
         "count": len(copied_htmls),
         "files": copied_htmls,
         "publish_guides": publish_guides,
+        "publish_groups": plan,
     }
 
 
@@ -274,7 +413,7 @@ def main() -> int:
             allow_unverified=args.allow_unverified,
             allow_unreviewed=args.allow_unreviewed,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))

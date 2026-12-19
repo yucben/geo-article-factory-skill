@@ -4,11 +4,11 @@
 Link modes:
   - auto (default): selects 'same_day_mesh' when all articles share one publish date,
     or 'staggered_dag' when dates span multiple days (forbidding links to future unpublished posts).
-  - same_day_mesh: all batch siblings are allowed & mutually recommended (ideal for same-day cluster publish).
+  - same_day_mesh: allow same-day siblings, recommend earlier entries for sequential release.
   - staggered_dag: each article may only link to siblings with date <= its own publish date.
 
 Sibling links are soft recommendations by default (articles may link freely to live site pages/products/older guides);
-pass --strict-siblings only when every sibling link should be enforced as mandatory.
+pass --strict-siblings to require all recommended earlier links.
 """
 from __future__ import annotations
 
@@ -127,15 +127,16 @@ def main() -> int:
     forbidden_by_slug: dict[str, dict[str, list[str]]] = {}
     required_by_slug: dict[str, dict[str, list[str]]] = {}
 
-    for rec in article_records:
+    for index, rec in enumerate(article_records):
         slug = rec["slug"]
         allowed_lang: dict[str, list[str]] = {l: [] for l in langs}
         rec_lang: dict[str, list[str]] = {l: [] for l in langs}
         forb_lang: dict[str, list[str]] = {l: [] for l in langs}
-        for other in article_records:
+        for other_index, other in enumerate(article_records):
             if other["slug"] == slug:
                 continue
-            if link_mode == "staggered_dag" and other["date"] > rec["date"]:
+            earlier = (other["date"], other_index) < (rec["date"], index)
+            if other["date"] > rec["date"] or (args.strict_siblings and not earlier):
                 # Explicitly forbid links to future-dated unpublished articles (even if allow_any_links=True)
                 for l in langs:
                     u = other["urls"].get(l)
@@ -146,7 +147,8 @@ def main() -> int:
                 u = other["urls"].get(l)
                 if u:
                     allowed_lang[l].append(u)
-                    rec_lang[l].append(u)
+                    if earlier:
+                        rec_lang[l].append(u)
         allowed_by_slug[slug] = allowed_lang
         recommended_by_slug[slug] = rec_lang
         forbidden_by_slug[slug] = forb_lang

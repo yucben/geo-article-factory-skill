@@ -407,6 +407,7 @@ async function encodeImageToWebp(filePath, tier, maxEdgeCap = 2000) {
   const outMeta = await sharp(outBuf).metadata();
   const b64 = outBuf.toString('base64');
   return {
+    inputSha256: crypto.createHash('sha256').update(rawBuf).digest('hex'),
     buffer: outBuf,
     dataUri: `data:image/webp;base64,${b64}`,
     width: outMeta.width,
@@ -478,6 +479,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   const draftShaSnapshot = sha256Text(rawMd);
   const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
   const svgHashesSnapshot = {};
+  const rasterHashesSnapshot = {};
   const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
 
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
@@ -560,11 +562,13 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
 
     let replacementHtml = '';
     if (fs.existsSync(fullPath)) {
-      if (path.extname(fullPath).toLowerCase() === '.svg') {
-        const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
-        svgHashesSnapshot[normalizedRel] = sha256File(fullPath);
-      }
+      const normalizedRel = path.relative(articleDir, fullPath).split(path.sep).join('/');
       const encoded = await encodeImageToWebp(fullPath, tier, maxEdgeCap);
+      const hashes = encoded.wasSvg ? svgHashesSnapshot : rasterHashesSnapshot;
+      if (hashes[normalizedRel] && hashes[normalizedRel] !== encoded.inputSha256) {
+        throw new Error(`BUILD_INPUT_CHANGED_MID_BUILD (${lang}): ${normalizedRel}`);
+      }
+      hashes[normalizedRel] = encoded.inputSha256;
       assetStats.push({
         slot: slot.slotIndex,
         file: path.relative(articleDir, fullPath),
@@ -703,6 +707,7 @@ ${css}
       draft_sha256: draftShaSnapshot,
       manifest_sha256: manifestShaSnapshot,
       svg_hashes: svgHashesSnapshot,
+      raster_hashes: rasterHashesSnapshot,
       title,
       explicit_meta_description: explicitMetaDescription,
       publish_date: pubDate,

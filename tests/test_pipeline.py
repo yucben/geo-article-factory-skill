@@ -255,13 +255,29 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "prompt-only"],
                 capture_output=True, text=True, check=True,
             )
+            replay = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art),
+                 "--lang", "zh", "--round", "3", "--mode", "ingest", "--report", str(r1a), str(r1b)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(replay.returncode, 0)
+            self.assertEqual(json.loads(replay.stdout)["valid_reviewer_count"], 0)
+
+            def new_reports(tag):
+                for path, score in [(r1a, 81), (r1b, 83)]:
+                    data = {"total_score": score, "scores": {"factual_fidelity": 23},
+                            "p0_blockers": [], "p1_improvements": [tag]}
+                    path.write_text("```json\n" + json.dumps(data) + "\n```", encoding="utf-8")
+
+            new_reports("skipped round")
             out3_skip = json.loads(subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "ingest", "--report", str(r1a), str(r1b)],
                 capture_output=True, text=True, check=True,
             ).stdout)
             self.assertEqual(out3_skip["decision"], "escalate_to_human")
 
-            # After round 2 is recorded, round 3 unlocks the 80-point fallback
+            # After round 2 is recorded, fresh round 3 reports unlock the 80-point fallback.
+            new_reports("round 2")
             subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "2", "--mode", "prompt-only"],
                 capture_output=True, text=True, check=True,
@@ -270,6 +286,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "2", "--mode", "ingest", "--report", str(r1a), str(r1b)],
                 capture_output=True, text=True, check=True,
             )
+            new_reports("round 3")
             out3 = json.loads(subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "3", "--mode", "ingest", "--report", str(r1a), str(r1b)],
                 capture_output=True, text=True, check=True,
@@ -692,6 +709,9 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             ).stdout)
             self.assertEqual(b2["link_mode"], "same_day_mesh")
+            links = json.loads(Path(b2["cluster_links_path"]).read_text(encoding="utf-8"))
+            self.assertFalse(links["recommended_by_slug"]["mesh-a"]["zh"])
+            self.assertIn("mesh-a", links["recommended_by_slug"]["mesh-b"]["zh"][0])
 
             art_a = ws / "articles" / "mesh-a"
             (art_a / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
@@ -711,6 +731,19 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertNotEqual(exp_blocked.returncode, 0)
             self.assertIn("Missing blind review history", exp_blocked.stderr)
+
+            # Even a diagnostic export cannot silently point to an unpublished sibling.
+            unconfirmed = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws),
+                 "--site", "batchco", "--slugs", "mesh-a", "--out-dir", str(out_dir), "--allow-unreviewed"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(unconfirmed.returncode, 0)
+            self.assertIn("UNCONFIRMED_LIVE_TARGET", unconfirmed.stderr)
+            sibling = ws / "articles" / "mesh-b" / "state.json"
+            sibling_state = json.loads(sibling.read_text(encoding="utf-8"))
+            sibling_state["publish"] = {"status": "published", "live_urls": sibling_state["expected_urls"]}
+            sibling.write_text(json.dumps(sibling_state), encoding="utf-8")
 
             exp = json.loads(subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "export_publish_bundle.py"), "--workspace", str(ws), "--site", "batchco", "--slugs", "mesh-a", "--out-dir", str(out_dir), "--allow-unreviewed"],
@@ -1236,6 +1269,10 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
             # 4. Edit to Draft B, approve Draft B, but DO NOT rebuild HTML -> export MUST reject stale HTML built from Draft A!
             (art / "draft.zh.md").write_text(draft_a + "\n草稿 B 新增内容。\n", encoding="utf-8")
+            # The revised draft needs fresh reviews, independent of the first panel.
+            for report, score in [(v_same_1, 91), (v_anthropic, 92)]:
+                data = {"total_score": score, "scores": {"factual_fidelity": 25}, "p0_blockers": []}
+                report.write_text("```json\n" + json.dumps(data) + "\n```", encoding="utf-8")
             subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "2", "--mode", "prompt-only"],
                 check=True, capture_output=True,
@@ -1911,7 +1948,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertEqual(json.loads(p_h2.stdout)["decision"], "needs_second_vendor")
             invoked = call_log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(invoked.count("gpt-6.3-astra-high"), 1)
-            self.assertEqual(invoked.count("claude-opus-5-5-medium"), 2)
+            self.assertEqual(invoked.count("claude-opus-5-5-medium"), 1)
+            self.assertEqual(json.loads(p_h2.stdout)["reused_reviewers"], ["claude-opus-5-5-medium"])
 
             # 5. Built-in huaxia profile includes mechanical terminology_rules & Opus review edge cases
             import re  # noqa: PLC0415

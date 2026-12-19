@@ -453,7 +453,7 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> 
 
     for m in MD_IMAGE_RE.finditer(draft_text):
         md_alt = (m.group(1) or "").strip()
-        raw_src = (m.group(2) or m.group(3) or "").strip()
+        raw_src = unquote((m.group(2) or m.group(3) or "").strip())
         md_caption = (m.group(4) or "").strip()
         entry = find_manifest_entry(manifest, raw_src)
         rel_path = raw_src
@@ -520,23 +520,84 @@ def extract_svg_texts(svg_path: Path) -> list[str]:
     return texts
 
 
+FAILED_PANEL_DECISIONS = {
+    "review_failed_no_valid_json",
+    "review_failed_same_vendor",
+    "review_failed_unverified_vendor",
+    "needs_second_vendor",
+}
+
+
+def review_round_sets(history: list[dict]) -> tuple[set[int], set[int]]:
+    latest = {row["round"]: row for row in history
+              if type(row.get("round")) is int and row["round"] > 0}
+    complete = {
+        n for n, row in latest.items()
+        if row.get("review_mode", "multi_vendor") == "multi_vendor"
+        and row.get("panel_complete", True) is True
+        and type(row.get("valid_reviewer_count")) is int and row["valid_reviewer_count"] >= 2
+        and row.get("decision") and row["decision"] not in FAILED_PANEL_DECISIONS
+    }
+    return set(latest), complete
+
+
+def scoring_policy_sha256(state: dict) -> str:
+    policy = state.get("scoring_policy") or {}
+    canonical = json.dumps(policy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _compute_media_hashes(article_dir: Path, slots: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (svg_hashes, raster_hashes) keyed by resolved slot rel_path for existing referenced files."""
+    svg_hashes: dict[str, str] = {}
+    raster_hashes: dict[str, str] = {}
+    for slot in slots:
+        fp = slot["full_path"].resolve()
+        if not fp.is_file() or not fp.is_relative_to(article_dir.resolve()):
+            continue
+        h = sha256_file(fp)
+        if not h:
+            continue
+        if slot["is_svg"]:
+            svg_hashes[slot["rel_path"]] = h
+        else:
+            raster_hashes[fp.relative_to(article_dir.resolve()).as_posix()] = h
+    return svg_hashes, raster_hashes
+
+
+def _effective_review_manifest_sha256(slots: list[dict]) -> str:
+    """Hash only the effective language-specific review-visible manifest fields per referenced slot."""
+    effective = [
+        {
+            "id": str(slot.get("id") or ""),
+            "alt": str(slot.get("alt") or ""),
+            "caption": str(slot.get("caption") or ""),
+            "rel_path": str(slot.get("rel_path") or ""),
+        }
+        for slot in slots
+    ]
+    canonical = json.dumps(effective, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def compute_review_fingerprints(article_dir: Path, lang: str, draft_path: Path) -> dict:
-    """Compute SHA-256 fingerprints of draft.<lang>.md, referenced SVGs, and manifest.json."""
+    """Compute SHA-256 fingerprints of draft.<lang>.md, referenced assets, and manifest.json.
+
+    ``manifest_sha256`` remains the raw manifest.json hash for legacy review gates.
+    ``review_manifest_sha256`` hashes only effective language-specific referenced review content
+    (id, alt, caption, rel_path), ignoring unrelated fields and other-language metadata.
+    """
     draft_sha = sha256_file(draft_path)
     draft_text = draft_path.read_text(encoding="utf-8", errors="replace") if draft_path.is_file() else ""
     slots = resolve_referenced_assets(article_dir, lang, draft_text)
-    svg_hashes: dict[str, str] = {}
-    for slot in slots:
-        fp: Path = slot["full_path"]
-        if slot["is_svg"] and fp.is_file():
-            h = sha256_file(fp)
-            if h:
-                svg_hashes[slot["rel_path"]] = h
+    svg_hashes, raster_hashes = _compute_media_hashes(article_dir, slots)
     manifest_sha = sha256_file(article_dir / "assets" / "manifest.json")
     return {
         "draft_sha256": draft_sha,
         "svg_hashes": svg_hashes,
+        "raster_hashes": raster_hashes,
         "manifest_sha256": manifest_sha,
+        "review_manifest_sha256": _effective_review_manifest_sha256(slots),
     }
 
 

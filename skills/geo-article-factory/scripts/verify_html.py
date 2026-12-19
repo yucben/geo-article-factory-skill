@@ -28,6 +28,9 @@ from audit_helpers import (  # noqa: E402
     audit_zh_title_length,
     compute_review_fingerprints,
     is_forbidden_local_doc_href,
+    resolve_referenced_assets,
+    scoring_policy_sha256,
+    review_round_sets,
     sha256_file,
 )
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
@@ -260,6 +263,16 @@ def audit_review_gate(
 
     draft_path = article_dir / f"draft.{lang}.md"
     current_fp = compute_review_fingerprints(article_dir, lang, draft_path)
+    policy_hash = latest.get("scoring_policy_sha256") or summary_data.get("scoring_policy_sha256")
+    if policy_hash or decision == "pass_fallback_80":
+        state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
+        if policy_hash and policy_hash != scoring_policy_sha256(state):
+            errors.append(f"STALE_SCORING_POLICY ({lang}): scoring rules changed. Re-run blind review.")
+        if decision == "pass_fallback_80":
+            attempts, complete = review_round_sets(lang_rows)
+            minimum = max(3, int((state.get("scoring_policy") or {}).get("max_rounds", 3)))
+            if round_num not in complete or len(complete) < minimum or len(attempts) != round_num:
+                errors.append(f"INCOMPLETE_REVIEW_PANELS ({lang}): fallback requires {minimum} complete panels.")
     recorded_draft_sha = latest.get("draft_sha256") or summary_data.get("draft_sha256")
     if not current_fp["draft_sha256"]:
         errors.append(f"MISSING_DRAFT_FOR_REVIEW_GATE ({lang}): draft.{lang}.md not found.")
@@ -278,12 +291,20 @@ def audit_review_gate(
                 f"STALE_SVG_AFTER_REVIEW ({lang}): referenced SVG diagram(s) changed after passing R{round_num}. Re-run blind review."
             )
 
-    has_manifest_record = ("manifest_sha256" in latest) or ("manifest_sha256" in summary_data)
-    recorded_manifest_sha = latest.get("manifest_sha256") if "manifest_sha256" in latest else summary_data.get("manifest_sha256")
-    if has_manifest_record and recorded_manifest_sha != current_fp.get("manifest_sha256"):
-        errors.append(
-            f"STALE_MANIFEST_AFTER_REVIEW ({lang}): assets/manifest.json captions/alt changed after passing R{round_num}. Re-run blind review."
-        )
+    # Prefer review-scoped manifest fingerprint when recorded; legacy records fall back to raw manifest hash.
+    recorded_review_manifest_sha = latest.get("review_manifest_sha256") or summary_data.get("review_manifest_sha256")
+    if recorded_review_manifest_sha:
+        if recorded_review_manifest_sha != current_fp.get("review_manifest_sha256"):
+            errors.append(
+                f"STALE_MANIFEST_AFTER_REVIEW ({lang}): referenced captions/alt changed after passing R{round_num}. Re-run blind review."
+            )
+    else:
+        has_manifest_record = ("manifest_sha256" in latest) or ("manifest_sha256" in summary_data)
+        recorded_manifest_sha = latest.get("manifest_sha256") if "manifest_sha256" in latest else summary_data.get("manifest_sha256")
+        if has_manifest_record and recorded_manifest_sha != current_fp.get("manifest_sha256"):
+            errors.append(
+                f"STALE_MANIFEST_AFTER_REVIEW ({lang}): assets/manifest.json captions/alt changed after passing R{round_num}. Re-run blind review."
+            )
 
     if review_mode == "single_cross_vendor_degraded":
         warnings.append(
@@ -365,6 +386,25 @@ def audit_build_provenance(
             errors.append(
                 f"STALE_HTML_BUILD_SVG ({lang}): referenced SVG diagram(s) changed since dist HTML was compiled. Re-run build_html.mjs."
             )
+        current_raster_hashes = cur_fp.get("raster_hashes") or {}
+        if "raster_hashes" in inputs:
+            if not isinstance(inputs.get("raster_hashes"), dict):
+                errors.append(
+                    f"BUILD_PROVENANCE_INCOMPLETE ({lang}): invalid raster_hashes in dist/build-manifest.json. Re-run build_html.mjs."
+                )
+            elif current_raster_hashes != inputs.get("raster_hashes"):
+                errors.append(
+                    f"STALE_HTML_BUILD_RASTER ({lang}): referenced raster image(s) changed since dist HTML was compiled. Re-run build_html.mjs."
+                )
+        else:
+            # Legacy build manifests (pre-raster_hashes) stay valid for SVG-only articles, but fail closed
+            # when referenced raster images exist because their provenance cannot be verified.
+            draft_text = draft_path.read_text(encoding="utf-8", errors="replace") if draft_path.is_file() else ""
+            legacy_slots = resolve_referenced_assets(article_dir, lang, draft_text)
+            if any(not slot.get("is_svg") for slot in legacy_slots):
+                errors.append(
+                    f"BUILD_PROVENANCE_INCOMPLETE ({lang}): legacy dist/build-manifest.json lacks raster_hashes for referenced raster images. Re-run build_html.mjs."
+                )
         if isinstance(state, dict):
             titles = state.get("titles") or {}
             cur_title = str(titles.get(lang) or titles.get("zh") or titles.get("en") or state.get("slug") or "")
