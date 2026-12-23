@@ -194,10 +194,11 @@ def _build_update_commands(repo: str, latest: str, current: str) -> dict[str, st
         "npx_skills": f"npx skills add {repo}",
         "agent_prompt": (
             f"请帮我把 geo-article-factory Skill 从 v{current} 安全升级到 v{target_ver}"
-            f"（仓库 https://github.com/{repo}）：仅覆盖更新 skills/geo-article-factory、"
-            f"skills/geo-topic-planner、skills/geo-cms-publisher 三个 Skill 目录下的脚本与文档，"
-            f"绝对不要覆盖或删除我工作区里的 profiles/、articles/、knowledge-bases/ 和 "
-            f".geo-factory-local.json；升级完成后运行 doctor.py 确认依赖正常。"
+            f"（仓库 https://github.com/{repo}）。先核对本地改动，只更新已安装的 "
+            "skills/setup-geo-factory-skill、skills/geo-article-factory、"
+            "skills/geo-topic-planner、skills/geo-cms-publisher 目录。"
+            "保留本地定制、profiles/、articles/、knowledge-bases/ 和 .geo-factory-local.json。"
+            "升级后运行 doctor.py 确认依赖。"
         ),
     }
 

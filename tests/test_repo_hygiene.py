@@ -19,6 +19,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_ROOT = REPO_ROOT / "skills"
 GEO_SKILL = SKILLS_ROOT / "geo-article-factory"
+SETUP_SKILL = SKILLS_ROOT / "setup-geo-factory-skill"
 SCRIPTS = GEO_SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -86,6 +87,7 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             REPO_ROOT / "README_EN.md",
             REPO_ROOT / "prompts" / "install-and-adapt-prompt-zh.txt",
             REPO_ROOT / "prompts" / "install-and-adapt-prompt-en.txt",
+            SETUP_SKILL / "SKILL.md",
             GEO_SKILL / "SKILL.md",
             GEO_SKILL / "references" / "installation-and-hosts.md",
             GEO_SKILL / "references" / "site-profiles.md",
@@ -120,6 +122,29 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             ptxt = pf.read_text(encoding="utf-8")
             self.assertIn("references/installation-and-hosts.md", ptxt)
             self.assertIn("doctor.py", ptxt)
+            self.assertIn(f"skills/{SETUP_SKILL.name}", ptxt)
+
+    def test_guided_setup_samples_work_without_site_or_user_files(self) -> None:
+        for lang in ("zh", "en"):
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as td:
+                workspace = Path(td)
+                sample = SETUP_SKILL / "assets" / f"example.{lang}.md"
+                preview = workspace / f"geo-example.{lang}.html"
+                title = sample.read_text(encoding="utf-8").splitlines()[0].removeprefix("# ")
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "convert_md_to_html.py"),
+                     "--workspace", str(workspace), "--md", str(sample), "--lang", lang,
+                     "--kicker", "GEO Factory · Demo", "--out", str(preview)],
+                    cwd=GEO_SKILL, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+                result = json.loads(proc.stdout)
+                self.assertTrue(result["passed"])
+                self.assertEqual(result["lang"], lang)
+                self.assertGreater(result["table_count"], 0)
+                self.assertEqual(result["external_link_count"], 0)
+                self.assertIn(title, preview.read_text(encoding="utf-8"))
+                self.assertEqual(list(workspace.iterdir()), [preview])
 
     def test_ci_matrix_and_package_scripts_cross_os(self) -> None:
         ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

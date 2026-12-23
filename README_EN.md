@@ -8,9 +8,17 @@
 
 ---
 
+## First session
+
+Use the [installation prompt](prompts/install-and-adapt-prompt-en.txt) on a new machine. Once installed, send this message to your agent.
+
+> Use `$setup-geo-factory-skill` to guide me through GEO Article Factory one step at a time.
+
+[Guided setup](skills/setup-geo-factory-skill/SKILL.md) checks your environment. Start with a local sample, or give the agent your website, product sheet or existing article. To pick up where you left off, return to the same workspace and say “Continue my setup.”
+
 ## Core Capabilities
 
-The core engine contains no hardcoded company or single-vendor host logic (it ships 2 generic example profiles plus 2 real-world reference presets `daohe` and `huaxia`, all replaceable via `init_profile.py`). It ships **three focused skills** covering the complete **Plan → Produce → Publish** lifecycle:
+Guided setup connects three production skills for planning, writing and publishing.
 
 1. **`skills/geo-topic-planner`** (Upstream GEO Topic Funnel & Market-Routed Judge Panel):
    - **Multi-Source Seed Intake (`collect_seeds.py`)**: Merges private `knowledge-base/` headings, buyer inquiry logs, GSC/SEO CSV exports, and optional free Baidu/Google autocomplete with dual-channel EN/ZH anti-cannibalization checks.
@@ -64,7 +72,6 @@ Prerequisites: **Python 3.9+** and **Node.js 18+ LTS** (Node.js 22.6+ if using o
 
 ```bash
 npx skills add yucben/geo-article-factory-skill
-python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 ```
 
 ### Option 2: Claude Code Plugin Marketplace
@@ -74,21 +81,19 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-Then run `doctor.py --workspace . --install-deps --write-local` once to install `sharp` and `markdown-it` inside the skill folder.
+For either method, include `setup-geo-factory-skill` and `geo-article-factory`. Start [guided setup](skills/setup-geo-factory-skill/SKILL.md) to check the runtime.
 
 ### Option 3: Copy-Paste Prompt (WorkBuddy / Cindy / Fresh Machine)
 
 See [prompts/install-and-adapt-prompt-en.txt](prompts/install-and-adapt-prompt-en.txt) (or [prompts/install-and-adapt-prompt-zh.txt](prompts/install-and-adapt-prompt-zh.txt)):
 
 ```text
-Please install and adapt this generic GEO Article Factory skill repo for my current environment:
-https://github.com/yucben/geo-article-factory-skill
-(Optional recommended companion CLI: https://github.com/yucben/anti-defensive-copy-skill)
+Please install GEO Article Factory from https://github.com/yucben/geo-article-factory-skill and guide me through my first session.
 
-Follow skills/geo-article-factory/references/installation-and-hosts.md:
-1. Install skills/geo-topic-planner, skills/geo-article-factory, and skills/geo-cms-publisher into this host's skills directory as self-contained folders (no symlinks), or via `npx skills add yucben/geo-article-factory-skill`.
-2. Run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local` (use `python` or `py -3` on Windows if needed) to verify Python/Node, install sharp + markdown-it inside the skill folder, detect multi-vendor review & browser publishing capabilities, and initialize `.geo-factory-local.json`.
-3. Report the detected review tier, whether `check-defensive-copy` is installed, how to convert Markdown + images directly to HTML (`convert_md_to_html.py`), how to onboard my first site profile (`init_profile.py`), and launch the local workbench.
+Follow skills/geo-article-factory/references/installation-and-hosts.md.
+1. Install skills/setup-geo-factory-skill, skills/geo-topic-planner, skills/geo-article-factory and skills/geo-cms-publisher. For manual installs, copy complete folders as real files (no symlinks). Check for local edits first and preserve project data and private settings.
+2. Start setup-geo-factory-skill and inspect the environment. If sharp or markdown-it is missing, run python3 scripts/doctor.py --workspace . --install-deps --offline from the core skill directory. The optional copy checker is at https://github.com/yucben/anti-defensive-copy-skill.
+3. Use the information I have already provided. If I have no project yet, show me a local sample first. Ask one question at a time and wait for my answer.
 ```
 
 ---
@@ -97,7 +102,7 @@ Follow skills/geo-article-factory/references/installation-and-hosts.md:
 
 - **Silent 24h update check**: `doctor.py` and the local workbench (`/api/health`, non-blocking background refresh) check `skills/geo-article-factory/version.json` on GitHub once every 24 hours (2s timeout, silent offline failure). When a newer version is available, the workbench topbar shows a subtle `↑ vX.Y.Z` badge with one-click copyable upgrade commands. Disable anytime via `GEO_FACTORY_NO_UPDATE_CHECK=1` (or `doctor.py --offline`; automatically disabled in CI).
 - **CLI users**: re-run `npx skills add yucben/geo-article-factory-skill`, then run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`.
-- **Standalone / WorkBuddy users**: overwrite only the three skill folders (`skills/geo-article-factory`, `skills/geo-topic-planner`, `skills/geo-cms-publisher`) and **keep** your workspace's `profiles/`, `articles/`, `knowledge-bases/`, and `.geo-factory-local.json` intact.
+- **Standalone / WorkBuddy users**: check for local edits, preserve customizations, update only installed skill folders (`skills/setup-geo-factory-skill`, `skills/geo-article-factory`, `skills/geo-topic-planner`, `skills/geo-cms-publisher`) and **keep** your workspace's `profiles/`, `articles/`, `knowledge-bases/`, and `.geo-factory-local.json` intact.
 
 ---
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "GEO Factory 新手引导"
+  short_description: "先看一篇文章示例，再一步步接入自己的站点和公司资料。"
+  default_prompt: "请用 $setup-geo-factory-skill 带我一步步开始使用 GEO 文章工厂。"
