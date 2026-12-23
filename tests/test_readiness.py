@@ -177,6 +177,33 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(inventory["environment"][key + "_ok"])
             self.assertFalse(doc["node"][key + "_ok"])
 
+    def test_loaded_override_takes_precedence_over_working_dependencies(self):
+        self.install_copy()
+        self.factory = FACTORY  # The real installation supplies both fallback packages.
+        for name, export in (
+            ("markdown-it", "module.exports = {}"),
+            ("sharp", "module.exports = () => { throw new Error('PRIVATE') }"),
+        ):
+            with self.subTest(name=name):
+                custom = self.root / name
+                module = custom / "node_modules" / name
+                module.mkdir(parents=True)
+                (custom / "package.json").write_text("{}", encoding="utf-8")
+                self.env["GEO_FACTORY_NODE_PKG"] = str(custom / "package.json")
+                (module / "package.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+                entry = module / "index.js"
+                entry.write_text("throw new Error('PRIVATE')", encoding="utf-8")
+                self.reports(0)  # Both tools retry when require itself fails.
+                entry.write_text("module.exports = null", encoding="utf-8")
+                self.reports(1 if name == "sharp" else 0)  # asset_tool accepts the first sharp import.
+                entry.write_text(export, encoding="utf-8")
+                doc, inventory = self.reports(1)
+                self.assertFalse(doc["preview_ready"])
+                key = name.replace("-", "_")
+                self.assertTrue(doc["node"][key + "_found"])
+                self.assertFalse(inventory["environment"][key + "_ok"])
+                self.assertTrue(any("GEO_FACTORY_NODE_PKG" in action for action in doc["next_actions"]))
+
     def test_workspace_packages_preloads_and_commands_are_never_run(self):
         marker = self.ws / "ran"
         (self.ws / "package.json").write_text("{}", encoding="utf-8")

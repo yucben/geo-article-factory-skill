@@ -393,6 +393,129 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertIn("HARD_DISCLAIMER:4", str(reasons))
         scan.assert_called_once_with(article / "draft.zh.md", workspace=self.ws)
 
+    def test_article_verification_rejects_a_slug_from_another_directory(self) -> None:
+        article = self.ws / "articles/sample"
+        (article / "dist").mkdir(parents=True)
+        (article / "dist/other-zh.html").touch()
+        with patch.object(workbench.wp, "_check_verified_and_fresh") as check:
+            exists, ready, reasons = workbench.wp.article_verification(article, "other", ["zh"], lambda: {})
+        check.assert_not_called()
+        self.assertFalse(exists or ready)
+        self.assertIn("slug", str(reasons))
+
+    def test_legacy_meta_save_uses_same_languages_in_all_article_views(self) -> None:
+        from audit_helpers import compute_review_fingerprints
+
+        article = self.ws / "articles/legacy"
+        dist = article / "dist"
+        dist.mkdir(parents=True)
+        titles = {"zh": "原题", "en": "Original"}
+        outputs, reports = [], []
+        for lang, title in titles.items():
+            draft = article / f"draft.{lang}.md"
+            draft.write_text(title, encoding="utf-8")
+            html = dist / f"legacy-{lang}.html"
+            html.write_text(title, encoding="utf-8")
+            inputs = compute_review_fingerprints(article, lang, draft)
+            inputs.update(title=title, publish_date="")
+            outputs.append({"lang": lang, "html_sha256": workbench.sha256_file(html), "inputs": inputs})
+            reports.append({"file": html.name, "passed": True, "copy_checker_sha256": "current"})
+        (dist / "build-manifest.json").write_text(json.dumps({"outputs": outputs}), encoding="utf-8")
+        (dist / "verify-report.json").write_text(json.dumps({
+            "completed": True, "all_passed": True, "reports": reports,
+        }), encoding="utf-8")
+
+        bilingual = SCRIPTS_DIR.parent / "profiles/example-b2b-bilingual/profile.json"
+        custom = self.ws / "profiles/custom/profile.json"
+        custom.parent.mkdir(parents=True)
+        template = json.loads(bilingual.read_text(encoding="utf-8"))
+        custom.write_text(json.dumps({**template, "id": "custom"}), encoding="utf-8")
+        cases = [
+            ({"site": "example-b2b-bilingual"}, ["zh", "en"]),
+            ({"site": "example-brand-cn", "profile_path": str(bilingual)}, ["zh", "en"]),
+            ({"profile_id": "custom"}, ["zh", "en"]),
+            ({"profile_id": "custom", "profile_path": str(self.ws / "missing.json")}, ["zh", "en"]),
+            ({"site": "example-brand-cn"}, ["zh"]),
+            ({"site": "example-b2b-bilingual", "languages": ["zh"]}, ["zh"]),
+            ({"site": "example-brand-cn", "languages": ["en"]}, ["en"]),
+        ]
+
+        def probe():
+            return {"source": "check_defensive_copy.py", "digest": "current"}
+
+        with patch("export_publish_bundle.audit_review_gate", return_value=([], [], [])), \
+                patch.object(workbench.wp, "copy_probe_for_view", return_value=probe):
+            state_path = article / "state.json"
+            url = "/api/articles/legacy"
+            for profile, langs in cases:
+                with self.subTest(profile=profile):
+                    completed = "en" not in langs
+                    phase = "completed" if completed else "pending_verification"
+                    state = {**profile, "slug": "legacy", "phase": "completed", "titles": titles}
+                    state_path.write_text(json.dumps(state), encoding="utf-8")
+                    _, before = self._req("GET", url)
+                    self.assertIs(before["dist"]["verify"]["completed"], True)
+                    code, meta = self._req("PUT", url + "/meta", {
+                        "base_sha256": before["state_sha256"], "titles": {"en": "Revised"},
+                    })
+                    self.assertEqual(code, 200)
+                    _, detail = self._req("GET", url)
+                    self.assertIs(detail["dist"]["verify"]["completed"], completed)
+                    self.assertIs(meta["verify"]["completed"], completed)
+                    self.assertEqual(meta["state"], detail["state"])
+                    self.assertEqual(meta["verify"], detail["dist"]["verify"])
+                    self.assertEqual(meta["state"]["phase"], phase)
+                    if not completed:
+                        self.assertIn("STALE_HTML_BUILD_META (en)", str(meta["verify"]["reasons"]))
+
+                    _, summaries = self._req("GET", "/api/articles")
+                    _, overview = self._req("GET", "/api/publish/overview")
+                    for view, row in (("list", summaries["articles"][0]), ("publish", overview["articles"][0])):
+                        with self.subTest(view=view):
+                            self.assertIs(row["verify_passed"], completed)
+                            self.assertEqual(row["phase"], phase)
+                            self.assertEqual(row["languages"], langs)
+                    with self.subTest(view="stage"):
+                        self.assertEqual(overview["counts"]["ready_to_publish"], int(completed))
+                        self.assertEqual(overview["articles"][0]["stage"], "ready_to_publish" if completed else "drafting")
+                    self.assertEqual(json.loads(state_path.read_text(encoding="utf-8")),
+                                     {**state, "titles": {**titles, "en": "Revised"}})
+                    self.assertEqual(list(detail["drafts"]), langs)
+                    self.assertEqual(before["state"]["languages"], langs)
+                    self.assertEqual(meta["state"]["languages"], langs)
+
+            # An invalid workspace override shadows the valid built-in during export.
+            broken = self.ws / "profiles/example-b2b-bilingual/profile.json"
+            broken.parent.mkdir(parents=True)
+            broken.write_text("{", encoding="utf-8")
+            state = {"site": "example-b2b-bilingual", "slug": "legacy", "phase": "completed", "titles": titles}
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            _, before = self._req("GET", url)
+            code, meta = self._req("PUT", url + "/meta", {
+                "base_sha256": before["state_sha256"], "titles": {"en": "Revised"},
+            })
+            self.assertEqual(code, 200)
+            _, detail = self._req("GET", url)
+            _, summaries = self._req("GET", "/api/articles")
+            _, overview = self._req("GET", "/api/publish/overview")
+            for view, result in (("before", before["dist"]), ("save", meta), ("detail", detail["dist"])):
+                with self.subTest(broken_profile=view):
+                    self.assertIs(result["verify"]["completed"], False)
+                    self.assertIn("语言", str(result["verify"]["reasons"]))
+            for row in (summaries["articles"][0], overview["articles"][0]):
+                self.assertIs(row["verify_passed"], False)
+                self.assertEqual(row["phase"], "pending_verification")
+            self.assertEqual(overview["counts"]["ready_to_publish"], 0)
+            self.assertIn("语言", str(overview["articles"][0]["verify_reasons"]))
+            self.assertEqual(detail["drafts"]["en"]["content"], titles["en"])
+            self.assertEqual(meta["state"], detail["state"])
+            self.assertNotIn("languages", json.loads(state_path.read_text(encoding="utf-8")))
+
+            state["languages"] = ["zh"]
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            _, explicit = self._req("GET", url)
+            self.assertIs(explicit["dist"]["verify"]["completed"], True)
+
     def test_malformed_completion_does_not_enable_export_in_article_views(self) -> None:
         article = self.ws / "articles/broken"
         (article / "dist").mkdir(parents=True)

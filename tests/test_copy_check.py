@@ -99,12 +99,14 @@ class CopyCheckTest(unittest.TestCase):
     def test_script_without_path_and_private_html_draft(self):
         self.checker.write_text(CHECKER, encoding="utf-8")
         self.assertEqual(self.run_copy()["status"], "ready")
-        draft = self.workspace / "private.html"
-        draft.write_text("<article>客户\nwarning</article>", encoding="utf-8")
+        draft = self.workspace / "client-brief-7b24.html"
+        draft.write_text("<article>客户报价-81a3\nwarning</article>", encoding="utf-8")
         report = self.run_copy(draft)
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["warnings"], ["META_REFUSAL:2"])
-        self.assertNotIn("private", str(report))
+        self.assertEqual(report["source"], str(self.checker))
+        self.assertNotIn(draft.stem, str(report))
+        self.assertNotIn("客户报价-81a3", str(report))
         draft.write_text("error\nwarning", encoding="utf-8")
         report = self.run_copy(draft)
         self.assertEqual(report["status"], "failed")

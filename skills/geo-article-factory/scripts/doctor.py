@@ -78,22 +78,31 @@ def _probe_node_packages(node_bin: str, workspace: Path, env: dict) -> dict:
     for (const name of ['sharp', 'markdown-it']) {
       const status = result[name] = {found: false, ok: false};
       for (const root of roots) {
+        let lib;
         try {
           const req = createRequire(path.join(root, 'package.json'));
           const dir = path.join(root, 'node_modules', name);
           const entry = fs.realpathSync(req.resolve(name));
           if (!entry.startsWith(dir + path.sep)) continue;
           status.found = true;
-          const meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-          if (meta.name !== name) continue;
-          const lib = req(name);
-          if (typeof lib === 'function' &&
-              (name === 'sharp' ? typeof lib().webp === 'function'
-                                : new lib().render('ok').includes('ok'))) {
-            status.ok = true;
-            break;
+          const manifest = path.join(dir, 'package.json');
+          if (!fs.existsSync(manifest) || JSON.parse(fs.readFileSync(manifest, 'utf8')).name !== name) break;
+          lib = req(name);
+        } catch { continue; }
+        // build_html retries falsy exports, but asset_tool takes the first sharp it loads.
+        if (name === 'markdown-it' && !lib) continue;
+        try {
+          if (name === 'sharp') {
+            const image = lib();
+            status.ok = ['webp', 'png', 'resize', 'rotate', 'metadata', 'toBuffer']
+              .every(method => typeof image[method] === 'function');
+          } else {
+            const md = new lib();
+            status.ok = md.render('ok').includes('ok') &&
+              md.renderer.render(md.parse('ok', {}), md.options, {}).includes('ok');
           }
         } catch {}
+        break;  // A loaded but unusable export masks all later packages.
       }
     }
     console.log(JSON.stringify(result));
@@ -268,7 +277,11 @@ def probe_readiness(workspace: Path, *, setup_dir: Path | None = None) -> dict:
     if not node_ok:
         next_actions.append("Install Node.js 18+ LTS (https://nodejs.org/).")
     elif not packages_ok:
-        next_actions.append("Install sharp and markdown-it in geo-article-factory with npm install --no-audit --no-fund.")
+        if os.environ.get("GEO_FACTORY_NODE_PKG"):
+            next_actions.append("Repair sharp and markdown-it in the project selected by GEO_FACTORY_NODE_PKG "
+                                "or unset the variable to use the factory packages.")
+        else:
+            next_actions.append("Install sharp and markdown-it in geo-article-factory with npm install --no-audit --no-fund.")
 
     return {
         "ok": complete,

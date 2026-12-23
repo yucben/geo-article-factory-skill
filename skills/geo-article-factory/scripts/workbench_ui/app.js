@@ -983,10 +983,12 @@ async function saveMeta() {
   if (!d) return;
   const titles = { ...(d.state.titles || {}), [state.draftLang]: $('#inpMetaTitle').value.trim() };
   const publish_date = $('#inpMetaDate').value.trim();
+  const changes = { base_sha256: d.state_sha256, titles };
+  if (publish_date !== (d.state.publish_date || '')) changes.publish_date = publish_date;
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/meta`, {
       method: 'PUT',
-      body: JSON.stringify({ base_sha256: d.state_sha256, titles, publish_date }),
+      body: JSON.stringify(changes),
     });
     d.state = res.state;
     d.dist.verify = res.verify;

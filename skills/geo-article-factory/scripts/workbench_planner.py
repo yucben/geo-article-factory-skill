@@ -1138,6 +1138,31 @@ def update_article_publish_state(article_dir: Path, payload: dict, *, confirmati
     return state["publish"]
 
 
+def article_view_profile(
+    state: dict, workspace: Path, profile_map: dict[str, dict] | None = None,
+) -> dict | None:
+    """Legacy language inference must use export's lookup, even if an override is broken."""
+    pid = state.get("site") or state.get("profile_id") or ""
+    try:
+        if profile_map is not None and state.get("languages"):
+            indexed = profile_map.get(pid)
+            path = state.get("profile_path")
+            if not path or (indexed and path == indexed.get("_meta", {}).get("profile_path")):
+                return indexed
+        return load_profile(pid, workspace=workspace, profile_path=article_profile_path(state))
+    except Exception:
+        return None
+
+
+def article_languages(state: dict, profile: dict | None, article_dir: Path) -> tuple[list[str], list[str]]:
+    """Return required and visible languages. Drafts alone cannot establish the delivery set."""
+    required = state.get("languages") or (profile["languages"] if profile else [])
+    if required:
+        return required, required
+    drafts = [lang for lang in ("zh", "en") if (article_dir / f"draft.{lang}.md").is_file()]
+    return [], drafts or ["zh"]
+
+
 def copy_probe_for_view(workspace: Path) -> Callable[[], dict]:
     """Run one live probe per request, only if the view contains verified articles."""
     @cache
@@ -1156,6 +1181,10 @@ def article_verification(
     article_dir: Path, slug: str, langs: list[str], checker_probe: Callable[[], dict],
 ) -> tuple[bool, bool, list[str]]:
     """Reuse export_publish_bundle._check_verified_and_fresh across every required language."""
+    if slug != article_dir.name:
+        return False, False, ["文章目录与 slug 不一致，请核对后重新验收。"]
+    if not langs:
+        return False, False, ["无法确定文章的验收语言，请检查站点配置后重新验收。"]
     reasons: list[str] = []
     all_dist_exist = True
     for lang in langs:
@@ -1211,9 +1240,11 @@ def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") ->
             if sid and pid != sid:
                 continue
             slug = st.get("slug") or d.name
-            prof = profile_map.get(pid)
-            langs = st.get("languages") or (prof["languages"] if prof else ["zh"])
-            dist_ready, verified_fresh, verify_reasons = article_verification(d, slug, langs, checker_probe)
+            prof = article_view_profile(st, workspace, profile_map)
+            required, langs = article_languages(st, prof, d)
+            dist_ready, verified_fresh, verify_reasons = article_verification(d, slug, required, checker_probe)
+            if not verified_fresh and st.get("phase") == "completed":
+                st["phase"] = "pending_verification"
             pub = st.get("publish") if isinstance(st.get("publish"), dict) else {}
             pub_status = pub.get("status") or "unpublished"
 

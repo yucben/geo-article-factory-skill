@@ -60,7 +60,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from copy_check import check_copy  # noqa: E402
 from doctor import install_node_deps, probe_readiness  # noqa: E402
 from export_publish_bundle import _check_verified_and_fresh, export_bundle  # noqa: E402
-from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
+from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
 from version_check import check_for_update  # noqa: E402
 import workbench_planner as wp  # noqa: E402
@@ -461,7 +461,7 @@ def build_article_summary(
         return None
     slug = state.get("slug") or article_dir.name
     pid = state.get("profile_id") or state.get("site") or ""
-    prof = profile_map.get(pid)
+    prof = wp.article_view_profile(state, article_dir.parent.parent, profile_map)
     history = read_score_history(article_dir)
     latest_scores: dict[str, dict] = {}
     for row in history:
@@ -483,8 +483,8 @@ def build_article_summary(
         if fe and not (article_dir / "assets" / fe).is_file():
             missing_assets += 1
 
-    langs = state.get("languages") or (prof["languages"] if prof else ["zh"])
-    verify = current_verification(article_dir, slug, langs, state, checker_probe)
+    required, langs = wp.article_languages(state, prof, article_dir)
+    verify = current_verification(article_dir, slug, required, state, checker_probe)
     dist_files = [
         {"lang": l, "exists": (article_dir / "dist" / f"{slug}-{l}.html").is_file(),
          "bytes": (article_dir / "dist" / f"{slug}-{l}.html").stat().st_size if (article_dir / "dist" / f"{slug}-{l}.html").is_file() else 0}
@@ -521,15 +521,8 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     if not isinstance(state, dict):
         raise FileNotFoundError("state.json not found")
     slug = state.get("slug") or article_dir.name
-    pid = state.get("profile_id") or state.get("site") or ""
-    profile = None
-    try:
-        pp = Path(state["profile_path"]) if state.get("profile_path") and Path(state["profile_path"]).is_file() else None
-        profile = load_profile(pid, workspace=workspace, profile_path=pp)
-    except Exception:
-        profile = None
-
-    langs = state.get("languages") or (profile["languages"] if profile else ["zh"])
+    profile = wp.article_view_profile(state, workspace)
+    required, langs = wp.article_languages(state, profile, article_dir)
     drafts = {}
     for lang in langs:
         dp = article_dir / f"draft.{lang}.md"
@@ -579,7 +572,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
 
     preview_manifest = read_json_if_exists(article_dir / "preview" / "build-manifest.json", None)
     dist_manifest = read_json_if_exists(article_dir / "dist" / "build-manifest.json", None)
-    verify_report = current_verification(article_dir, slug, langs, state, wp.copy_probe_for_view(workspace))
+    verify_report = current_verification(article_dir, slug, required, state, wp.copy_probe_for_view(workspace))
 
     preview_ready = {l: (article_dir / "preview" / f"preview-{l}.html").is_file() for l in langs}
     dist_ready = {l: (article_dir / "dist" / f"{slug}-{l}.html").is_file() for l in langs}
@@ -587,7 +580,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     return {
         "slug": slug,
         "article_dir": str(article_dir),
-        "state": state,
+        "state": {**state, "languages": langs},
         "state_sha256": sha256_file(state_path) or "",
         "profile": profile,
         "fact_sheet": {
@@ -1022,11 +1015,13 @@ def make_handler(
                     atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
                     new_sha = sha256_file(sp)
                     rev = compute_article_revision(d)
+                profile = None if state.get("languages") else wp.article_view_profile(state, workspace)
+                required, langs = wp.article_languages(state, profile, d)
                 verification = current_verification(
-                    d, d.name, state.get("languages") or ["zh"], state, wp.copy_probe_for_view(workspace),
+                    d, state.get("slug") or d.name, required, state, wp.copy_probe_for_view(workspace),
                 )
-                self._send_json({"ok": True, "state": state, "state_sha256": new_sha, "revision": rev,
-                                 "verify": verification})
+                self._send_json({"ok": True, "state": {**state, "languages": langs}, "state_sha256": new_sha,
+                                 "revision": rev, "verify": verification})
                 return
 
             m_man = re.fullmatch(r"/api/articles/([^/]+)/manifest", path)
