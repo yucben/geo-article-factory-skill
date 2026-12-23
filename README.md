@@ -8,9 +8,17 @@
 
 ---
 
+## 第一次用，从这里开始
+
+安装后，向 Agent 发送下面这句话。第一次安装也可以直接复制[中文安装提示词](prompts/install-and-adapt-prompt-zh.txt)。
+
+> 请用 `$setup-geo-factory-skill` 带我一步步开始使用 GEO 文章工厂。
+
+[新手引导](skills/setup-geo-factory-skill/SKILL.md)会检查环境。还没准备资料时，先打开一篇带目录和表格的本地样稿。已有官网、产品手册或文稿时，直接告诉 Agent。下次在同一个项目中说“继续上次的设置”，就能从已保存的资料接着做。
+
 ## 核心特性
 
-本仓库核心引擎不写死任何单一公司或 Agent 宿主（内置 2 套通用示例 Profile + 2 套真实行业参考预设 `daohe` / `huaxia`，均可通过 `init_profile.py` 自由替换或扩展），由 **三个高内聚 Skill** 组成完整闭环（**选题规划 → 生产编译 → CMS 发稿**）：
+新手引导衔接三个生产技能，分别负责选题、写作和发稿。
 
 1. **`skills/geo-topic-planner`**（上游 GEO 选题规划、核心词库与市场路由评审团）：
    - **多源种子归集（`collect_seeds.py`）**：合并站点 `knowledge-base/`、业务询盘原话、GSC/5118/Ahrefs CSV 与免费百度/Google 下拉联想，自动前置双通道中英文防撞题检测与知识库证据核验。
@@ -74,8 +82,6 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 
 ```bash
 npx skills add yucben/geo-article-factory-skill
-# 随后运行一次自检并自动在 skill 目录内安装 sharp 与 markdown-it：
-python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 ```
 
 ### 方式二：Claude Code 原生插件市场
@@ -85,20 +91,19 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-安装后在工作区运行一次 `doctor.py --workspace . --install-deps --write-local` 即可装齐 Node 运行依赖。
+两种方式都请选装 `setup-geo-factory-skill` 和 `geo-article-factory`。完成后，请 Agent [带你开始](skills/setup-geo-factory-skill/SKILL.md)。
 
 ### 方式三：复制安装提示词发给任意 Agent（适合 WorkBuddy / Cindy / 非命令行用户）
 
 完整版见 [prompts/install-and-adapt-prompt-zh.txt](prompts/install-and-adapt-prompt-zh.txt)（英文版见 [prompts/install-and-adapt-prompt-en.txt](prompts/install-and-adapt-prompt-en.txt)）：
 
 ```text
-请帮我安装并本地适配这个通用 GEO 文章生产 Skill：https://github.com/yucben/geo-article-factory-skill
-并一并安装配套的防 AI 防御性检查命令：https://github.com/yucben/anti-defensive-copy-skill
+请帮我安装 GEO 文章工厂，带我一步步开始。仓库在 https://github.com/yucben/geo-article-factory-skill
 
-请按仓库内 skills/geo-article-factory/references/installation-and-hosts.md 自动完成：
-1. 将 skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher 以独立实文件目录（不要建软链接）安装到当前工作区或宿主 Skills 目录（如支持 npx skills 也可直接安装）；
-2. 运行 doctor.py（python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local，Windows 若无 python3 用 python 或 py -3）自动检查 Python/Node、在 skill 目录内安装 sharp 和 markdown-it，并探测你当前环境实际可用的多厂商盲评与浏览器发稿能力，写入本地 .geo-factory-local.json，不要假设不存在的第三方编排工具；
-3. 验证通过后，告诉我已启用的盲评适配模式、如何直接把已有 MD+图片转成 HTML（convert_md_to_html.py）、如何用 3 分钟新建站点 Profile（init_profile.py），以及启动本地小工作台的命令。
+按 skills/geo-article-factory/references/installation-and-hosts.md 操作。
+1. 安装 skills/setup-geo-factory-skill、skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher。手动安装请复制完整目录，使用实文件，避免软链接。已有安装先检查本地改动，保留项目资料和私人配置。
+2. 进入 setup-geo-factory-skill，先检查环境。需要补装 sharp 和 markdown-it 时，请在主技能目录运行 python3 scripts/doctor.py --workspace . --install-deps --offline。配套文案检查工具见 https://github.com/yucben/anti-defensive-copy-skill
+3. 我已经给过的资料请直接用。如果还没有项目，先让我看一篇本地示例。每次只问我一个问题，等我回答再继续。
 ```
 
 ### 多厂商盲评的 4 级自适应策略（`doctor.py` 自动探测）
@@ -114,7 +119,7 @@ python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps --write-local
 
 - **自动静默检测（24 小时缓存）**：`doctor.py` 与本地工作台 `/api/health` 每 24 小时向 GitHub 静默比对 `skills/geo-article-factory/version.json`（2 秒超时、离线零报错、工作台后台异步刷新不阻塞加载）。发现新版本时，工作台顶栏会显示克制的 `↑ vX.Y.Z` 徽章，点击即可查看更新要点并一键复制安全升级命令或 Agent 升级指令；如需关闭自动检测，可设置环境变量 `GEO_FACTORY_NO_UPDATE_CHECK=1`（或在 `doctor.py` 传入 `--offline`）。
 - **CLI 用户升级**：直接运行 `npx skills add yucben/geo-article-factory-skill`，随后执行 `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`。
-- **独立目录 / WorkBuddy 用户安全升级**：仅覆盖更新 `skills/geo-article-factory`、`skills/geo-topic-planner`、`skills/geo-cms-publisher` 三个 Skill 目录下的脚本与文档，**保留**工作区里的 `profiles/`、`articles/`、`knowledge-bases/` 与 `.geo-factory-local.json`。
+- **独立目录 / WorkBuddy 用户安全升级**：先核对本地改动，仅更新已安装的 `skills/setup-geo-factory-skill`、`skills/geo-article-factory`、`skills/geo-topic-planner`、`skills/geo-cms-publisher`。保留本地定制和工作区里的 `profiles/`、`articles/`、`knowledge-bases/` 与 `.geo-factory-local.json`。
 
 ---
 
@@ -164,6 +169,8 @@ geo-article-factory-skill/
 │   ├── plugin.json                         # Claude Code 插件清单
 │   └── marketplace.json                    # Claude Code 市场索引
 ├── skills/
+│   ├── setup-geo-factory-skill/             # 新手引导、离线检查和中英文示例
+│   ├── geo-topic-planner/                  # 选题规划与排期
 │   ├── geo-article-factory/
 │   │   ├── SKILL.md                        # 主工作流与 Fast-Path 规范
 │   │   ├── package.json                    # 独立运行时 Node 依赖（sharp + markdown-it）

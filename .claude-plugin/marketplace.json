@@ -7,7 +7,7 @@
     {
       "name": "geo-article-factory",
       "source": "./",
-      "description": "End-to-end 3-skill GEO content suite: upstream topic planner & market-routed judge panel, profile-driven GEO article production engine + MD-to-Base64-HTML converter, and host-agnostic CMS publisher."
+      "description": "Guided GEO Article Factory setup, topic planning, article production with local HTML previews, and CMS publishing."
     }
   ]
 }
