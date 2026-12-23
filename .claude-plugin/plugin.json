@@ -1,6 +1,6 @@
 {
   "name": "geo-article-factory",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Guided GEO Article Factory setup, topic planning, article production with local HTML previews, and CMS publishing.",
   "skills": "./skills"
 }

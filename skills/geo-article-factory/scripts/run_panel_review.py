@@ -821,6 +821,7 @@ def main() -> int:
         prompt_fp_file.write_text(json.dumps(fingerprints, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
             "mode": "prompt-only",
+            "warnings": report["warnings"],
             "prompt_file": str(prompt_file),
             "draft_sha256": fingerprints["draft_sha256"],
             "next_step": "Send prompt_file to 2 cross-vendor models, save responses as .txt, then run --mode ingest --report <f1> <f2>.",
@@ -912,6 +913,7 @@ def main() -> int:
             "round": args.round,
             "review_mode": summary["review_mode"],
             "degraded_reason": summary["degraded_reason"],
+            "warnings": report["warnings"],
             "schema_errors": summary.get("schema_errors") or [],
             "valid_reviewer_count": summary["valid_reviewer_count"],
             "mean_score": summary["mean_score"],
@@ -1002,6 +1004,7 @@ def main() -> int:
         "round": args.round,
         "review_mode": summary["review_mode"],
         "degraded_reason": summary["degraded_reason"],
+        "warnings": report["warnings"],
         "quota_exhausted_reviewers": summary.get("quota_exhausted_reviewers") or [],
         "valid_reviewer_count": summary["valid_reviewer_count"],
         "mean_score": summary["mean_score"],

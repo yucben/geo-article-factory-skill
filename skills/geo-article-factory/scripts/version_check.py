@@ -189,16 +189,18 @@ def _sanitize_repo(raw: Any) -> str:
 
 
 def _build_update_commands(repo: str, latest: str, current: str) -> dict[str, str]:
-    target_ver = latest or current
+    if not is_newer_version(latest, current):
+        return {}
     return {
-        "npx_skills": f"npx skills add {repo}",
+        "npx_skills": f"npx skills add {repo}\nnpx skills add yucben/anti-defensive-copy-skill",
         "agent_prompt": (
-            f"请帮我把 geo-article-factory Skill 从 v{current} 安全升级到 v{target_ver}"
-            f"（仓库 https://github.com/{repo}）。先核对本地改动，只更新已安装的 "
+            f"请帮我把 geo-article-factory Skill 从 v{current} 安全升级到 v{latest}"
+            f"（仓库 https://github.com/{repo}）。先核对本地改动，更新或补齐 "
             "skills/setup-geo-factory-skill、skills/geo-article-factory、"
             "skills/geo-topic-planner、skills/geo-cms-publisher 目录。"
             "保留本地定制、profiles/、articles/、knowledge-bases/ 和 .geo-factory-local.json。"
-            "升级后运行 doctor.py 确认依赖。"
+            "同时从 https://github.com/yucben/anti-defensive-copy-skill 安装或更新同级的 "
+            "anti-defensive-copy。运行 doctor.py --offline，确认 installation_complete=true。"
         ),
     }
 

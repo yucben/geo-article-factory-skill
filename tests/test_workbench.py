@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -19,6 +20,11 @@ SCRIPTS_DIR = REPO_ROOT / "skills" / "geo-article-factory" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import workbench  # type: ignore  # noqa: E402
+
+if __package__:
+    from .test_copy_check import CHECKER, MANIFEST
+else:
+    from test_copy_check import CHECKER, MANIFEST
 
 SAMPLE_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240">'
@@ -143,6 +149,17 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(aurora2["default_kb_info"]["name"], "极光激光知识库.md")
         self.assertTrue(bool(aurora2["default_kb_info"]["mtime"]))
 
+    def test_health_distinguishes_preview_from_complete_install(self) -> None:
+        with patch.dict(os.environ, GEO_FACTORY_COPY_SKILL_DIR=str(self.ws / "missing")):
+            code, report = self._req("GET", "/api/health")
+            self.assertEqual(code, 200)
+            self.assertFalse(report["installation_complete"])
+            self.assertTrue(report["preview_ready"])
+            self.assertIn("anti-defensive-copy", report["missing_skills"])
+            self.assertFalse(report["check_defensive_copy_available"])
+            self.assertTrue(self._req("GET", "/api/health?quick=1")[1]["ok"])
+        self.assertTrue(self._req("GET", "/api/health")[1]["installation_complete"])
+
     def test_full_lifecycle_optimistic_lock_upload_build_and_download(self) -> None:
         # 1. Health & cold-start empty list
         code, health = self._req("GET", "/api/health")
@@ -217,10 +234,20 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(up["file"], "cover.svg")
         self.assertIn("assets/cover.svg", draft_file.read_text(encoding="utf-8"))
 
+        # Warnings must reach both the on-demand checker and the review UI.
+        with draft_file.open("a", encoding="utf-8") as draft:
+            draft.write("\n本指南所列建议仅供参考。如果需获取具体交期，请联系工厂。\n")
+        code, scan = self._req("POST", "/api/articles/wb-e2e-sumu/check-copy", {"lang": "zh"})
+        self.assertEqual(code, 200)
+        self.assertTrue(scan["passed"])
+        self.assertIn("CYA_HEDGE", scan["output"])
+        self.assertNotIn("source", scan)
+
         # 7. Manual blind review prompt + ingest
         code, rp = self._req("POST", "/api/articles/wb-e2e-sumu/review/prompt", {"lang": "zh", "round": 1})
         self.assertEqual(code, 200)
         self.assertIn("Locked Fact Sheet", rp["prompt"])
+        self.assertIn("CYA_HEDGE", str(rp["warnings"]))
 
         code, ing = self._req("POST", "/api/articles/wb-e2e-sumu/review/ingest", {
             "lang": "zh",
@@ -233,6 +260,7 @@ class WorkbenchServerTest(unittest.TestCase):
         })
         self.assertEqual(code, 200)
         self.assertEqual(ing["summary"]["decision"], "pass_target_85")
+        self.assertIn("CYA_HEDGE", str(ing["summary"]["warnings"]))
 
         # 8. Build dist + verify contract + download HTML
         code, built = self._req("POST", "/api/articles/wb-e2e-sumu/build", {"mode": "dist"})
@@ -244,6 +272,28 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(b"data:image/webp;base64,", html_bytes)
         self.assertIn(b"sumu-article", html_bytes)
+        self.assertEqual(workbench.wp.get_publish_overview(self.ws)["counts"]["ready_to_publish"], 1)
+        self._check_changed_checker_and_bad_review(draft_file.parent)
+        # A previously accepted file must not bypass a subsequently missing checker.
+        state_path = draft_file.parent / "state.json"
+        verified_state = state_path.read_bytes()
+        with patch.dict(os.environ, GEO_FACTORY_COPY_SKILL_DIR=str(self.ws / "missing")):
+            overview = workbench.wp.get_publish_overview(self.ws)
+            self.assertEqual(overview["counts"]["ready_to_publish"], 0)
+            self.assertIn("anti-defensive-copy", str(overview["articles"][0]["verify_reasons"]))
+            _, detail = self._req("GET", "/api/articles/wb-e2e-sumu")
+            self.assertIs(detail["dist"]["verify"]["completed"], False)
+            self.assertIn("anti-defensive-copy", str(detail["dist"]["verify"]["reasons"]))
+            self.assertEqual(detail["state"]["phase"], "pending_verification")
+            _, summaries = self._req("GET", "/api/articles")
+            self.assertIs(summaries["articles"][0]["verify_passed"], False)
+            self.assertEqual(state_path.read_bytes(), verified_state)
+            code, blocked = self._req("GET", "/api/articles/wb-e2e-sumu/html?kind=dist&lang=zh&download=1")
+            self.assertEqual(code, 409)
+            self.assertIn("anti-defensive-copy", blocked["error"])
+            code, scan = self._req("POST", "/api/articles/wb-e2e-sumu/check-copy", {"lang": "zh"})
+            self.assertFalse(scan["available"])
+            self.assertFalse(scan["passed"])
 
         # 9. Export compiled formal HTML folder (HTML only, filtered by site)
         code, bad_site = self._req("POST", "/api/export-html-folder", {"site": "../escape"})
@@ -254,6 +304,7 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(exp["ok"])
         self.assertEqual(exp["count"], 1)
+        self.assertIn("CYA_HEDGE", str(exp["warnings"]))
         out_folder = Path(exp["folder"])
         self.assertTrue(out_folder.is_dir())
         exported_files = sorted(p.name for p in out_folder.iterdir())
@@ -266,6 +317,247 @@ class WorkbenchServerTest(unittest.TestCase):
 
         code, empty_exp = self._req("POST", "/api/export-html-folder", {"site": "nonexistent-site"})
         self.assertEqual(code, 400)
+
+        # External edits invalidate both the view and the download. Viewing never rewrites state.
+        before = state_path.read_bytes()
+        with draft_file.open("a", encoding="utf-8") as out:
+            out.write("\n新段落。\n")
+        _, changed = self._req("GET", "/api/articles/wb-e2e-sumu")
+        self.assertEqual(changed["state"]["phase"], "pending_verification")
+        self.assertFalse(changed["dist"]["verify"]["completed"])
+        _, summaries = self._req("GET", "/api/articles")
+        self.assertFalse(summaries["articles"][0]["verify_passed"])
+        self.assertEqual(self._req("GET", "/api/articles/wb-e2e-sumu/html?kind=dist&lang=zh")[0], 409)
+        self.assertEqual(state_path.read_bytes(), before)
+
+    def _check_changed_checker_and_bad_review(self, article: Path) -> None:
+        # Valid controls still pass under a replacement checker that rejects this specific draft.
+        skill = self.ws / "replacement"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text(MANIFEST, encoding="utf-8")
+        (skill / "scripts/check_defensive_copy.py").write_text(
+            CHECKER.replace("'error' in text", "'实木家具' in text"), encoding="utf-8",
+        )
+        with patch.dict(os.environ, GEO_FACTORY_COPY_SKILL_DIR=str(skill)):
+            self.assertTrue(self._req("GET", "/api/health")[1]["check_defensive_copy_available"])
+            overview = workbench.wp.get_publish_overview(self.ws)
+            self.assertEqual(overview["counts"]["ready_to_publish"], 0)
+            self.assertIn("重新验收", str(overview["articles"][0]["verify_reasons"]))
+            _, detail = self._req("GET", f"/api/articles/{article.name}")
+            self.assertIs(detail["dist"]["verify"]["completed"], False)
+            saved, meta = self._req("PUT", f"/api/articles/{article.name}/meta", {
+                "base_sha256": detail["state_sha256"], "titles": detail["state"]["titles"],
+            })
+            self.assertEqual(saved, 200)
+            self.assertEqual(meta["state"]["phase"], "pending_verification")
+            self.assertIs(meta["verify"]["completed"], False)
+            code, blocked = self._req("GET", f"/api/articles/{article.name}/html?kind=dist&lang=zh")
+            self.assertEqual(code, 409)
+            self.assertIn("HARD_DISCLAIMER", blocked["error"])
+
+        # One corrupt history must not break the list or alter the stored article.
+        other = article.parent / "other"
+        other.mkdir()
+        (other / "state.json").write_text('{"slug":"other","phase":"initialized"}', encoding="utf-8")
+        history = article / "reviews/score-history.json"
+        original = history.read_bytes()
+        for data in ['[{"round":"R1","lang":"zh"}]', '[{"round":1e400}]', '[null]', 'null']:
+            with self.subTest(data=data):
+                history.write_text(data, encoding="utf-8")
+                code, summary = self._req("GET", "/api/articles")
+                self.assertEqual(code, 200)
+                json.dumps(summary, allow_nan=False)  # Browser JSON.parse rejects Infinity.
+                rows = {a["slug"]: a for a in summary["articles"]}
+                self.assertEqual(rows[article.name]["phase"], "pending_verification")
+                self.assertEqual(rows["other"]["phase"], "initialized")
+        history.write_bytes(original)
+        (other / "state.json").unlink()
+        other.rmdir()
+
+    def test_global_checker_launcher_cannot_stand_in_for_the_current_draft(self) -> None:
+        article = self.ws / "articles/sample"
+        dist = article / "dist"
+        dist.mkdir(parents=True)
+        (dist / "sample-zh.html").touch()
+        (dist / "verify-report.json").write_text(json.dumps({
+            "completed": True, "reports": [{"copy_checker_sha256": "unchanged"}],
+        }), encoding="utf-8")
+        def probe():
+            return {"source": "check-defensive-copy.cmd", "digest": "unchanged"}
+        with patch.object(workbench.wp, "_check_verified_and_fresh", return_value=None), \
+                patch.object(workbench.wp, "check_copy", return_value={
+                    "passed": False, "errors": ["HARD_DISCLAIMER:4"],
+                }) as scan:
+            _, ready, reasons = workbench.wp.article_verification(article, "sample", ["zh"], probe)
+        self.assertFalse(ready)
+        self.assertIn("HARD_DISCLAIMER:4", str(reasons))
+        scan.assert_called_once_with(article / "draft.zh.md", workspace=self.ws)
+
+    def test_article_verification_rejects_a_slug_from_another_directory(self) -> None:
+        article = self.ws / "articles/sample"
+        (article / "dist").mkdir(parents=True)
+        (article / "dist/other-zh.html").touch()
+        with patch.object(workbench.wp, "_check_verified_and_fresh") as check:
+            exists, ready, reasons = workbench.wp.article_verification(article, "other", ["zh"], lambda: {})
+        check.assert_not_called()
+        self.assertFalse(exists or ready)
+        self.assertIn("slug", str(reasons))
+
+    def test_legacy_meta_save_uses_same_languages_in_all_article_views(self) -> None:
+        from audit_helpers import compute_review_fingerprints
+
+        article = self.ws / "articles/legacy"
+        dist = article / "dist"
+        dist.mkdir(parents=True)
+        titles = {"zh": "原题", "en": "Original"}
+        outputs, reports = [], []
+        for lang, title in titles.items():
+            draft = article / f"draft.{lang}.md"
+            draft.write_text(title, encoding="utf-8")
+            html = dist / f"legacy-{lang}.html"
+            html.write_text(title, encoding="utf-8")
+            inputs = compute_review_fingerprints(article, lang, draft)
+            inputs.update(title=title, publish_date="")
+            outputs.append({"lang": lang, "html_sha256": workbench.sha256_file(html), "inputs": inputs})
+            reports.append({"file": html.name, "passed": True, "copy_checker_sha256": "current"})
+        (dist / "build-manifest.json").write_text(json.dumps({"outputs": outputs}), encoding="utf-8")
+        (dist / "verify-report.json").write_text(json.dumps({
+            "completed": True, "all_passed": True, "reports": reports,
+        }), encoding="utf-8")
+
+        bilingual = SCRIPTS_DIR.parent / "profiles/example-b2b-bilingual/profile.json"
+        custom = self.ws / "profiles/custom/profile.json"
+        custom.parent.mkdir(parents=True)
+        template = json.loads(bilingual.read_text(encoding="utf-8"))
+        custom.write_text(json.dumps({**template, "id": "custom"}), encoding="utf-8")
+        cases = [
+            ({"site": "example-b2b-bilingual"}, ["zh", "en"]),
+            ({"site": "example-brand-cn", "profile_path": str(bilingual)}, ["zh", "en"]),
+            ({"profile_id": "custom"}, ["zh", "en"]),
+            ({"profile_id": "custom", "profile_path": str(self.ws / "missing.json")}, ["zh", "en"]),
+            ({"site": "example-brand-cn"}, ["zh"]),
+            ({"site": "example-b2b-bilingual", "languages": ["zh"]}, ["zh"]),
+            ({"site": "example-brand-cn", "languages": ["en"]}, ["en"]),
+        ]
+
+        def probe():
+            return {"source": "check_defensive_copy.py", "digest": "current"}
+
+        with patch("export_publish_bundle.audit_review_gate", return_value=([], [], [])), \
+                patch.object(workbench.wp, "copy_probe_for_view", return_value=probe):
+            state_path = article / "state.json"
+            url = "/api/articles/legacy"
+            for profile, langs in cases:
+                with self.subTest(profile=profile):
+                    completed = "en" not in langs
+                    phase = "completed" if completed else "pending_verification"
+                    state = {**profile, "slug": "legacy", "phase": "completed", "titles": titles}
+                    state_path.write_text(json.dumps(state), encoding="utf-8")
+                    _, before = self._req("GET", url)
+                    self.assertIs(before["dist"]["verify"]["completed"], True)
+                    code, meta = self._req("PUT", url + "/meta", {
+                        "base_sha256": before["state_sha256"], "titles": {"en": "Revised"},
+                    })
+                    self.assertEqual(code, 200)
+                    _, detail = self._req("GET", url)
+                    self.assertIs(detail["dist"]["verify"]["completed"], completed)
+                    self.assertIs(meta["verify"]["completed"], completed)
+                    self.assertEqual(meta["state"], detail["state"])
+                    self.assertEqual(meta["verify"], detail["dist"]["verify"])
+                    self.assertEqual(meta["state"]["phase"], phase)
+                    if not completed:
+                        self.assertIn("STALE_HTML_BUILD_META (en)", str(meta["verify"]["reasons"]))
+
+                    _, summaries = self._req("GET", "/api/articles")
+                    _, overview = self._req("GET", "/api/publish/overview")
+                    for view, row in (("list", summaries["articles"][0]), ("publish", overview["articles"][0])):
+                        with self.subTest(view=view):
+                            self.assertIs(row["verify_passed"], completed)
+                            self.assertEqual(row["phase"], phase)
+                            self.assertEqual(row["languages"], langs)
+                    with self.subTest(view="stage"):
+                        self.assertEqual(overview["counts"]["ready_to_publish"], int(completed))
+                        self.assertEqual(overview["articles"][0]["stage"], "ready_to_publish" if completed else "drafting")
+                    self.assertEqual(json.loads(state_path.read_text(encoding="utf-8")),
+                                     {**state, "titles": {**titles, "en": "Revised"}})
+                    self.assertEqual(list(detail["drafts"]), langs)
+                    self.assertEqual(before["state"]["languages"], langs)
+                    self.assertEqual(meta["state"]["languages"], langs)
+
+            # An invalid workspace override shadows the valid built-in during export.
+            broken = self.ws / "profiles/example-b2b-bilingual/profile.json"
+            broken.parent.mkdir(parents=True)
+            broken.write_text("{", encoding="utf-8")
+            state = {"site": "example-b2b-bilingual", "slug": "legacy", "phase": "completed", "titles": titles}
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            _, before = self._req("GET", url)
+            code, meta = self._req("PUT", url + "/meta", {
+                "base_sha256": before["state_sha256"], "titles": {"en": "Revised"},
+            })
+            self.assertEqual(code, 200)
+            _, detail = self._req("GET", url)
+            _, summaries = self._req("GET", "/api/articles")
+            _, overview = self._req("GET", "/api/publish/overview")
+            for view, result in (("before", before["dist"]), ("save", meta), ("detail", detail["dist"])):
+                with self.subTest(broken_profile=view):
+                    self.assertIs(result["verify"]["completed"], False)
+                    self.assertIn("语言", str(result["verify"]["reasons"]))
+            for row in (summaries["articles"][0], overview["articles"][0]):
+                self.assertIs(row["verify_passed"], False)
+                self.assertEqual(row["phase"], "pending_verification")
+            self.assertEqual(overview["counts"]["ready_to_publish"], 0)
+            self.assertIn("语言", str(overview["articles"][0]["verify_reasons"]))
+            self.assertEqual(detail["drafts"]["en"]["content"], titles["en"])
+            self.assertEqual(meta["state"], detail["state"])
+            self.assertNotIn("languages", json.loads(state_path.read_text(encoding="utf-8")))
+
+            state["languages"] = ["zh"]
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            _, explicit = self._req("GET", url)
+            self.assertIs(explicit["dist"]["verify"]["completed"], True)
+
+    def test_malformed_completion_does_not_enable_export_in_article_views(self) -> None:
+        article = self.ws / "articles/broken"
+        (article / "dist").mkdir(parents=True)
+        (article / "state.json").write_text(json.dumps({
+            "site": "example-brand-cn", "slug": "broken", "phase": "completed", "languages": ["zh"],
+        }), encoding="utf-8")
+        report = article / "dist/verify-report.json"
+        for value in ["false", 1, None]:
+            with self.subTest(value=value):
+                report.write_text(json.dumps({"completed": value}), encoding="utf-8")
+                _, detail = self._req("GET", "/api/articles/broken")
+                self.assertEqual(detail["state"]["phase"], "pending_verification")
+                self.assertIs(detail["dist"]["verify"]["completed"], False)
+                _, summaries = self._req("GET", "/api/articles")
+                self.assertIs(summaries["articles"][0]["verify_passed"], False)
+
+    def test_split_planner_uses_workbench_factory_for_builtin_profile_and_batch(self) -> None:
+        separate = tempfile.TemporaryDirectory()
+        self.addCleanup(separate.cleanup)
+        skills = Path(separate.name) / "separate skills"
+        shutil.copytree(REPO_ROOT / "skills/geo-topic-planner", skills / "geo-topic-planner",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        profile_dir = self.ws / "profiles/example-brand-cn"
+        kb = profile_dir / "knowledge-base/demo.md"
+        kb.parent.mkdir(parents=True)
+        shutil.copyfile(self.kb, kb)
+        run = profile_dir / "topic-bank/runs/run1"
+        run.mkdir(parents=True)
+        (run / "scored.json").write_text(json.dumps([{
+            "title": "开关自动化质检流程", "en_title": "Quality inspection of switches",
+            "slug": "switch-guide", "kb": "demo.md",
+        }]), encoding="utf-8")
+        with patch("doctor.SKILL_DIR", Path(separate.name) / "core/geo-article-factory"), \
+                patch.dict(os.environ, GEO_FACTORY_SKILLS_DIR=str(skills),
+                           GEO_FACTORY_SKILL_DIR=str(self.ws / "wrong-factory")):
+            self.assertEqual(workbench.wp.find_planner_scripts_dir(),
+                             (skills / "geo-topic-planner/scripts").resolve())
+            result = workbench.wp.export_run_to_batch(
+                self.ws, "example-brand-cn", "run1", "2027-01-07", init_batch=True,
+            )
+        self.assertEqual(result["result"]["init_batch_result"]["status"], "ok")
+        self.assertTrue((self.ws / "articles/switch-guide/state.json").is_file())
 
     def test_local_config_export_dir_fallback(self) -> None:
         custom_dir = self.ws / "site-exports"
@@ -752,6 +1044,11 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertFalse(built["verify"]["all_passed"])
         self.assertNotEqual(built["detail"]["state"]["phase"], "completed")
+        code, _ = self._req("GET", f"/api/articles/{slug}/html?kind=dist&lang=zh&download=1")
+        self.assertEqual(code, 409)
+        code, _ = self._req("POST", f"/api/articles/{slug}/build", {"mode": "preview"})
+        self.assertEqual(code, 200)
+        self.assertEqual(self._req("GET", f"/api/articles/{slug}/html?kind=preview&lang=zh")[0], 200)
 
         # 3. SVG response carries strict sandbox CSP header
         req = urllib.request.Request(f"{self.base}/api/articles/{slug}/asset/cover.svg")

@@ -17,7 +17,7 @@ from urllib.parse import urljoin
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import publish_url_key, sha256_file  # noqa: E402
-from pre_review_lint import _load_cluster_config  # noqa: E402
+from pre_review_lint import _load_cluster_config, audit_copy  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
@@ -52,19 +52,23 @@ def _check_verified_and_fresh(
         return f"{article_dir.name} ({lang}): missing dist/verify-report.json (run verify_html.py first)"
     try:
         vdata = json.loads(vpath.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return f"{article_dir.name} ({lang}): unreadable dist/verify-report.json"
-    if not vdata.get("all_passed"):
+    if not isinstance(vdata, dict) or vdata.get("all_passed") is not True:
         return f"{article_dir.name} ({lang}): verify-report.json did not pass"
-    reports = vdata.get("reports") or []
-    matched = next(
-        (r for r in reports if isinstance(r, dict) and Path(str(r.get("file") or "")).name == html_file.name),
-        None,
-    )
-    if not matched or not matched.get("passed"):
+    reports = vdata.get("reports")
+    # Legacy reports omitted completed. Only an absent field can use that fallback.
+    if not isinstance(vdata.get("completed", False), bool) or not isinstance(reports, list):
+        return f"{article_dir.name} ({lang}): invalid dist/verify-report.json"
+    matches = []
+    for row in reports:
+        if not isinstance(row, dict) or row.get("passed") is not True or not isinstance(row.get("file"), str):
+            return f"{article_dir.name} ({lang}): invalid dist/verify-report.json"
+        if Path(row["file"]).name == html_file.name:
+            matches.append(row)
+    if len(matches) != 1:
         return f"{article_dir.name} ({lang}): HTML file not verified in verify-report.json"
-    rec_sha = matched.get("html_sha256")
-    if rec_sha and rec_sha != sha256_file(html_file):
+    if "html_sha256" in matches[0] and matches[0]["html_sha256"] != sha256_file(html_file):
         return f"{article_dir.name} ({lang}): HTML changed after verify_html.py (stale dist artifact)"
     state_obj = None
     sp = article_dir / "state.json"
@@ -73,6 +77,8 @@ def _check_verified_and_fresh(
             state_obj = json.loads(sp.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             state_obj = None
+    if isinstance(state_obj, dict) and state_obj.get("phase") == "pending_verification":
+        return f"{article_dir.name} ({lang}): stale verify-report.json. Run verify_html.py --require-review-gate."
     bp_errors = audit_build_provenance(article_dir, html_file, lang, state=state_obj)
     if bp_errors:
         return f"{article_dir.name} ({lang}): {'; '.join(bp_errors)}"
@@ -84,6 +90,8 @@ def _check_verified_and_fresh(
     )
     if rg_errors:
         return f"{article_dir.name} ({lang}): {'; '.join(rg_errors)}"
+    if require_review_gate and vdata.get("completed") is False:
+        return f"{article_dir.name} ({lang}): preview only. Run verify_html.py --require-review-gate."
     return None
 
 
@@ -266,6 +274,8 @@ def build_publish_manifest_entries(
     slug_filter: set[str] | None = None,
     allow_unverified: bool = False,
     allow_unreviewed: bool = False,
+    *,
+    warnings: list[str] | None = None,
 ) -> tuple[list[tuple[str, Path, dict]], dict, list[str]]:
     """Validate the declared delivery set before writing any files."""
     ws = workspace.expanduser().resolve()
@@ -321,6 +331,17 @@ def build_publish_manifest_entries(
                 if error:
                     errors.append(error)
                     continue
+            # Old reports may predate copy checks. Even overrides must check the current
+            # draft, plus the exported HTML when its build provenance is not enforced.
+            copy_errors, copy_warnings, _ = audit_copy(folder / f"draft.{lang}.md", ws)
+            if allow_unverified and not copy_errors:
+                copy_errors, html_warnings, _ = audit_copy(hf, ws)
+                copy_warnings.extend(html_warnings)
+            if warnings is not None:
+                warnings.extend(f"{slug} ({lang}): {w}" for w in copy_warnings)
+            if copy_errors:
+                errors.extend(f"{slug} ({lang}): {e}" for e in copy_errors)
+                continue
             name = f"{date}_{hf.name}" if date else hf.name
             if name in names:
                 raise ValueError(f"DUPLICATE_OUTPUT_NAME: {name}")
@@ -349,15 +370,18 @@ def export_bundle(
     allow_unverified: bool = False,
     allow_unreviewed: bool = False,
 ) -> dict:
+    warnings = []
     items, publish_guides, skipped_reasons = build_publish_manifest_entries(
         workspace,
         site_filter,
         slug_filter,
         allow_unverified=allow_unverified,
         allow_unreviewed=allow_unreviewed,
+        warnings=warnings,
     )
     if skipped_reasons:
-        raise ValueError("Blocked unverified or stale dist HTML(s): " + " | ".join(skipped_reasons))
+        detail = skipped_reasons + [f"WARNING: {w}" for w in warnings]
+        raise ValueError("Blocked unverified or stale dist HTML(s): " + " | ".join(detail))
     if not items:
         raise ValueError("No verified dist/*.html files matched the requested filter.")
 
@@ -390,6 +414,7 @@ def export_bundle(
         "manifest_path": str(manifest_path),
         "count": len(copied_htmls),
         "files": copied_htmls,
+        "warnings": warnings,
         "publish_guides": publish_guides,
         "publish_groups": plan,
     }

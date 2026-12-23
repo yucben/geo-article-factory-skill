@@ -1,5 +1,12 @@
 // Downstream Publishing Board & t0/t30 AI Citation Probe Tracker
 
+export function showExportWarnings($, warnings) {
+  const modal = $('#modalExportWarnings');
+  modal.hidden = !warnings?.length;
+  $('#exportWarnings').textContent = (warnings || []).join('\n');
+  if (!modal.hidden) $('#modalExportWarnings button').focus();
+}
+
 export function initPublishModule(ctx) {
   const { $, esc, api, toast, copyText, getActiveSite, onOpenArticle, onArticleUpdated } = ctx;
 
@@ -113,7 +120,11 @@ export function initPublishModule(ctx) {
             `- 发布包目录：${exp.display_path || exp.folder}`,
             `- 请先读取 profiles/${a.site}/publish-guide.md 核对发版方式，并在上线后返回最终线上 URL，回填至工作台。`,
           ].join('\n');
-          await copyText(prompt, '已导出验收发布包并复制 geo-cms-publisher 指令');
+          try {
+            await copyText(prompt, '已导出验收发布包并复制 geo-cms-publisher 指令');
+          } finally {
+            showExportWarnings($, exp.warnings);
+          }
         } catch (err) {
           toast(`无法导出发布包（请先在步骤 4 编译并校验正式版）：${err.message}`, true);
         } finally {

@@ -30,7 +30,10 @@ import urllib.request
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
-SIBLING_FACTORY_DIR = SKILL_DIR.parent / "geo-article-factory"
+# A split install gets this absolute path from the host, never from site data.
+FACTORY_DIR = Path(os.environ.get("GEO_FACTORY_SKILL_DIR", ""))
+if not FACTORY_DIR.is_absolute():
+    FACTORY_DIR = SKILL_DIR.parent / "geo-article-factory"
 
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
 VALID_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,120}$")
@@ -226,13 +229,13 @@ def _find_profile_path(site_id: str, workspace: Path) -> tuple[Path, str]:
     ws = workspace.expanduser().resolve()
     candidates = [
         (ws / "profiles" / site_id / "profile.json", "workspace"),
-        (SIBLING_FACTORY_DIR / "profiles" / site_id / "profile.json", "builtin"),
+        (FACTORY_DIR / "profiles" / site_id / "profile.json", "builtin"),
     ]
     for pf, scope in candidates:
         if pf.is_file():
             return pf, scope
     raise FileNotFoundError(
-        f"Site profile '{site_id}' not found in {ws / 'profiles'} or {SIBLING_FACTORY_DIR / 'profiles'}."
+        f"Site profile '{site_id}' not found in {ws / 'profiles'} or {FACTORY_DIR / 'profiles'}."
     )
 
 

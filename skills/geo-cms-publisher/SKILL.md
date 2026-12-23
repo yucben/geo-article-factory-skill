@@ -52,7 +52,7 @@ Detect which browser tool your current agent host provides (do not assume any si
 2. Read the site's `<workspace>/profiles/<site-id>/publish-guide.md` for the CMS admin URL, field selectors/order, and whether to save as `draft` or `publish`.
 3. Select the best available browser driver from the list above (or switch to Guided Manual Fallback if none exists).
 
-Before uploading, run the local preflight from the matching article workspace. Regenerate legacy bundles using the current exporter. Keep the manifest digest returned by this command for the whole run.
+Before uploading, run the local preflight from the matching article workspace. It rechecks each current draft with the required `anti-defensive-copy` skill. Surface warnings and stop on any failed check, including a missing or broken checker. Regenerate legacy bundles using the current exporter. Keep the manifest digest returned by this command for the whole run.
 
 ```bash
 python3 <GEO_FACTORY_SKILL_DIR>/scripts/sync_publish.py --workspace <workspace> --manifest <bundle-dir>/publish-manifest.json

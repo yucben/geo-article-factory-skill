@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "geo-article-factory" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -94,6 +96,8 @@ class ReleaseSyncTest(unittest.TestCase):
         self.assertEqual(json.loads(same_author.stdout)["decision"], "needs_second_vendor")
 
     def test_record_confirmed_group(self):
+        with (self.article / "draft.zh.md").open("a", encoding="utf-8") as draft:
+            draft.write("\n本指南所列建议仅供参考。如果需获取具体交期，请联系工厂。\n")
         reports = []
         for model, score in [("gpt-6", 90), ("claude-opus", 91)]:
             path = self.ws / f"{model}.txt"
@@ -119,6 +123,9 @@ class ReleaseSyncTest(unittest.TestCase):
         rows = json.loads(manifest.read_bytes())["articles"]
         cli = ["sync_publish.py", "--workspace", self.ws, "--manifest", manifest]
         preflight = json.loads(self.call(*cli).stdout)
+        self.assertIn("CYA_HEDGE", str(preflight["warnings"]))
+        with patch.dict(os.environ, GEO_FACTORY_COPY_SKILL_DIR=str(self.ws / "missing")):
+            self.assertIn("anti-defensive-copy", self.call(*cli, ok=False).stderr)
         self.assertEqual(preflight["manifest_sha256"], sha256(manifest.read_bytes()).hexdigest())
         state = self.article / "state.json"
         history = self.article / "reviews/score-history.json"

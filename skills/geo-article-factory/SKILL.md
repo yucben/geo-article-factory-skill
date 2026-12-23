@@ -10,7 +10,8 @@ description: >-
 compatibility: >-
   Requires Python 3.9+ and Node.js 18+ LTS (sharp + markdown-it installed via
   npm inside the skill directory; Node.js 22.6+ if using optional TypeScript
-  CMS sanitizer hooks). Works on Linux, macOS, WSL, and Windows across any
+  CMS sanitizer hooks). Formal review and export require anti-defensive-copy
+  and its working checker. Works on Linux, macOS, WSL, and Windows across any
   Agent Skills compatible host.
 ---
 
@@ -22,7 +23,8 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 
 ## Context Pointers (Read Only What Applies)
 
-- **First use or unfinished setup**: for a guided introduction, start the companion `setup-geo-factory-skill` if installed. It can preview a sample before Step 0 and collect missing details one at a time. For manual installation or standalone use, read [references/installation-and-hosts.md](references/installation-and-hosts.md).
+- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and one question at a time. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
+- **Before drafting**. Read the installed `anti-defensive-copy/SKILL.md` and apply its writing and editing passes. The checker runs again before review, final acceptance and export. Report warnings. Resolve any missing checker or error before proceeding. Only `completed=true` in the verification report indicates formal acceptance.
 - **Safe upgrades & update checks**: `doctor.py` and the local workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, check for customizations first. Update only installed skills and preserve workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
