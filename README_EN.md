@@ -72,6 +72,7 @@ Prerequisites: **Python 3.9+** and **Node.js 18+ LTS** (Node.js 22.6+ if using o
 
 ```bash
 npx skills add yucben/geo-article-factory-skill
+npx skills add yucben/anti-defensive-copy-skill
 ```
 
 ### Option 2: Claude Code Plugin Marketplace
@@ -81,7 +82,7 @@ npx skills add yucben/geo-article-factory-skill
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-For either method, include `setup-geo-factory-skill` and `geo-article-factory`. Start [guided setup](skills/setup-geo-factory-skill/SKILL.md) to check the runtime.
+Select all four GEO skills and install [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill) separately, including for marketplace installs. Start [guided setup](skills/setup-geo-factory-skill/SKILL.md) to verify all five skills and test the checker.
 
 ### Option 3: Copy-Paste Prompt (WorkBuddy / Cindy / Fresh Machine)
 
@@ -91,9 +92,9 @@ See [prompts/install-and-adapt-prompt-en.txt](prompts/install-and-adapt-prompt-e
 Please install GEO Article Factory from https://github.com/yucben/geo-article-factory-skill and guide me through my first session.
 
 Follow skills/geo-article-factory/references/installation-and-hosts.md.
-1. Install skills/setup-geo-factory-skill, skills/geo-topic-planner, skills/geo-article-factory and skills/geo-cms-publisher. For manual installs, copy complete folders as real files (no symlinks). Check for local edits first and preserve project data and private settings.
-2. Start setup-geo-factory-skill and inspect the environment. If sharp or markdown-it is missing, run python3 scripts/doctor.py --workspace . --install-deps --offline from the core skill directory. The optional copy checker is at https://github.com/yucben/anti-defensive-copy-skill.
-3. Use the information I have already provided. If I have no project yet, show me a local sample first. Ask one question at a time and wait for my answer.
+1. Find this agent's active skills directory. Check local edits and preserve project data and private settings. Install all five required skills. The main repository provides skills/setup-geo-factory-skill, skills/geo-topic-planner, skills/geo-article-factory and skills/geo-cms-publisher. Also install skills/anti-defensive-copy and its checker from https://github.com/yucben/anti-defensive-copy-skill. Without Git, use both ZIP archives. For manual installs, copy all five complete directories as real sibling folders.
+2. Start setup-geo-factory-skill. From the core skill directory, run python3 scripts/doctor.py --workspace . --offline. Add --install-deps for missing sharp or markdown-it. Repair missing components, then check again. Report a complete installation only when installation_complete=true. Otherwise explain what is missing and what I can do now.
+3. Use information I have already provided. If I have no project yet, show me a local sample first. Ask one question at a time and wait for my answer.
 ```
 
 ---
@@ -101,8 +102,8 @@ Follow skills/geo-article-factory/references/installation-and-hosts.md.
 ## Safe Upgrades & Update Notifications
 
 - **Silent 24h update check**: `doctor.py` and the local workbench (`/api/health`, non-blocking background refresh) check `skills/geo-article-factory/version.json` on GitHub once every 24 hours (2s timeout, silent offline failure). When a newer version is available, the workbench topbar shows a subtle `↑ vX.Y.Z` badge with one-click copyable upgrade commands. Disable anytime via `GEO_FACTORY_NO_UPDATE_CHECK=1` (or `doctor.py --offline`; automatically disabled in CI).
-- **CLI users**: re-run `npx skills add yucben/geo-article-factory-skill`, then run `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`.
-- **Standalone / WorkBuddy users**: check for local edits, preserve customizations, update only installed skill folders (`skills/setup-geo-factory-skill`, `skills/geo-article-factory`, `skills/geo-topic-planner`, `skills/geo-cms-publisher`) and **keep** your workspace's `profiles/`, `articles/`, `knowledge-bases/`, and `.geo-factory-local.json` intact.
+- **CLI users**: run both CLI commands above for the same host and scope, then check `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --offline`.
+- **Standalone / WorkBuddy users**: check for local edits, preserve customizations, update or add all five skills from both repositories and **keep** your workspace's `profiles/`, `articles/`, `knowledge-bases/`, and `.geo-factory-local.json` intact.
 
 ---
 
@@ -125,7 +126,10 @@ npm run workbench
 
 ## Run Tests
 
+Run `npm install` in `skills/geo-article-factory`. The full suite runs the real copy checker. For a separate checkout, set `GEO_FACTORY_COPY_SKILL_DIR` to the absolute path of its `skills/anti-defensive-copy` directory.
+
 ```bash
+npm run doctor -- --offline
 npm test
 ```
 

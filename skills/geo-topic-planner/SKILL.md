@@ -40,6 +40,8 @@ Step 5: Human Sign-Off -> Export Locked-Slug batch-plan.json -> geo-article-fact
 
 *(Replace `<PLANNER_DIR>` with the directory containing this `SKILL.md`. On native Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
 
+If the planner and factory are installed in different directories, set `GEO_FACTORY_SKILL_DIR` to the trusted absolute path of `geo-article-factory` before running the planner CLI. This lets it find built-in site profiles and `scripts/init_batch.py`. The workbench provides the path automatically.
+
 ## Context Pointers
 
 - **7-Dimension Matrix (`D1`–`D7` for short questions, title fission & monthly total-sheet recall)**: read [references/seven-dimensions.md](references/seven-dimensions.md).

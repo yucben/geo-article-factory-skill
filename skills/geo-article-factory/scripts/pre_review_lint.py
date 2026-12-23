@@ -5,7 +5,7 @@ Catches mechanical P0s cheaply before spending cross-vendor LLM review rounds:
 - Terminology rules across draft.<lang>.md, referenced SVG <text> nodes, and figure alt/captions.
 - Bilingual URL routing isolation (lang_url_rules) and verified link allowlist (+ optional cluster links).
 - Required mutual interlinks (optional --cluster-links).
-- Anti-defensive copy gate (check-defensive-copy) if installed.
+- Anti-defensive copy gate (check-defensive-copy).
 """
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 from urllib.parse import urljoin, urlparse
 
@@ -31,8 +29,9 @@ from audit_helpers import (  # noqa: E402
     publish_url_key,
     inspect_markdown,
 )
+from copy_check import check_copy  # noqa: E402
 from profile_loader import audit_profile_verified_links_hosts, load_profile  # noqa: E402
-from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
+from runtime_env import configure_utf8_stdio  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -82,6 +81,17 @@ def _load_cluster_config(path_str: str, slug: str, lang: str) -> tuple[set[str],
                 required.extend(str(u).strip() for u in entry[lang] if str(u).strip())
         extra_allowed.update(required)
     return extra_allowed, required, forbidden
+
+
+def audit_copy(path: Path, workspace: Path) -> tuple[list[str], list[str], dict]:
+    """Return the current file's blocking errors, advisory warnings and local checker result."""
+    result = check_copy(path, workspace=workspace)
+    prefix = f"check-defensive-copy ({path.name})"
+    errors = []
+    if not result["passed"]:
+        errors.append(f"{prefix}: " + " | ".join(result["errors"] or [result["status"]]))
+    warnings = [f"{prefix}: {warning}" for warning in result["warnings"]]
+    return errors, warnings, result
 
 
 def lint_language(
@@ -236,21 +246,14 @@ def lint_language(
     if missing_req:
         errors.append(f"Missing required cluster sibling link(s): {missing_req}")
 
-    # 3. Anti-defensive copy gate if installed
-    defensive_status = "skipped"
-    if not skip_defensive_copy:
-        cdc_bin = shutil.which("check-defensive-copy")
-        if cdc_bin:
-            proc = run_utf8([cdc_bin, str(draft_path)])
-            if proc.returncode != 0:
-                defensive_status = "failed"
-                detail = (proc.stdout.strip() or proc.stderr.strip())[-500:]
-                errors.append(f"check-defensive-copy failed (rc={proc.returncode}): {detail}")
-            else:
-                defensive_status = "passed"
-        else:
-            defensive_status = "not_installed"
-            warnings.append("check-defensive-copy not found on PATH; anti-defensive gate skipped.")
+    if skip_defensive_copy:
+        defensive_status = "skipped"
+        warnings.append("Preview only. Run lint without --skip-defensive-copy before review.")
+    else:
+        copy_errors, copy_warnings, result = audit_copy(draft_path, article_dir.parent.parent)
+        defensive_status = result["status"]
+        errors.extend(copy_errors)
+        warnings.extend(copy_warnings)
 
     return {
         "lang": lang,
@@ -310,7 +313,7 @@ def main() -> int:
     parser.add_argument("--lang", default="", choices=["", "zh", "en"], help="Single language (default: all profile languages)")
     parser.add_argument("--profile-path", default="", help="Optional explicit profile.json path")
     parser.add_argument("--cluster-links", default="", help="Optional cluster-links.json file with extra allowed/required sibling URLs")
-    parser.add_argument("--skip-defensive-copy", action="store_true", help="Skip check-defensive-copy CLI check")
+    parser.add_argument("--skip-defensive-copy", action="store_true", help="Preview other lint findings only. Review always checks copy.")
     parser.add_argument("--allow-unverified-first-party", action="store_true", help="Explicitly allow unverified same-domain URLs when profile.allow_any_links is true")
     args = parser.parse_args()
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { initPublishModule } from '../skills/geo-article-factory/scripts/workbench_ui/publish.js';
+import { initPublishModule, showExportWarnings } from '../skills/geo-article-factory/scripts/workbench_ui/publish.js';
 import { initPlannerModule } from '../skills/geo-article-factory/scripts/workbench_ui/planner.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,6 +45,20 @@ function makeFakeElement(id = '') {
     },
   };
 }
+
+test('export keeps fresh copy warnings visible and clears them on a clean result', () => {
+  const modal = makeFakeElement();
+  const body = makeFakeElement();
+  const btn = { focus() {} };
+  const $ = (sel) => ({ '#modalExportWarnings': modal, '#exportWarnings': body, '#modalExportWarnings button': btn }[sel]);
+  const warnings = ['sample (zh): CYA_HEDGE line 9', 'sample (en): INTERNAL_LEAK line 12'];
+  showExportWarnings($, warnings);
+  assert.equal(modal.hidden, false);
+  assert.equal(body.textContent, warnings.join('\n'));
+  showExportWarnings($, []);
+  assert.equal(modal.hidden, true);
+  assert.equal(body.textContent, '');
+});
 
 test('publish.js renders citation rate accurately (not mention rate), defaults modal safely, sends base_sha256, and avoids huaxia hardcode', async () => {
   const els = new Map();

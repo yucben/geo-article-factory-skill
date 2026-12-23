@@ -22,6 +22,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -35,6 +36,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 import urllib.request
 import webbrowser
@@ -55,7 +57,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
-from export_publish_bundle import export_bundle  # noqa: E402
+from copy_check import check_copy  # noqa: E402
+from doctor import install_node_deps, probe_readiness  # noqa: E402
+from export_publish_bundle import _check_verified_and_fresh, export_bundle  # noqa: E402
 from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
 from version_check import check_for_update  # noqa: E402
@@ -294,32 +298,24 @@ def parse_title_bank_bytes(filename: str, raw: bytes) -> list[dict]:
     return items
 
 
-def check_node_deps(workspace: Path | None = None) -> dict:
-    node_bin = shutil.which("node")
-    if not node_bin:
-        return {"node_available": False, "sharp_ok": False, "markdown_it_ok": False}
-    roots = [
-        str(SKILL_DIR / "package.json"),
-        str(SKILL_DIR.parent.parent / "package.json"),
-        str(SKILL_DIR.parent.parent.parent / "package.json"),
-    ]
-    if workspace:
-        roots.append(str(workspace / "package.json"))
-    probe = (
-        "import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';\n"
-        f"const roots = {json.dumps(roots)}; roots.push(path.resolve(process.cwd(), 'package.json'));\n"
-        "if (process.env.GEO_FACTORY_NODE_PKG) roots.unshift(path.resolve(process.env.GEO_FACTORY_NODE_PKG));\n"
-        "let sharp=false, mdit=false;\n"
-        "for (const p of roots) { if (!fs.existsSync(p)) continue; const r = createRequire(p); try { r('sharp'); sharp=true; } catch {} try { r('markdown-it'); mdit=true; } catch {} }\n"
-        "console.log(JSON.stringify({ node_available: true, sharp_ok: sharp, markdown_it_ok: mdit }));\n"
-    )
-    proc = run_utf8([node_bin, "--input-type=module", "-e", probe], timeout=15)
-    if proc.returncode != 0:
-        return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
-    try:
-        return json.loads(proc.stdout.strip())
-    except json.JSONDecodeError:
-        return {"node_available": True, "sharp_ok": False, "markdown_it_ok": False}
+def workbench_readiness(workspace: Path) -> dict:
+    """Keep the UI's field names while using the same offline checks as setup."""
+    report = probe_readiness(workspace)
+    node = report["node"]
+    return {
+        "installation_complete": report["installation_complete"],
+        "preview_ready": report["preview_ready"],
+        "python_ok": report["python"]["ok"],
+        "missing_skills": report["missing_skills"],
+        "skills": report["skills"],
+        "check_defensive_copy_available": report["check_defensive_copy"],
+        "copy_status": report["copy_check"]["status"],
+        "companion_planner_installed": report["companion_planner_installed"],
+        "companion_publisher_installed": report["companion_publisher_installed"],
+        "node_available": node["ok_for_build"],
+        "sharp_ok": node["sharp_ok"],
+        "markdown_it_ok": node["markdown_it_ok"],
+    }
 
 
 def compute_article_revision(article_dir: Path) -> str:
@@ -348,12 +344,19 @@ def compute_article_revision(article_dir: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite numbers cannot be represented in JSON.")
+    return number
+
+
 def read_json_if_exists(path: Path, default):
     if not path.is_file():
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=_finite_float, parse_constant=_finite_float)
+    except (ValueError, OSError):
         return default
 
 
@@ -426,14 +429,40 @@ def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
     return "\n".join(lines)
 
 
-def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> dict | None:
+def read_score_history(article_dir: Path) -> list[dict]:
+    history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
+    if not isinstance(history, list):
+        return []
+    return [row for row in history if isinstance(row, dict) and isinstance(row.get("lang", "zh"), str)]
+
+
+def current_verification(
+    article_dir: Path, slug: str, langs: list[str], state: dict, checker_probe: Callable[[], dict],
+) -> dict | None:
+    """Reflect stale or pre-upgrade results in the view without editing the article."""
+    report = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
+    if isinstance(report, dict):
+        if report.get("completed") is True:
+            _, current, reasons = wp.article_verification(article_dir, slug, langs, checker_probe)
+            if current:
+                return report
+            report["reasons"] = reasons
+        report["completed"] = False
+    if state.get("phase") == "completed":
+        state["phase"] = "pending_verification"
+    return report if isinstance(report, dict) else None
+
+
+def build_article_summary(
+    article_dir: Path, profile_map: dict[str, dict], checker_probe: Callable[[], dict],
+) -> dict | None:
     state = read_json_if_exists(article_dir / "state.json", None)
     if not isinstance(state, dict):
         return None
     slug = state.get("slug") or article_dir.name
     pid = state.get("profile_id") or state.get("site") or ""
     prof = profile_map.get(pid)
-    history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
+    history = read_score_history(article_dir)
     latest_scores: dict[str, dict] = {}
     for row in history:
         lang = row.get("lang", "zh")
@@ -454,8 +483,8 @@ def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> di
         if fe and not (article_dir / "assets" / fe).is_file():
             missing_assets += 1
 
-    verify = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
     langs = state.get("languages") or (prof["languages"] if prof else ["zh"])
+    verify = current_verification(article_dir, slug, langs, state, checker_probe)
     dist_files = [
         {"lang": l, "exists": (article_dir / "dist" / f"{slug}-{l}.html").is_file(),
          "bytes": (article_dir / "dist" / f"{slug}-{l}.html").stat().st_size if (article_dir / "dist" / f"{slug}-{l}.html").is_file() else 0}
@@ -475,7 +504,7 @@ def build_article_summary(article_dir: Path, profile_map: dict[str, dict]) -> di
         "image_slot_count": len(images),
         "missing_assets_count": missing_assets,
         "dist_files": dist_files,
-        "verify_passed": bool(verify.get("all_passed")) if isinstance(verify, dict) else None,
+        "verify_passed": verify["completed"] if verify else None,
         "publish": {
             "status": pub.get("status") or "unpublished",
             "live_urls": pub.get("live_urls") or {},
@@ -537,7 +566,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
             if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
                 asset_files.append({"name": p.name, "bytes": p.stat().st_size, "url": f"/api/articles/{slug}/asset/{p.name}"})
 
-    history = read_json_if_exists(article_dir / "reviews" / "score-history.json", [])
+    history = read_score_history(article_dir)
     rounds = []
     reviews_dir = article_dir / "reviews"
     if reviews_dir.is_dir():
@@ -550,7 +579,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
 
     preview_manifest = read_json_if_exists(article_dir / "preview" / "build-manifest.json", None)
     dist_manifest = read_json_if_exists(article_dir / "dist" / "build-manifest.json", None)
-    verify_report = read_json_if_exists(article_dir / "dist" / "verify-report.json", None)
+    verify_report = current_verification(article_dir, slug, langs, state, wp.copy_probe_for_view(workspace))
 
     preview_ready = {l: (article_dir / "preview" / f"preview-{l}.html").is_file() for l in langs}
     dist_ready = {l: (article_dir / "dist" / f"{slug}-{l}.html").is_file() for l in langs}
@@ -753,14 +782,13 @@ def make_handler(
                         "instance_id": instance_id,
                     })
                     return
-                node_info = check_node_deps(workspace)
-                cdc_bin = shutil.which("check-defensive-copy")
+                readiness = workbench_readiness(workspace)
                 count = sum(1 for p in articles_root.iterdir() if p.is_dir() and (p / "state.json").is_file())
                 profiles, invalid_profiles = list_profiles_with_errors(workspace)
                 judge_cfg = wp.summarize_judge_config(workspace)
                 update_info = check_for_update(workspace, background=True)
                 self._send_json({
-                    "ok": True,
+                    "ok": readiness["installation_complete"],
                     "version": update_info["current"],
                     "update": update_info,
                     "workspace": str(workspace),
@@ -771,12 +799,9 @@ def make_handler(
                     "profiles_count": len(profiles),
                     "invalid_profiles": invalid_profiles,
                     "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-                    "check_defensive_copy_available": bool(cdc_bin),
-                    "companion_planner_installed": wp.find_planner_scripts_dir(workspace) is not None,
-                    "companion_publisher_installed": wp.find_sibling_skill_dir(workspace, "geo-cms-publisher") is not None,
                     "judge_panel_configured": bool(judge_cfg.get("configured")),
                     "active_jobs_count": jobs.active_count(),
-                    **node_info,
+                    **readiness,
                 })
                 return
 
@@ -840,10 +865,11 @@ def make_handler(
 
             if path == "/api/articles":
                 profile_map = {p["id"]: p for p in list_profiles(workspace)}
+                checker_probe = wp.copy_probe_for_view(workspace)
                 items = []
                 for p in sorted(articles_root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
                     if p.is_dir():
-                        summary = build_article_summary(p, profile_map)
+                        summary = build_article_summary(p, profile_map, checker_probe)
                         if summary:
                             items.append(summary)
                 self._send_json({"articles": items})
@@ -877,6 +903,15 @@ def make_handler(
                     self._send_json({"error": f"HTML not built yet: {kind}/{fname}"}, HTTPStatus.NOT_FOUND)
                     return
                 extra = {}
+                if kind == "dist":
+                    problem = _check_verified_and_fresh(d, target, lang)
+                    if not problem:
+                        scan = check_copy(d / f"draft.{lang}.md", workspace=workspace)
+                        if not scan["passed"]:
+                            problem = " | ".join(scan["errors"]) or scan["status"]
+                    if problem:
+                        self._send_json({"error": problem}, HTTPStatus.CONFLICT)
+                        return
                 if (qs.get("download") or ["0"])[0] == "1":
                     extra["Content-Disposition"] = f'attachment; filename="{slug}-{lang}.html"'
                 self._send_bytes(target.read_bytes(), "text/html; charset=utf-8", extra_headers=extra)
@@ -987,7 +1022,11 @@ def make_handler(
                     atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
                     new_sha = sha256_file(sp)
                     rev = compute_article_revision(d)
-                self._send_json({"ok": True, "state": state, "state_sha256": new_sha, "revision": rev})
+                verification = current_verification(
+                    d, d.name, state.get("languages") or ["zh"], state, wp.copy_probe_for_view(workspace),
+                )
+                self._send_json({"ok": True, "state": state, "state_sha256": new_sha, "revision": rev,
+                                 "verify": verification})
                 return
 
             m_man = re.fullmatch(r"/api/articles/([^/]+)/manifest", path)
@@ -1063,41 +1102,16 @@ def make_handler(
                 return
 
             if path == "/api/env/install-node-deps":
-                npm_bin = shutil.which("npm")
-                if not npm_bin:
+                install = install_node_deps(workspace)
+                readiness = workbench_readiness(workspace)
+                if not install["ok"] or not readiness["preview_ready"]:
                     self._send_json({
                         "ok": False,
-                        "npm_missing": True,
-                        "error": "本机未检测到 Node.js / npm。请先从 https://nodejs.org 下载安装 LTS 版本，装完重启工作台后再点此安装。",
+                        "error": install.get("error") or "请检查主技能、Node.js 版本和排版依赖。",
+                        **readiness,
                     }, HTTPStatus.BAD_REQUEST)
                     return
-                pkg_file = SKILL_DIR / "package.json"
-                if not pkg_file.is_file():
-                    atomic_write_text(pkg_file, json.dumps({
-                        "name": "geo-article-factory-runtime",
-                        "private": True,
-                        "type": "module",
-                        "dependencies": {"markdown-it": "^14.1.0", "sharp": "^0.34.0"},
-                    }, indent=2) + "\n")
-                try:
-                    proc = run_utf8(
-                        [npm_bin, "install", "--no-audit", "--no-fund"],
-                        cwd=SKILL_DIR,
-                        timeout=180,
-                    )
-                except subprocess.TimeoutExpired:
-                    self._send_json({"ok": False, "error": "npm install 超时（180s），请检查网络或配置 npm 镜像源后重试。"}, HTTPStatus.GATEWAY_TIMEOUT)
-                    return
-                node_info = check_node_deps(workspace)
-                ok_now = bool(node_info.get("sharp_ok") and node_info.get("markdown_it_ok"))
-                if proc.returncode != 0 or not ok_now:
-                    self._send_json({
-                        "ok": False,
-                        "error": (proc.stderr or proc.stdout or "npm install failed").strip()[-800:],
-                        **node_info,
-                    }, HTTPStatus.INTERNAL_SERVER_ERROR)
-                    return
-                self._send_json({"ok": True, "skill_dir": str(SKILL_DIR), **node_info})
+                self._send_json({"ok": True, "skill_dir": str(SKILL_DIR), **readiness})
                 return
 
             if path == "/api/knowledge-bases/upload":
@@ -1328,23 +1342,12 @@ def make_handler(
                 if not dp.is_file():
                     self._send_json({"error": f"Draft not found: draft.{lang}.md"}, HTTPStatus.NOT_FOUND)
                     return
-                cdc_bin = shutil.which("check-defensive-copy")
-                if not cdc_bin:
-                    self._send_json({
-                        "available": False,
-                        "passed": None,
-                        "message": "未检测到 check-defensive-copy 命令。可安装配套仓库：https://github.com/yucben/anti-defensive-copy-skill",
-                        "output": "",
-                    })
-                    return
-                proc = run_utf8([cdc_bin, str(dp)])
-                out = (proc.stdout + "\n" + proc.stderr).strip()
-                self._send_json({
-                    "available": True,
-                    "passed": proc.returncode == 0,
-                    "returncode": proc.returncode,
-                    "output": out,
-                })
+                result = check_copy(dp, workspace=workspace)
+                result.pop("source", None)
+                result["output"] = "\n".join(result["errors"] + result["warnings"])
+                if not result["available"]:
+                    result["message"] = "文案检查未就绪，请在环境自检中查看补装方法。" + result["output"]
+                self._send_json(result)
                 return
 
             m_rprompt = re.fullmatch(r"/api/articles/([^/]+)/review/prompt", path)
@@ -1370,7 +1373,8 @@ def make_handler(
                     return
                 meta = json.loads(proc.stdout)
                 pf = Path(meta["prompt_file"])
-                self._send_json({"ok": True, "prompt_file": str(pf), "prompt": pf.read_text(encoding="utf-8")})
+                self._send_json({"ok": True, "prompt_file": str(pf), "prompt": pf.read_text(encoding="utf-8"),
+                                 "warnings": meta["warnings"]})
                 return
 
             m_ringest = re.fullmatch(r"/api/articles/([^/]+)/review/ingest", path)
@@ -1454,7 +1458,7 @@ def make_handler(
                 verify_out = None
                 if mode == "dist":
                     allow_unreviewed = bool(body.get("allow_unreviewed"))
-                    v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d), "--no-update-state"]
+                    v_cmd = [sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(d)]
                     if not allow_unreviewed:
                         v_cmd.append("--require-review-gate")
                     if cms_python_dir:
@@ -1466,14 +1470,6 @@ def make_handler(
                         verify_out = json.loads(v_proc.stdout)
                     except json.JSONDecodeError:
                         verify_out = {"all_passed": False, "error": v_proc.stderr.strip() or v_proc.stdout.strip()}
-                    if verify_out.get("all_passed") and not allow_unreviewed:
-                        with _article_write_lock(d):
-                            sp = d / "state.json"
-                            st = read_json_if_exists(sp, {})
-                            if st:
-                                st["phase"] = "completed"
-                                st["verified_at"] = datetime.now().isoformat(timespec="seconds")
-                                atomic_write_text(sp, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
                 self._send_json({
                     "ok": True,
                     "mode": mode,
@@ -1518,6 +1514,7 @@ def make_handler(
                     "manifest_path": exported["manifest_path"],
                     "count": exported["count"],
                     "files": exported["files"],
+                    "warnings": exported["warnings"],
                 })
                 return
 

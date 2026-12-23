@@ -30,8 +30,9 @@ def check_plan(workspace: Path, path: Path) -> dict:
         raise ValueError("Invalid article slug.")
     for slug in slugs:
         safe_resolve_child(workspace, "articles", slug, "state.json")
+    warnings = []
     items, _, errors = build_publish_manifest_entries(
-        workspace, site_filter=manifest["site_filter"], slug_filter=slugs,
+        workspace, site_filter=manifest["site_filter"], slug_filter=slugs, warnings=warnings,
     )
     if errors:
         raise ValueError(" | ".join(errors))
@@ -56,7 +57,8 @@ def check_plan(workspace: Path, path: Path) -> dict:
     for group in groups:
         state = json.loads((workspace / "articles" / group["slug"] / "state.json").read_text(encoding="utf-8"))
         group["local_status"] = (state.get("publish") or {}).get("status", "unpublished")
-    return {"manifest_sha256": sha256(raw).hexdigest(), "publish_groups": groups, "articles": articles}
+    return {"manifest_sha256": sha256(raw).hexdigest(), "publish_groups": groups,
+            "articles": articles, "warnings": warnings}
 
 
 def record_release(workspace: Path, path: Path, receipt: dict, *, apply: bool = False) -> dict:
@@ -100,7 +102,7 @@ def record_release(workspace: Path, path: Path, receipt: dict, *, apply: bool = 
             if (old.get("manifest_sha256") == confirmation["manifest_sha256"] and old.get("release_id") == release
                     and existing.get("live_urls") == urls
                     and existing.get("published_at") == timestamp):
-                return {"slug": slug, "action": "unchanged"}
+                return {"slug": slug, "action": "unchanged", "warnings": plan["warnings"]}
             raise ValueError("Conflicting local publication. Reconcile the saved release first.")
         if any(urls.get(lang) != url for lang, url in (existing.get("live_urls") or {}).items()):
             raise ValueError("Conflicting saved URL. Reconcile the saved release first.")
@@ -111,7 +113,8 @@ def record_release(workspace: Path, path: Path, receipt: dict, *, apply: bool = 
                 "status": "published", "live_urls": urls, "published_at": timestamp,
                 "notes": existing.get("notes", ""),
             }, confirmation=confirmation)
-        return {"slug": slug, "action": "recorded" if apply else "preview", "live_urls": urls}
+        return {"slug": slug, "action": "recorded" if apply else "preview", "live_urls": urls,
+                "warnings": plan["warnings"]}
 
 
 def main() -> int:

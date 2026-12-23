@@ -2,7 +2,7 @@
 """Thin-shell planner, background job runner, and publishing/probe helpers for workbench.py.
 
 Delegates all GEO scoring, 7-dimension bank management, and batch export directly to
-sibling `geo-topic-planner` CLI scripts while enforcing strict sandboxing, credential
+`geo-topic-planner` CLI scripts while enforcing strict sandboxing, credential
 redaction, cross-thread/cross-process mutation locks, and verified-fresh publish checks.
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import base64
 from contextlib import contextmanager
 import csv
 from datetime import datetime, timezone
+from functools import cache
 import hashlib
 import io
 import json
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Callable
 import urllib.parse
 import uuid
 
@@ -35,6 +37,8 @@ except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
 from audit_helpers import is_first_party_url, publish_url_key, sha256_file
+from copy_check import check_copy, probe_copy
+from doctor import find_companion
 from export_publish_bundle import _check_verified_and_fresh, article_profile_path, resolve_expected_url
 from profile_loader import list_profiles, load_profile
 from runtime_env import run_utf8, utf8_env
@@ -259,28 +263,22 @@ def normalize_dimension(raw: str | None) -> str:
     return ""
 
 
-def find_sibling_skill_dir(workspace: Path, skill_name: str) -> Path | None:
-    candidates = [
-        SKILL_DIR.parent / skill_name,
-        workspace / ".agents" / "skills" / skill_name,
-        workspace / ".claude" / "skills" / skill_name,
-        workspace / "skills" / skill_name,
-    ]
-    for c in candidates:
-        if (c / "SKILL.md").is_file():
-            return c.resolve()
-    return None
+def find_planner_scripts_dir() -> Path | None:
+    skill = find_companion("geo-topic-planner")
+    return skill / "scripts" if skill else None
 
 
-def find_planner_scripts_dir(workspace: Path) -> Path | None:
-    d = find_sibling_skill_dir(workspace, "geo-topic-planner")
-    if d and (d / "scripts" / "score_candidates.py").is_file():
-        return (d / "scripts").resolve()
-    return None
+def _factory_env() -> dict[str, str]:
+    """Give the planner the running factory's profiles and batch CLI, even across installs."""
+    return {**utf8_env(), "GEO_FACTORY_SKILL_DIR": str(SKILL_DIR)}
+
+
+def _run_planner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    return run_utf8(cmd, env=_factory_env())
 
 
 def _load_planner_common(workspace: Path):
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         return None
     if str(pdir) not in sys.path:
@@ -540,7 +538,7 @@ def _list_recent_runs(workspace: Path, bank_dir: Path) -> list[dict]:
 def get_planner_overview(workspace: Path, site_id: str, month: str = "", run_id: str = "") -> dict:
     sid = validate_site_id(site_id)
     bdir = topic_bank_dir(workspace, sid)
-    planner_installed = find_planner_scripts_dir(workspace) is not None
+    planner_installed = find_planner_scripts_dir() is not None
 
     bank = read_json_if_exists(bdir / "core-questions.json", None)
     questions = bank.get("questions", []) if isinstance(bank, dict) else []
@@ -756,7 +754,7 @@ def import_questions_to_bank(
     """Import parsed Markdown/CSV/JSON questions through manage_topic_bank.py under site_bank_lock."""
     sid = validate_site_id(site_id)
     m = validate_month(month)
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
 
@@ -805,7 +803,7 @@ def import_questions_to_bank(
         scored_path = run_dir / "scored.json"
         atomic_write_text(scored_path, json.dumps(scored_payload, ensure_ascii=False, indent=2) + "\n")
 
-        proc = run_utf8([
+        proc = _run_planner([
             sys.executable, str(pdir / "manage_topic_bank.py"),
             "promote",
             "--workspace", str(workspace),
@@ -818,7 +816,7 @@ def import_questions_to_bank(
         if proc.returncode != 0:
             raise RuntimeError(sanitize_sensitive_text(proc.stderr.strip() or proc.stdout.strip() or "manage_topic_bank promote failed", workspace))
 
-        sync_proc = run_utf8([
+        sync_proc = _run_planner([
             sys.executable, str(pdir / "manage_topic_bank.py"),
             "sync-coverage",
             "--workspace", str(workspace),
@@ -851,11 +849,11 @@ def import_questions_to_bank(
 
 def sync_bank_coverage(workspace: Path, site_id: str, month: str = "") -> dict:
     sid = validate_site_id(site_id)
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
     with site_bank_lock(workspace, sid):
-        proc = run_utf8([
+        proc = _run_planner([
             sys.executable, str(pdir / "manage_topic_bank.py"),
             "sync-coverage",
             "--workspace", str(workspace),
@@ -872,7 +870,7 @@ def promote_run(workspace: Path, site_id: str, run_id: str, month: str = "", lim
     m = validate_month(month)
     if not RUN_ID_RE.fullmatch(str(run_id or "")):
         raise ValueError(f"Invalid run_id: {run_id!r}")
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
     lim_arg = parse_bounded_int(limit, 15, 1, 100, "limit")
@@ -905,7 +903,7 @@ def promote_run(workspace: Path, site_id: str, run_id: str, month: str = "", lim
         else:
             lim = lim_arg
 
-        proc = run_utf8([
+        proc = _run_planner([
             sys.executable, str(pdir / "manage_topic_bank.py"),
             "promote",
             "--workspace", str(workspace),
@@ -954,7 +952,7 @@ def export_run_to_batch(
     if existing_cluster_links.is_file():
         raise ValueError(f"Batch '{effective_batch_id}' already exists; choose a new batch_id to avoid overwriting sibling link rules")
 
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
     bdir = topic_bank_dir(workspace, sid)
@@ -983,7 +981,7 @@ def export_run_to_batch(
     if init_batch:
         cmd.append("--init-batch")
 
-    proc = run_utf8(cmd)
+    proc = _run_planner(cmd)
     if proc.returncode != 0:
         raise RuntimeError(sanitize_sensitive_text(proc.stderr.strip() or proc.stdout.strip() or "export_batch_plan failed", workspace))
     res = sanitize_obj(json.loads(proc.stdout), workspace) if proc.stdout.strip() else {}
@@ -1010,7 +1008,7 @@ def record_probe_entry(
         raise ValueError("checkpoint must be t0 or t30")
     if not isinstance(probes, list) or not probes:
         raise ValueError("probes must be a non-empty list")
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
 
@@ -1031,7 +1029,7 @@ def record_probe_entry(
         probe_file = safe_resolve_child(bdir, f".probe-input-{checkpoint}-{uuid.uuid4().hex[:8]}.json")
         try:
             atomic_write_text(probe_file, json.dumps(norm_probes, ensure_ascii=False, indent=2) + "\n")
-            proc = run_utf8([
+            proc = _run_planner([
                 sys.executable, str(pdir / "manage_topic_bank.py"),
                 "record-probe",
                 "--workspace", str(workspace),
@@ -1140,7 +1138,23 @@ def update_article_publish_state(article_dir: Path, payload: dict, *, confirmati
     return state["publish"]
 
 
-def _is_article_verified_and_fresh(article_dir: Path, slug: str, langs: list[str]) -> tuple[bool, bool, list[str]]:
+def copy_probe_for_view(workspace: Path) -> Callable[[], dict]:
+    """Run one live probe per request, only if the view contains verified articles."""
+    @cache
+    def probe() -> dict:
+        result = probe_copy(workspace=workspace)
+        if result["available"]:
+            try:
+                result["digest"] = sha256_file(Path(result["source"]))
+            except OSError:
+                result["digest"] = None
+        return result
+    return probe
+
+
+def article_verification(
+    article_dir: Path, slug: str, langs: list[str], checker_probe: Callable[[], dict],
+) -> tuple[bool, bool, list[str]]:
     """Reuse export_publish_bundle._check_verified_and_fresh across every required language."""
     reasons: list[str] = []
     all_dist_exist = True
@@ -1150,10 +1164,30 @@ def _is_article_verified_and_fresh(article_dir: Path, slug: str, langs: list[str
             all_dist_exist = False
             reasons.append(f"missing dist/{slug}-{lang}.html")
             continue
-        err = _check_verified_and_fresh(article_dir, hf, lang)
+        try:
+            err = _check_verified_and_fresh(article_dir, hf, lang)
+        except (OSError, TypeError, ValueError, KeyError, AttributeError):
+            err = f"{slug} ({lang}) 的验收记录无法读取，请核对后重新验收。"
         if err:
             reasons.append(err)
-    return all_dist_exist, (all_dist_exist and len(reasons) == 0), reasons
+    if not reasons:
+        # Only an explicit pass can be shown as ready. Export can recheck legacy drafts.
+        report = read_json_if_exists(article_dir / "dist" / "verify-report.json", {})
+        rows = report.get("reports") if isinstance(report, dict) else None
+        if not isinstance(rows, list) or not rows or report.get("completed") is not True:
+            reasons.append("旧版验收记录缺少文案检查，请重新验收。")
+        elif not (checker := checker_probe()).get("digest"):
+            reasons.append("请先修复文案检查技能 anti-defensive-copy。")
+        elif any(not isinstance(r, dict) or r.get("copy_checker_sha256") != checker["digest"] for r in rows):
+            reasons.append("文案检查版本已变更，请用当前版本重新验收。")
+        elif Path(checker["source"]).name != "check_defensive_copy.py":
+            # A global command may dispatch to a different implementation without
+            # changing the launcher itself. Its hash alone cannot certify this draft.
+            for lang in langs:
+                scan = check_copy(article_dir / f"draft.{lang}.md", workspace=article_dir.parent.parent)
+                if not scan["passed"]:
+                    reasons.append(f"{slug} ({lang}): " + " | ".join(scan["errors"]))
+    return all_dist_exist, not reasons, reasons
 
 
 def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") -> dict:
@@ -1161,7 +1195,8 @@ def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") ->
     sid = validate_site_id(site_id) if (site_id and site_id != "all") else ""
     articles_root = (workspace / "articles").resolve()
     profile_map = {p["id"]: p for p in list_profiles(workspace)}
-    publisher_installed = find_sibling_skill_dir(workspace, "geo-cms-publisher") is not None
+    publisher_installed = find_companion("geo-cms-publisher") is not None
+    checker_probe = copy_probe_for_view(workspace)
 
     rows = []
     counts = {"drafting": 0, "ready_to_publish": 0, "published": 0, "total": 0}
@@ -1178,7 +1213,7 @@ def get_publish_overview(workspace: Path, site_id: str = "", month: str = "") ->
             slug = st.get("slug") or d.name
             prof = profile_map.get(pid)
             langs = st.get("languages") or (prof["languages"] if prof else ["zh"])
-            dist_ready, verified_fresh, verify_reasons = _is_article_verified_and_fresh(d, slug, langs)
+            dist_ready, verified_fresh, verify_reasons = article_verification(d, slug, langs, checker_probe)
             pub = st.get("publish") if isinstance(st.get("publish"), dict) else {}
             pub_status = pub.get("status") or "unpublished"
 
@@ -1381,7 +1416,7 @@ def run_cli_streaming(cmd: list[str], update_cb, timeout: int = 300) -> tuple[in
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=utf8_env(),
+        env=_factory_env(),
     )
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
@@ -1438,7 +1473,7 @@ def start_scoring_job(
     if mode not in ("gateway", "prompt-only"):
         raise ValueError("mode must be gateway or prompt-only")
 
-    pdir = find_planner_scripts_dir(workspace)
+    pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
 

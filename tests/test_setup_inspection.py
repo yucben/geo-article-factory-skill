@@ -157,6 +157,10 @@ class SetupInspectionTests(unittest.TestCase):
         factory = self.root / "standalone"
         result = self.inspect("--factory-dir", str(factory))
         self.assertEqual(result["factory"], "missing")
+        self.assertFalse(result["preview_ready"])
+        self.assertFalse(result["installation_complete"])
+        self.assertIn(FACTORY.name, result["missing_skills"])
+        self.assertTrue(result["next_actions"])
         self.assertEqual(result["sites"][0]["profile"], "unchecked")
         self.assertIsNone(result["environment"])
         factory.mkdir()
@@ -164,6 +168,8 @@ class SetupInspectionTests(unittest.TestCase):
         result = self.inspect(PATH=str(self.root))
         self.assertFalse(result["environment"]["node_ok"])
         self.assertFalse(result["environment"]["sharp"])
+        self.assertFalse(result["preview_ready"])
+        self.assertFalse(result["installation_complete"])
         self.assertEqual(result["sites"][0]["profile"], "ok")
 
     @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "requires POSIX permissions")
@@ -213,9 +219,12 @@ class SetupInspectionTests(unittest.TestCase):
         script.write_text("require('fs').writeFileSync(" + json.dumps(str(marker)) + ", 'x')",
                           encoding="utf-8")
         shutil.copytree(script.parent, factory / "node_modules" / "markdown-it")
-        result = self.inspect("--factory-dir", str(factory), NODE_OPTIONS=f'--require "{script}"')
+        result = self.inspect("--factory-dir", str(factory), NODE_OPTIONS=f'--require "{script}"',
+                              GEO_FACTORY_NODE_PKG="", GEO_FACTORY_SKILLS_DIR="")
         self.assertFalse(marker.exists())
         self.assertEqual(result["factory"], "ok")
         self.assertFalse(result["companions"]["publisher"])
         self.assertTrue(result["environment"]["markdown_it"])
+        self.assertFalse(result["environment"]["markdown_it_ok"])
+        self.assertFalse(result["preview_ready"])
         self.assertFalse(list(factory.rglob("__pycache__")))

@@ -28,7 +28,7 @@
    - **独立项目文件夹架构（零软链）**：每个网站在 `<workspace>/profiles/<site-id>/` 下自成一体，包含 `profile.json`、`editorial-guide.md`、`publish-guide.md`、`sitemap-links.json`、`knowledge-base/`、`assets/asset-library.json` 与 `batches/`；机器私有的 CMS 校验路径放在 `<workspace>/.geo-factory-local.json`。
    - **Fast-Path 直转模式（零初始化）**：已有写好的 `.md` + 本地图片，直接运行 `convert_md_to_html.py` 一键生成 Base64 WebP 静态 HTML 并过契约验收，无需建 `state.json` 或站点配置。
    - **两阶段 GEO 生产 + 零 404 批量互链**：支持 `sync_sitemap.py` 自动同步线上内链、`init_batch.py` 自动区分同日互链（`same_day_mesh`）与错日防 404（`staggered_dag`）、`pre_review_lint.py` 盲评前确定性预检、跨厂商盲评 + SHA-256 防改稿过时门禁，以及 `asset_tool.mjs` 统一图片与 SVG 处理。
-   - **跨平台单命令自检（`doctor.py`）**：自动识别 Windows / macOS / Linux / WSL、Python / Node 版本、`sharp` / `markdown-it` 安装状态、可用盲评层级与浏览器驱动，并支持 `--install-deps --write-local` 一键就绪。
+   - **跨平台单命令自检（`doctor.py`）**：自动识别 Windows / macOS / Linux / WSL、Python / Node 版本、`sharp` / `markdown-it` 安装状态、可用盲评层级与浏览器驱动，并实测必装的文案检查器。需要时用 `--install-deps` 补齐 Node 依赖。
 3. **`skills/geo-cms-publisher`**（宿主无关的伴生 CMS 发稿 Skill）：
    - 读取 `export_publish_bundle.py` 或工作台导出的 `publish-manifest.json` + `.html`，按 `slug`/`publish_date`/`title`/`lang` 原样锁定防漂移；
    - 自动适配当前宿主可用的任意浏览器驱动（Playwright MCP / Chrome DevTools MCP / 宿主内置浏览器 / `ego-browser` / 人工粘贴引导），不绑定特定私有浏览器工具，且不强制上线后立即轮询。
@@ -78,10 +78,11 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 
 前置依赖：**Python 3.9+** 与 **Node.js 18+ LTS**（若启用可选 `--cms-ts-sanitizer` TypeScript 校验钩子需 Node.js 22.6+）。
 
-### 方式一：一行通用 CLI（推荐 · 支持 Claude Code / Cursor / Codex / Antigravity / OpenCode 等）
+### 方式一：通用 CLI（推荐 · 支持 Claude Code / Cursor / Codex / Antigravity / OpenCode 等）
 
 ```bash
 npx skills add yucben/geo-article-factory-skill
+npx skills add yucben/anti-defensive-copy-skill
 ```
 
 ### 方式二：Claude Code 原生插件市场
@@ -91,7 +92,7 @@ npx skills add yucben/geo-article-factory-skill
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-两种方式都请选装 `setup-geo-factory-skill` 和 `geo-article-factory`。完成后，请 Agent [带你开始](skills/setup-geo-factory-skill/SKILL.md)。
+完整安装需要主仓库的四个技能和独立的 [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill)。使用插件市场时请另装这个文案检查技能。让 Agent 启动[新手引导](skills/setup-geo-factory-skill/SKILL.md)，检查五个技能并实测检查器。
 
 ### 方式三：复制安装提示词发给任意 Agent（适合 WorkBuddy / Cindy / 非命令行用户）
 
@@ -101,9 +102,9 @@ npx skills add yucben/geo-article-factory-skill
 请帮我安装 GEO 文章工厂，带我一步步开始。仓库在 https://github.com/yucben/geo-article-factory-skill
 
 按 skills/geo-article-factory/references/installation-and-hosts.md 操作。
-1. 安装 skills/setup-geo-factory-skill、skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher。手动安装请复制完整目录，使用实文件，避免软链接。已有安装先检查本地改动，保留项目资料和私人配置。
-2. 进入 setup-geo-factory-skill，先检查环境。需要补装 sharp 和 markdown-it 时，请在主技能目录运行 python3 scripts/doctor.py --workspace . --install-deps --offline。配套文案检查工具见 https://github.com/yucben/anti-defensive-copy-skill
-3. 我已经给过的资料请直接用。如果还没有项目，先让我看一篇本地示例。每次只问我一个问题，等我回答再继续。
+1. 确认当前 Agent 实际使用的技能目录，先核对本地改动，保留项目资料和私人配置。安装全部五个必装技能。主仓库提供 skills/setup-geo-factory-skill、skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher。另从 https://github.com/yucben/anti-defensive-copy-skill 安装 skills/anti-defensive-copy，包含文案检查脚本。没有 Git 可下载两个仓库的 ZIP，手动安装时将五个完整目录作为实文件放在同一级。
+2. 进入 setup-geo-factory-skill。检查并补齐依赖，在主技能目录运行 python3 scripts/doctor.py --workspace . --offline。缺 sharp 或 markdown-it 时加 --install-deps，修复后重新检查。仅当 installation_complete=true 时告诉我安装完成。仍有缺项时，告诉我缺什么、能先做什么。
+3. 直接使用我提供过的资料。还没有项目时，先让我看一篇本地示例。每次只问一个问题，等我回答再继续。
 ```
 
 ### 多厂商盲评的 4 级自适应策略（`doctor.py` 自动探测）
@@ -118,8 +119,8 @@ npx skills add yucben/geo-article-factory-skill
 ### 安全升级与版本更新提示
 
 - **自动静默检测（24 小时缓存）**：`doctor.py` 与本地工作台 `/api/health` 每 24 小时向 GitHub 静默比对 `skills/geo-article-factory/version.json`（2 秒超时、离线零报错、工作台后台异步刷新不阻塞加载）。发现新版本时，工作台顶栏会显示克制的 `↑ vX.Y.Z` 徽章，点击即可查看更新要点并一键复制安全升级命令或 Agent 升级指令；如需关闭自动检测，可设置环境变量 `GEO_FACTORY_NO_UPDATE_CHECK=1`（或在 `doctor.py` 传入 `--offline`）。
-- **CLI 用户升级**：直接运行 `npx skills add yucben/geo-article-factory-skill`，随后执行 `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --install-deps`。
-- **独立目录 / WorkBuddy 用户安全升级**：先核对本地改动，仅更新已安装的 `skills/setup-geo-factory-skill`、`skills/geo-article-factory`、`skills/geo-topic-planner`、`skills/geo-cms-publisher`。保留本地定制和工作区里的 `profiles/`、`articles/`、`knowledge-bases/` 与 `.geo-factory-local.json`。
+- **CLI 用户升级**：在同一安装范围依次运行上面的两条 CLI 命令，再用 `python3 <SKILL_DIR>/scripts/doctor.py --workspace . --offline` 复查。
+- **独立目录 / WorkBuddy 用户安全升级**：先核对本地改动，更新或补齐两个仓库的五个技能目录，按[安装说明](skills/geo-article-factory/references/installation-and-hosts.md)复查。保留本地定制和工作区里的 `profiles/`、`articles/`、`knowledge-bases/` 与 `.geo-factory-local.json`。
 
 ---
 
@@ -203,7 +204,10 @@ geo-article-factory-skill/
 
 ## 运行本地测试
 
+先在主技能目录运行 `npm install`。完整测试会调用真实的文案检查器。开发时可将环境变量 `GEO_FACTORY_COPY_SKILL_DIR` 指向配套仓库中 `skills/anti-defensive-copy` 的绝对路径。
+
 ```bash
+npm run doctor -- --offline
 npm test
 # 或直接运行 Python 单测：
 python3 -m unittest discover -s tests -v

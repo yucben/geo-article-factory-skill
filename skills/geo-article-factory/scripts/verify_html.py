@@ -34,6 +34,7 @@ from audit_helpers import (  # noqa: E402
     review_round_sets,
     sha256_file,
 )
+from pre_review_lint import audit_copy  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, parse_node_version, run_utf8  # noqa: E402
 
@@ -161,7 +162,7 @@ def run_python_cms_hook(html_text: str, cms_dir: Path) -> dict:
         render_err = str(exc)
     return {
         "cms": "external-python-content_document",
-        "valid": bool(inspect_res.get("valid")) and render_err is None,
+        "valid": inspect_res.get("valid") is True and render_err is None,
         "errors": inspect_res.get("errors", []),
         "warnings": inspect_res.get("warnings", []),
         "render_error": render_err,
@@ -224,16 +225,25 @@ def audit_review_gate(
 
     try:
         history = json.loads(history_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
+            raise ValueError("Expected a list of review records.")
+        lang_rows = [r for r in history if r.get("lang", "zh") == lang]
+        for row in lang_rows:
+            number = row.get("round")
+            if isinstance(number, str) and number.strip().isdecimal():
+                number = int(number)
+            if type(number) is not int or number < 1:
+                raise ValueError(f"Invalid review round for '{lang}'. Expected a positive integer.")
+            row["round"] = number
+    except (OSError, ValueError) as exc:
         return [f"Corrupted reviews/score-history.json: {exc}"], [], {"status": "error"}
 
-    lang_rows = [r for r in history if isinstance(r, dict) and r.get("lang", "zh") == lang]
     if not lang_rows:
         return [f"No blind review record found for language '{lang}' in reviews/score-history.json."], [], {"status": "missing_lang"}
 
     latest = max(
         enumerate(lang_rows),
-        key=lambda pair: (int(pair[1].get("round") or 0), str(pair[1].get("timestamp") or ""), pair[0]),
+        key=lambda pair: (pair[1]["round"], str(pair[1].get("timestamp") or ""), pair[0]),
     )[1]
     round_num = latest.get("round")
     decision = str(latest.get("decision") or "")
@@ -462,6 +472,61 @@ def _atomic_write_json(path: Path, data: dict) -> None:
         raise
 
 
+def apply_verification_state(state: dict, completed: bool) -> None:
+    """Update only verification-owned state. The caller holds the article lock."""
+    if completed:
+        state["phase"] = "completed"
+        state["verified_at"] = datetime.now().isoformat(timespec="seconds")
+    elif state.get("phase") == "completed":
+        state["phase"] = "initialized"
+        state.pop("verified_at", None)
+
+
+def _save_verification(state_path: Path, report_path: Path, result: dict) -> None:
+    with (state_path.parent / ".article.lock").open("a+b") as fh:
+        if os.name == "nt":
+            import msvcrt  # noqa: PLC0415
+            if fh.seek(0, os.SEEK_END) == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            latest_state = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(latest_state, dict):
+                raise ValueError("Invalid state.json")
+            updated_state_written = False
+            try:
+                # Invalidate any old pass before committing state. Interrupted writes
+                # must never let an incomplete verification authorize an export.
+                if result["completed"]:
+                    _atomic_write_json(report_path, {"all_passed": False, "completed": False, "reports": []})
+                updated = latest_state.copy()
+                apply_verification_state(updated, result["completed"])
+                if updated != latest_state:
+                    _atomic_write_json(state_path, updated)
+                    updated_state_written = True
+                _atomic_write_json(report_path, result)
+            except OSError:
+                # If the final report could not be published, undo the promotion.
+                old_report = report_path.is_file()
+                if latest_state.get("phase") == "completed" or updated_state_written or old_report:
+                    apply_verification_state(latest_state, False)
+                    if old_report:
+                        latest_state["phase"] = "pending_verification"
+                    _atomic_write_json(state_path, latest_state)
+                raise
+        finally:
+            if os.name == "nt":
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def _load_batch_link_rules(state: dict, slug: str, lang: str) -> tuple[set[str], set[str]]:
     cp_str = str(state.get("cluster_links_path") or "").strip()
     if not cp_str or not Path(cp_str).is_file():
@@ -631,6 +696,8 @@ def audit_file(
             if forbid_prefix and path.startswith(forbid_prefix):
                 errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
 
+    defensive_status = "skipped"
+    copy_checker_sha256 = None
     review_gate: dict = {"status": "skipped"}
     if article_dir is not None:
         if not skip_review_gate:
@@ -643,6 +710,20 @@ def audit_file(
         )
         errors.extend(rg_errors)
         warnings.extend(rg_warnings)
+        if require_review_gate or review_gate["status"] == "passed":
+            copy_errors, copy_warnings, result = audit_copy(
+                article_dir / f"draft.{lang}.md", article_dir.parent.parent
+            )
+            defensive_status = result["status"]
+            if result["passed"]:
+                try:
+                    copy_checker_sha256 = sha256_file(Path(result["source"]))
+                except OSError:
+                    copy_checker_sha256 = None
+                if not copy_checker_sha256:
+                    errors.append("Could not verify the copy checker file. Re-run verification.")
+            errors.extend(copy_errors)
+            warnings.extend(copy_warnings)
 
     css_blob = "\n".join(auditor.styles)
     if CSS_FORBIDDEN.search(css_blob):
@@ -653,11 +734,11 @@ def audit_file(
     cms_result: dict = {"cms": f"profile-contract:{profile['id']}", "valid": len(errors) == 0}
     if cms_python_dir and (cms_python_dir / "content_document.py").is_file():
         cms_result = run_python_cms_hook(raw, cms_python_dir)
-        if not cms_result.get("valid"):
+        if cms_result.get("valid") is not True:
             errors.append(f"External Python CMS check failed: {cms_result}")
     elif cms_ts_sanitizer and cms_ts_sanitizer.is_file():
         cms_result = run_ts_cms_hook(html_path, cms_ts_sanitizer)
-        if not cms_result.get("valid"):
+        if cms_result.get("valid") is not True:
             errors.append(f"External TS sanitizer check failed: {cms_result}")
 
     return {
@@ -674,6 +755,8 @@ def audit_file(
         "external_link_count": len(auditor.external_links),
         "meta_description": meta_desc,
         "review_gate": review_gate,
+        "defensive_copy": defensive_status,
+        "copy_checker_sha256": copy_checker_sha256,
         "cms_check": cms_result,
         "passed": len(errors) == 0,
         "errors": errors,
@@ -689,9 +772,10 @@ def main() -> int:
     parser.add_argument("--allow-unverified-first-party", action="store_true", help="Explicitly allow unverified same-domain URLs when allow_any_links is active")
     parser.add_argument("--cms-python-dir", default="", help="Optional local CMS directory containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer exporting sanitizeArticleHtml")
-    parser.add_argument("--require-review-gate", action="store_true", help="Fail if reviews/score-history.json is absent")
-    parser.add_argument("--skip-review-gate", action="store_true", help="Bypass blind review & anti-stale draft gate")
-    parser.add_argument("--no-update-state", action="store_true", help="Do not update state.json phase to 'completed' on pass")
+    review = parser.add_mutually_exclusive_group()
+    review.add_argument("--require-review-gate", action="store_true", help="Fail if reviews/score-history.json is absent")
+    review.add_argument("--skip-review-gate", action="store_true", help="Preview HTML without review. Cannot complete verification.")
+    parser.add_argument("--no-update-state", action="store_true", help="Leave state.json unchanged")
     args = parser.parse_args()
 
     article_dir = Path(args.article_dir).expanduser().resolve()
@@ -717,7 +801,8 @@ def main() -> int:
     for lang in langs:
         html_path = article_dir / "dist" / f"{slug}-{lang}.html"
         if not html_path.is_file():
-            reports.append({"file": str(html_path), "lang": lang, "passed": False, "errors": ["Output HTML file missing"]})
+            reports.append({"file": str(html_path), "lang": lang, "passed": False,
+                            "copy_checker_sha256": None, "errors": ["Output HTML file missing"]})
             all_ok = False
             continue
         batch_allowed, batch_forbidden = _load_batch_link_rules(state, slug, lang)
@@ -739,41 +824,36 @@ def main() -> int:
         if not rep["passed"]:
             all_ok = False
 
-    if all_ok and not args.no_update_state:
-        lock_file = article_dir / ".article.lock"
-        fh = lock_file.open("a+b")
+    completed = all_ok and bool(reports) and all(
+        r["review_gate"]["status"] == "passed" and r["defensive_copy"] == "passed" for r in reports
+    )
+    out = {"site": profile["id"], "output_format": profile["output_format"], "slug": slug,
+           "all_passed": all_ok, "completed": completed, "reports": reports}
+    report_path = article_dir / "dist" / "verify-report.json"
+    try:
+        report_path.parent.mkdir(exist_ok=True)
+        # A previous --no-update-state pass can authorize export even while the
+        # article is initialized. Lock its replacement so a failed write can revoke it.
+        if not args.no_update_state and (completed or state.get("phase") == "completed" or report_path.is_file()):
+            _save_verification(state_path, report_path, out)
+        else:
+            _atomic_write_json(report_path, out)
+    except (OSError, ValueError) as exc:
+        detail = getattr(exc, "strerror", None) or str(exc)
+        error = (f"Could not save verify-report.json or lock and update state.json ({detail}). "
+                 "Check write access and run verification on the workspace's local filesystem.")
+        print(f"ERROR: {error}", file=sys.stderr)
+        out.update(all_passed=False, completed=False, error=error)
+        for report in reports:
+            report["passed"] = False
+            report["errors"].append(error)
         try:
-            if os.name == "nt":
-                import msvcrt  # noqa: PLC0415
-                fh.seek(0)
-                if fh.tell() == 0:
-                    fh.write(b"0")
-                    fh.flush()
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-            else:
-                import fcntl  # noqa: PLC0415
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            latest_state = json.loads(state_path.read_text(encoding="utf-8"))
-            latest_state["phase"] = "completed"
-            latest_state["verified_at"] = datetime.now().isoformat(timespec="seconds")
-            _atomic_write_json(state_path, latest_state)
-        finally:
-            try:
-                if os.name == "nt":
-                    import msvcrt  # noqa: PLC0415
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl  # noqa: PLC0415
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                fh.close()
+            _atomic_write_json(report_path, out)
+        except OSError:
+            print("ERROR: Could not save the failed verification to verify-report.json.", file=sys.stderr)
 
-    out = {"site": profile["id"], "output_format": profile["output_format"], "slug": slug, "all_passed": all_ok, "reports": reports}
-    (article_dir / "dist" / "verify-report.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0 if all_ok else 1
+    return 0 if out["all_passed"] else 1
 
 
 if __name__ == "__main__":

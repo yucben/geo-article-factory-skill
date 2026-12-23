@@ -7,7 +7,8 @@ description: >-
   topic plan or CMS operation, use the corresponding production skill directly.
 compatibility: >-
   Python 3.9+ for inspection. Previews use geo-article-factory with Node.js 18+,
-  sharp and markdown-it. Works on Windows, macOS, Linux and WSL.
+  sharp and markdown-it. Full installation also requires the planner, publisher
+  and anti-defensive-copy with a working checker. Works on Windows, macOS, Linux and WSL.
 ---
 
 # GEO Factory 新手引导
@@ -27,8 +28,14 @@ python3 -I -B "<S>/scripts/inspect_setup.py" --workspace "<W>"
 - `workspace=invalid` 时暂停写入并核对项目位置。`workspace=missing` 且用户已指定新目录时，按需创建。
 - 只把 `sites` 里的有效项目当作用户站点。`builtin_sites` 是随包示例。多个项目且意图不明时，列出简称供选择。选定后沿用已保存的信息。已有站点的用户也可以新建另一个项目。
 - `profile` 缺失、损坏、ID 不符，或有未归档资料时，先说明找到的文件，核对归属后继续。保留原件，避免重建或覆盖。私有配置异常只影响依赖它的步骤。不要在对话中展示密钥或配置全文。
-- `factory` 缺失或损坏时先核对主技能位置，必要时从[项目仓库](https://github.com/yucben/geo-article-factory-skill)补装主技能。环境缺项参看 `<F>/references/installation-and-hosts.md`。已有安装授权时直接处理缺项，否则说明安装内容和位置再征求同意。缺 Node 包时可在可信的 `<F>` 目录运行 `python3 scripts/doctor.py --workspace . --install-deps --offline`（npm 仍需访问软件源）。复查后实际试跑。缺少 Python 时先帮助安装或直接整理资料。
-- 缺图片、外部评审、浏览器或发布后台时，仍可看示例或准备资料。只在需要相应能力时解释缺口。`environment` 中的包标记只表示找到了依赖，`optional` 中的工具也需要在使用时验证。
+
+### 确认安装进度
+
+完整安装需要[主仓库](https://github.com/yucben/geo-article-factory-skill)的四个技能和[文案检查技能](https://github.com/yucben/anti-defensive-copy-skill) `anti-defensive-copy`。后者包含写作规则和检查脚本，五个目录都要装到当前 Agent 能读取的位置。
+
+1. 看 `missing_skills`、`copy_check.status` 和 `next_actions`。用户已要求安装时，按 `<F>/references/installation-and-hosts.md` 补齐缺项，保留本地修改。仅检查时保持只读。没有 Git 可以用两个仓库的 ZIP。主技能缺失时先核对路径，再补装。缺 Node 包时在可信的 `<F>` 目录运行 `python3 scripts/doctor.py --workspace . --install-deps --offline`，它只安装 Node 依赖，需要访问 npm。
+2. 缺文案检查时，把配套仓库内完整的 `skills/anti-defensive-copy` 放在主技能旁边。分开安装时可用 `GEO_FACTORY_COPY_SKILL_DIR` 指向含 `SKILL.md` 的可信绝对目录。检查脚本随技能运行，无需修改系统 PATH。修复后重新运行检查。
+3. **只有 `installation_complete=true` 才能说安装完成。** 如果只有 `preview_ready=true`，先说明还缺什么和能做什么，例如“可以先看样稿。正式评审和导出前还需补齐文案检查。”预览也不可用时，先整理已有资料或展示示例原稿。图片、外部评审、浏览器和发布后台在用到时再核验。
 
 ## 从用户眼前的任务开始
 
