@@ -56,7 +56,7 @@ SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
-from profile_loader import LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
+from profile_loader import GEO_AUDIENCES, LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
 from version_check import check_for_update  # noqa: E402
 import workbench_planner as wp  # noqa: E402
@@ -1128,6 +1128,7 @@ def make_handler(
                 name = str(body.get("name") or "").strip()
                 site_url = str(body.get("site_url") or "").strip()
                 languages = str(body.get("languages") or "zh").strip()
+                geo_audience = str(body.get("geo_audience") or "").strip()
                 author_zh = str(body.get("author_zh") or "").strip()
                 author_en = str(body.get("author_en") or "").strip()
                 theme_preset = str(body.get("theme_preset") or "emerald-clean").strip()
@@ -1137,12 +1138,16 @@ def make_handler(
                 if not PROFILE_ID_RE.fullmatch(pid) or not name:
                     self._send_json({"error": "Valid lowercase id and display name are required"}, HTTPStatus.BAD_REQUEST)
                     return
+                if geo_audience not in GEO_AUDIENCES:
+                    self._send_json({"error": "geo_audience is required and must be one of c, b, b_primary_c_secondary, c_primary_b_secondary"}, HTTPStatus.BAD_REQUEST)
+                    return
                 cmd = [
                     sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
                     "--workspace", str(workspace),
                     "--id", pid,
                     "--name", name,
                     "--languages", languages,
+                    "--geo-audience", geo_audience,
                     "--theme-preset", theme_preset,
                 ]
                 for locale in ("zh", "en"):
@@ -1575,7 +1580,7 @@ def make_handler(
                 month = str(body.get("month") or "").strip()
                 ids = body.get("ids") if isinstance(body.get("ids"), list) else None
                 try:
-                    limit = wp.parse_bounded_int(body.get("limit"), 15, 1, 100, "limit")
+                    limit = wp.parse_bounded_int(body.get("limit"), 20, 1, 100, "limit")
                     res = wp.promote_run(workspace, site_id, run_id, month=month, limit=limit, ids=ids)
                 except FileNotFoundError as exc:
                     self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)

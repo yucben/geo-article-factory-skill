@@ -134,6 +134,7 @@ python3 skills/geo-article-factory/scripts/init_profile.py \
   --name "My Brand" \
   --site-url https://example.com \
   --languages zh,en \
+  --geo-audience b \
   --theme-preset modern-slate \
   --kb path/to/my-brand-kb.md
 ```

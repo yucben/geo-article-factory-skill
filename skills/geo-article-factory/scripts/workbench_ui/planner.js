@@ -224,6 +224,13 @@ export function initPlannerModule(ctx) {
       if (it.primary_low || alertList.some((a) => String(a).includes('primary_low'))) alerts.push(`<span class="badge err" title="主引擎分数偏低">主引擎偏低</span>`);
       if (it.primary_divergence || alertList.some((a) => String(a).includes('divergence'))) alerts.push(`<span class="badge warn" title="主辅评审分歧显著">评审分歧</span>`);
       const text = it.text || it.title || it.question || '';
+      const isTitleStage = (run.stage || '') === 'titles';
+      const titlePurpose = it.purpose || it.core_purpose || '';
+      const citationAngle = it.ai_citation_angle || '';
+      const conversionIntent = it.conversion_intent || '';
+      const purposeText = citationAngle || conversionIntent
+        ? [citationAngle ? `引用定位：${citationAngle}` : '', conversionIntent ? `转化意图：${conversionIntent}` : ''].filter(Boolean).join(' · ')
+        : titlePurpose;
       const rawScore = it.weighted_score ?? it.final_score;
       const score = rawScore != null ? Number(rawScore).toFixed(1) : '—';
       return `<tr>
@@ -231,8 +238,8 @@ export function initPlannerModule(ctx) {
         <td class="mono-meta">${esc(id)}</td>
         <td>${dim}</td>
         <td>
-          <div style="font-weight:600">${esc(text)}</div>
-          ${it.core_purpose ? `<div class="muted small">${esc(it.core_purpose)}</div>` : ''}
+          <div style="font-weight:600">${isTitleStage ? 'GEO 标题：' : ''}${esc(text)}</div>
+          ${purposeText ? `<div class="muted small">${isTitleStage ? '<strong>AI 引用定位 + 转化意图：</strong>' : ''}${esc(purposeText)}</div>` : ''}
           ${alerts.length ? `<div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">${alerts.join('')}</div>` : ''}
         </td>
         <td class="mono-meta"><strong>${esc(score)}</strong></td>
@@ -425,7 +432,7 @@ export function initPlannerModule(ctx) {
     const stage = $('#plannerScoreStage')?.value || 'questions';
     const market = $('#plannerScoreMarket')?.value || 'cn';
     const mode = $('#plannerScoreMode')?.value || 'gateway';
-    const top_k = Number($('#plannerTopK')?.value || 15);
+    const top_k = Number($('#plannerTopK')?.value || 20);
     const max_per_dimension = Number($('#plannerMaxPerDim')?.value || 0);
 
     try {

@@ -1788,6 +1788,7 @@ function bindEvents() {
       name: $('#profName').value.trim(),
       site_url: $('#profUrl').value.trim(),
       languages: $('#profLangs').value,
+      geo_audience: $('#profGeoAudience').value,
       theme_preset: $('#profTheme').value,
       layout: $('#profLayout').value,
       author_zh: $('#profAuthorZh').value.trim(),

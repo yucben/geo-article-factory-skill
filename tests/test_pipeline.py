@@ -309,6 +309,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--name", "DualTech",
                     "--site-url", "https://dualtech.example/",
                     "--languages", "zh,en",
+                    "--geo-audience", "b",
                     "--kb", str(kb),
                 ],
                 capture_output=True, text=True, check=True,
@@ -581,6 +582,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--name", "NovaLab",
                     "--site-url", "https://novalab.example/",
                     "--languages", "zh,en",
+                    "--geo-audience", "b",
                     "--kb", str(ext_kb),
                     "--assets-dir", str(ext_photos),
                     "--article-url-zh", "https://novalab.example/zh/guides/{slug}/",
@@ -667,7 +669,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 [
                     sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
                     "--workspace", str(ws), "--id", "batchco", "--name", "BatchCo",
-                    "--site-url", "https://batchco.example/", "--languages", "zh",
+                    "--site-url", "https://batchco.example/", "--languages", "zh", "--geo-audience", "b",
                     "--kb", str(kb), "--article-url-zh", "https://batchco.example/zh/guides/{slug}/",
                 ],
                 capture_output=True, text=True, check=True,
@@ -825,7 +827,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     [
                         sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
                         "--workspace", str(ws), "--id", "localsite", "--name", "LocalSite",
-                        "--site-url", f"{base}/", "--languages", "en", "--kb", str(kb),
+                        "--site-url", f"{base}/", "--languages", "en", "--geo-audience", "b", "--kb", str(kb),
                     ],
                     capture_output=True, text=True, check=True,
                 )
@@ -975,7 +977,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 [
                     sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
                     "--workspace", str(ws), "--id", "secco", "--name", "SecCo",
-                    "--site-url", "https://secco.example/", "--languages", "zh",
+                    "--site-url", "https://secco.example/", "--languages", "zh", "--geo-audience", "b",
                     "--kb", str(kb), "--allow-any-links",
                     "--article-url-zh", "https://secco.example/zh/guides/{slug}/",
                 ],
@@ -1313,6 +1315,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--id", "openlinks",
                     "--name", "测试品牌",
                     "--languages", "zh",
+                    "--geo-audience", "b",
                     "--kb", str(kb),
                 ],
                 capture_output=True, text=True, check=True,
@@ -1640,6 +1643,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--name", "CMS Template Brand",
                     "--site-url", "https://cms-brand.example",
                     "--languages", "en",
+                    "--geo-audience", "b",
                     "--kb", str(kb),
                 ],
                 capture_output=True, text=True, check=True,

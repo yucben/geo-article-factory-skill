@@ -172,7 +172,7 @@ def main() -> int:
     parser.add_argument("--site-url", default="", help="Primary site URL (e.g. https://acme.example/)")
     parser.add_argument("--languages", default="zh", help="Comma-separated languages: zh, en, or zh,en")
     parser.add_argument(
-        "--geo-audience", default="", choices=("", *GEO_AUDIENCES),
+        "--geo-audience", required=True, choices=tuple(GEO_AUDIENCES),
         help="GEO 对象: c=C端, b=B端, b_primary_c_secondary=主B辅C, c_primary_b_secondary=主C辅B",
     )
     parser.add_argument("--author-zh", default="", help="Default Chinese author/brand line")

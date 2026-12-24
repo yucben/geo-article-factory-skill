@@ -96,7 +96,7 @@ class ReadingLayoutTest(unittest.TestCase):
 
     def init_profile(self, *args):
         info = self.cli(
-            "init_profile.py", "--id", "lamp", "--name", "Lamp", "--languages", "en",
+            "init_profile.py", "--id", "lamp", "--name", "Lamp", "--languages", "en", "--geo-audience", "b",
             "--theme-preset", "warm-editorial", *args,
         )
         return Path(info["profile_path"])

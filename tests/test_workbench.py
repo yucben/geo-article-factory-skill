@@ -120,12 +120,22 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(any(item["path"] == uploaded["path"] for item in kbs["knowledge_bases"]))
 
+        # A new workbench profile must record the selected GEO audience.
+        code, missing_audience = self._req("POST", "/api/profiles", {
+            "id": "missing-audience",
+            "name": "缺少 GEO 对象",
+            "languages": "zh",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("geo_audience", missing_audience["error"])
+
         # 5. Create a brand-new site profile via POST /api/profiles pointing to the uploaded .md KB
         code, created_prof = self._req("POST", "/api/profiles", {
             "id": "aurora-laser",
             "name": "极光激光设备",
             "site_url": "https://aurora-laser.example/",
             "languages": "zh",
+            "geo_audience": "b",
             "theme_preset": "modern-slate",
             "kb": uploaded["path"],
         })
@@ -134,6 +144,7 @@ class WorkbenchServerTest(unittest.TestCase):
         aurora = next(p for p in created_prof["profiles"] if p["id"] == "aurora-laser")
         self.assertIn("https://aurora-laser.example/products", aurora["verified_links"])
         self.assertIn("https://aurora-laser.example/quote", aurora["verified_links"])
+        self.assertEqual(aurora["geo_audience"], "b")
 
         # 6. /api/profiles includes default_kb_info with filename & mtime
         code, plist2 = self._req("GET", "/api/profiles")
@@ -323,6 +334,7 @@ class WorkbenchServerTest(unittest.TestCase):
             "name": "素木家居",
             "site_url": "https://sumu-living.example/",
             "languages": "zh",
+            "geo_audience": "c_primary_b_secondary",
             "theme_preset": "modern-slate",
             "kb": str(self.kb),
         })
@@ -550,6 +562,7 @@ class WorkbenchServerTest(unittest.TestCase):
             "name": "回归测试站",
             "site_url": "https://reg.example/",
             "languages": "zh",
+            "geo_audience": "b_primary_c_secondary",
             "theme_preset": "modern-slate",
             "kb": str(self.kb),
         })

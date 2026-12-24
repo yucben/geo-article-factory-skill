@@ -22,7 +22,7 @@ Guided setup connects three production skills for planning, writing and publishi
 
 1. **`skills/geo-topic-planner`** (Upstream GEO Topic Funnel & Market-Routed Judge Panel):
    - **Multi-Source Seed Intake (`collect_seeds.py`)**: Merges private `knowledge-base/` headings, buyer inquiry logs, GSC/SEO CSV exports, and optional free Baidu/Google autocomplete with dual-channel EN/ZH anti-cannibalization checks.
-   - **Calibrated Scoring + Adversarial Veto (`score_candidates.py`)**: Scores ~100 GEO short questions (Top 15) and ~100 candidate titles (Monthly Top N) with anchored rubrics, 3-role adversarial veto, MMR semantic deduplication, and market-routed primary judges (Doubao for CN, GPT for Global) over any OpenAI-compatible gateway (`/chat/completions` & `/responses`) or zero-API `prompt-only`/`ingest` relay.
+   - **Calibrated Scoring + Adversarial Veto (`score_candidates.py`)**: Scores exactly 100 GEO short questions, keeps a Top 20 core bank, then scores exactly 100 candidate titles and keeps a monthly Top 20 with anchored rubrics, 3-role adversarial veto, MMR semantic deduplication, and market-routed primary judges (Doubao for CN, GPT for Global) over any OpenAI-compatible gateway (`/chat/completions` & `/responses`) or zero-API `prompt-only`/`ingest` relay.
    - **Durable Assets & Direct Handoff (`manage_topic_bank.py` / `export_batch_plan.py`)**: Persists `core-questions` and `monthly-samples/YYYY-MM` (with `T0`/`T+30d` citation baseline slots) in JSON/MD/CSV and exports locked-slug `batch-plan.json` directly into `init_batch.py`.
 2. **`skills/geo-article-factory`**:
    - **Self-Contained Project Folders (Zero Symlinks)**: Each website lives under `<workspace>/profiles/<site-id>/` with `profile.json`, `editorial-guide.md`, `publish-guide.md`, `sitemap-links.json`, `knowledge-base/`, `assets/asset-library.json`, and `batches/`. Private machine paths live in `<workspace>/.geo-factory-local.json`.
@@ -115,6 +115,7 @@ python3 skills/geo-article-factory/scripts/init_profile.py \
   --name "My Brand" \
   --site-url https://example.com \
   --languages zh,en \
+  --geo-audience b \
   --theme-preset modern-slate \
   --kb path/to/my-brand-kb.md
 
