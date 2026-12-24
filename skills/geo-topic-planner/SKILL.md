@@ -135,9 +135,13 @@ For either scoring stage, ask the user which AI judges to use. If the user has n
 
 3. **STOP for review.** Show the 100 questions, their dimensions, target audiences, and KB evidence anchors. Ask one question only: “这 100 个 GEO 短问题是否符合你的业务和客户提问方式？要修改哪些？” Wait for approval or edits before Step 2.
 
+用户回复“确认”“没问题”或等价答复后，立即进入 AI 评审团配置。不要再次询问是否开始，也不要直接给出未评分的 Top 20。先询问本轮要使用哪些评审 AI，再按选择运行网关评分或生成 `--mode prompt-only` 提示词。
+
 ## Step 2: Score 100 GEO Short Questions → Top 20 High-Intent Core Questions
 
-Before scoring, ask which AI judges the user wants to use. The choices may include Doubao, GPT, DeepSeek, Gemini, Claude, or another compatible judge. If the user does not choose, do not infer a preferred judge. Generate the `--mode prompt-only` prompts for the configured market panel, tell the user which AI should receive each prompt, and wait for the returned JSON reports.
+Before scoring, ask which AI judges the user wants to use.
+
+进入本阶段的第一句应明确说“100 个短问题已确认，接下来配置 AI 评审团”。中文执行时询问用户选择哪些评审 AI，选项可包括 Doubao、GPT、DeepSeek、Gemini、Claude 或其他兼容评审器。用户没有选择时，不要猜默认评审器，直接为市场评审面板生成 `--mode prompt-only` 提示词，说明每份提示词交给哪个 AI，并等待返回 JSON 报告。
 
 Run the anchored 4-dimension rubric + 3-role adversarial veto + MMR semantic deduplication (`--dup-cutoff 0.32` default):
 
