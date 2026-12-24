@@ -68,6 +68,7 @@ Many unified local/team gateways (such as LiteLLM, OneAPI, NewAPI, Magpie, or di
 ## 3. Zero-API Fallback (`--mode prompt-only` + `--mode ingest`)
 
 When a teammate has no API key or gateway and only uses web/desktop Doubao or ChatGPT:
-1. Run `score_candidates.py --mode prompt-only --batch-size 20` to generate ready-to-paste batch prompts under `prompts/`.
-2. Paste each batch into the target model's chat UI and save its JSON response as `<judge>.txt` (concatenate or pass multiple `--report doubao=b1.txt --report doubao=b2.txt`).
-3. Run `score_candidates.py --mode ingest --report doubao=doubao.txt --report gpt=gpt.txt` to compute the exact same weighted ranking, divergence alerts, and MMR deduplication.
+1. Ask the user which AI judges should score the current stage. Keep this choice separate for the 100-question stage and the 100-title stage.
+2. Run `score_candidates.py --mode prompt-only --batch-size 20` to generate ready-to-paste batch prompts under `prompts/` for the selected judges. If the user has no preference, present the configured market-panel prompts and explain the target AI for each file.
+3. Paste each batch into the target model's chat UI and save its JSON response as `<judge>.txt` (concatenate or pass multiple `--report doubao=b1.txt --report doubao=b2.txt`).
+4. Run `score_candidates.py --mode ingest --report doubao=doubao.txt --report gpt=gpt.txt` to compute the exact same weighted ranking, divergence alerts, and MMR deduplication.

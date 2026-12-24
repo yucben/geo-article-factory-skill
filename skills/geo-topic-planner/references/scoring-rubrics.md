@@ -1,6 +1,6 @@
 # GEO Topic Planner — Scoring Rubrics, Adversarial Veto & Calibration
 
-## 1. Stage 1 Rubric: 100 GEO Short Questions → Top 15 Core Questions
+## 1. Stage 1 Rubric: 100 GEO Short Questions → Top 20 Core Questions
 
 | Dimension | Max | What Wins High Points | What Scores Low |
 | :--- | :---: | :--- | :--- |
@@ -15,7 +15,7 @@
 - **45–68**: Low-urgency educational query or post-sale/private-domain FAQ.
 - **0–40**: **Adversarial Veto triggered** (`veto: true`).
 
-## 2. Stage 2 Rubric: 100 Candidate Titles → Monthly Top N
+## 2. Stage 2 Rubric: 100 Candidate Titles → Monthly Top 20
 
 | Dimension | Max | Evaluation Focus |
 | :--- | :---: | :--- |

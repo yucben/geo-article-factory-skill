@@ -68,7 +68,7 @@ def main() -> int:
     parser.add_argument("--workspace", default=".", help="Workspace root directory")
     parser.add_argument("--site", "--profile", dest="site", required=True, help="Site profile ID")
     parser.add_argument("--input", required=True, help="Scored titles JSON from score_candidates.py (or approved JSON array)")
-    parser.add_argument("--count", type=int, default=15, help="Max number of articles to schedule (default 15)")
+    parser.add_argument("--count", type=int, default=20, help="Max number of articles to schedule (default 20)")
     parser.add_argument("--start-date", required=True, help="First publish date YYYY-MM-DD")
     parser.add_argument("--cadence", default="weekdays", choices=["weekdays", "daily", "every-2-days", "same-day"])
     parser.add_argument("--batch-id", default="", help="Batch ID (default: plan-YYYY-MM or plan-YYYYMMDD)")

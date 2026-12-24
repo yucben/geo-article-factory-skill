@@ -7,7 +7,7 @@ Supports combining:
   - Site knowledge-base heading & capability extraction (zero-input baseline)
 
 Outputs normalized seeds.json + cannibalization preview against live sitemap-links.json
-and workspace articles, ready for Step 1 expansion into ~100 GEO short questions.
+and workspace articles, ready for Step 1 expansion into 100 GEO short questions.
 """
 from __future__ import annotations
 

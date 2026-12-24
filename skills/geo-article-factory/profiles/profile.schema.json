@@ -12,6 +12,11 @@
       "minItems": 1,
       "items": { "type": "string", "enum": ["zh", "en"] }
     },
+    "geo_audience": {
+      "type": "string",
+      "enum": ["c", "b", "b_primary_c_secondary", "c_primary_b_secondary"],
+      "description": "GEO content audience: C-end, B-end, B-primary/C-secondary, or C-primary/B-secondary."
+    },
     "authors": { "type": "object", "additionalProperties": { "type": "string" } },
     "default_kickers": { "type": "object", "additionalProperties": { "type": "string" } },
     "default_kb": { "type": "string" },
@@ -80,7 +85,7 @@
       "required": ["container_class", "bg", "ink", "accent"],
       "properties": {
         "container_class": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$" },
-        "layout": { "type": "string", "enum": ["single-column", "sidebar-toc"] },
+        "layout": { "type": "string", "enum": ["single-column", "sidebar-toc", "adaptive"] },
         "max_width_px": { "type": "integer" },
         "bg": { "type": "string" },
         "surface": { "type": "string" },

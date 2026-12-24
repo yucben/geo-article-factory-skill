@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BUILTIN_PROFILES_DIR = path.resolve(__dirname, '../profiles');
+const GEO_AUDIENCES = new Set(['c', 'b', 'b_primary_c_secondary', 'c_primary_b_secondary']);
 
 function normalizeProfile(data) {
   const pid = String(data.id || '').trim();
   const theme = data.theme || {};
+  const layout = ['single-column', 'sidebar-toc', 'adaptive'].includes(theme.layout) ? theme.layout : 'single-column';
   const cms = data.cms_constraints || {};
   if (typeof cms !== 'object' || Array.isArray(cms)) {
     throw new Error(`profile '${pid}': cms_constraints must be an object`);
@@ -22,11 +24,16 @@ function normalizeProfile(data) {
     throw new Error(`profile '${pid}': cms_constraints.title_suffix_chars must be a non-negative integer`);
   }
   const langs = Array.isArray(data.languages) && data.languages.length ? data.languages : ['zh'];
+  const geoAudience = String(data.geo_audience || '').trim();
+  if (geoAudience && !GEO_AUDIENCES.has(geoAudience)) {
+    throw new Error(`profile '${pid}': invalid geo_audience '${geoAudience}'`);
+  }
   return {
     id: pid,
     name: String(data.name || pid),
     site_url: String(data.site_url || ''),
     languages: langs,
+    geo_audience: geoAudience,
     authors: data.authors || {},
     default_kickers: data.default_kickers || {},
     output_format: data.output_format || 'self_contained_html',
@@ -34,8 +41,8 @@ function normalizeProfile(data) {
     allow_any_links: Boolean(data.allow_any_links),
     theme: {
       container_class: String(theme.container_class || `${pid}-article`),
-      layout: ['single-column', 'sidebar-toc'].includes(theme.layout) ? theme.layout : 'single-column',
-      max_width_px: Number(theme.max_width_px || 860),
+      layout,
+      max_width_px: Number(theme.max_width_px || (layout === 'single-column' ? 860 : 1120)),
       bg: String(theme.bg || '#FAF8F3'),
       surface: String(theme.surface || '#FFFFFF'),
       tint: String(theme.tint || '#F2EFE6'),

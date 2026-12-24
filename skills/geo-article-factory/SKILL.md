@@ -45,8 +45,11 @@ If the user **already has a finished `.md` file + local images** and only wants 
 python3 <SKILL_DIR>/scripts/convert_md_to_html.py \
   --md <path/to/article.md> [--images-dir <path/to/images>] \
   [--theme emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic] \
+  [--layout adaptive|single-column|sidebar-toc] \
   [--site <site-id> --workspace .] [--date <YYYY-MM-DD>] [--out <output.html>]
 ```
+
+Standalone conversions default to a right-hand table of contents on wide screens. A saved site profile keeps its layout. To try full-width tables for one conversion, pass `--layout adaptive`. See [site profiles](references/site-profiles.md#article-layout) for the persistent setting and CMS sizing.
 
 Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Built-in profiles `daohe` (`daohefashion.com`) and `huaxia` (`huaxia-cosmetic.com`) work out of the box via `--site daohe` / `--site huaxia`, or use `--theme daohefashion` / `--theme huaxia-cosmetic` for standalone visual styling with arbitrary links.
 
@@ -55,7 +58,7 @@ Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` 
 ## Step 0: Onboard Any New Project (One-Time Per Website, ~3 Minutes)
 
 If `<workspace>/profiles/<site-id>/profile.json` does not exist yet, **always ask the user for 4 inputs first**:
-1. **Site name, primary URL, and languages** (`zh`, `en`, or `zh,en`) plus article URL template (e.g., `https://example.com/guides/{slug}/`),
+1. **Site name, primary URL, languages** (`zh`, `en`, or `zh,en`), and GEO object (`c`, `b`, `b_primary_c_secondary`, or `c_primary_b_secondary`) plus article URL template (e.g., `https://example.com/guides/{slug}/`),
 2. **Knowledge base `.md` file location**,
 3. **Vetted real photo / asset library directory** (optional, copied into `profiles/<site-id>/assets/` with zero symlinks),
 4. **Local CMS validator path** (optional, saved privately into `.geo-factory-local.json`).
@@ -65,7 +68,9 @@ Then run:
 ```bash
 python3 <SKILL_DIR>/scripts/init_profile.py \
   --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
-  --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic> \
+  --languages <zh|en|zh,en> --geo-audience <c|b|b_primary_c_secondary|c_primary_b_secondary> \
+  --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic> \
+  [--layout adaptive|single-column|sidebar-toc] \
   --kb <path/to/kb.md> [--assets-dir <path/to/real-photos>] \
   [--article-url-zh "<https://example.com/zh/guides/{slug}/>"] \
   [--article-url-en "<https://example.com/guides/{slug}/>"] \
@@ -78,7 +83,7 @@ This creates a self-contained project folder `profiles/<site-id>/` (`profile.jso
 
 ## Phase 1: Auto-Workbench → Sync Sitemap → Draft → Pre-Lint → Blind Score → Preview
 
-Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **Article title(s)**, **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
+Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO object** (`C端`, `B端`, `主B辅C`, or `主C辅B`), **Article title(s)**, **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
 
 ### Step 1.0: Auto-Open Workbench & Sync Live Sitemap (Before Every Run)
 1. Automatically ensure the local workbench is running and open it in the browser (reuses an existing instance cleanly):

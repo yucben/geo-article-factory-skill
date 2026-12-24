@@ -313,70 +313,75 @@ ${p} {
   background-color: var(--gf-bg);
   color: var(--gf-ink);
   font-family: ${fontStack};
-  font-size: 16px;
-  line-height: 1.76;
+  font-size: 1rem;
+  line-height: ${lang === 'en' ? '1.7' : '1.85'};
   box-sizing: border-box;
   width: 100%;
-  overflow-x: clip;
-  padding: 38px 22px 58px;
+  padding: clamp(22px, 4%, 54px) clamp(14px, 6% - 25px, 42px) 56px;
+  overflow-wrap: anywhere;
 }
 ${p} *, ${p} *::before, ${p} *::after { box-sizing: border-box; }
-${p} .gf-inner { max-width: ${t.max_width_px}px; margin: 0 auto; }
-${p} .gf-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 44px; align-items: start; }
-${p} .gf-main { min-width: 0; }
-${p} .gf-sidebar { position: sticky; top: 24px; min-width: 0; }
-${p} .gf-header { padding-bottom: 20px; border-bottom: 1px solid var(--gf-border); margin-bottom: 24px; }
-${p} .gf-kicker { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gf-accent); margin: 0 0 10px; }
-${p} .gf-title { font-size: 32px; font-weight: 700; line-height: 1.28; letter-spacing: -0.015em; color: var(--gf-ink); margin: 0 0 14px; }
-${p} .gf-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; font-size: 13.5px; color: var(--gf-muted); margin: 0; }
-${p} .gf-summary-card { background: var(--gf-tint); border: 1px solid var(--gf-border); border-radius: 12px; padding: 18px 22px; margin: 0 0 22px; box-shadow: 0 2px 10px rgba(17, 24, 39, 0.05); font-size: 15.5px; line-height: 1.7; color: var(--gf-ink); }
-${p} .gf-summary-card p:last-child { margin-bottom: 0; }
-${p} .gf-hero-cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 0 0 28px; }
-${p} .gf-pill-primary { display: inline-block; padding: 10px 24px; border-radius: 999px; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); font-size: 14.5px; font-weight: 600; text-decoration: none; border: 1.5px solid var(--gf-cta-btn-bg); }
-${p} .gf-pill-outline { display: inline-block; padding: 10px 24px; border-radius: 999px; background: var(--gf-surface); color: var(--gf-accent); font-size: 14.5px; font-weight: 600; text-decoration: none; border: 1.5px solid var(--gf-accent); }
-${p} .gf-toc { background: var(--gf-tint); border: 1px solid var(--gf-border); border-radius: 12px; padding: 18px 22px; margin: 0 0 28px; }
-${p} .gf-sidebar .gf-toc { background: var(--gf-surface); margin: 0; padding: 18px 20px; box-shadow: 0 2px 10px rgba(17, 24, 39, 0.04); }
-${p} .gf-toc-title { font-size: 14px; font-weight: 700; color: var(--gf-ink); margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--gf-border); }
-${p} .gf-toc ol { margin: 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.48; }
-${p} .gf-sidebar .gf-toc ol { list-style: disc; }
-${p} .gf-toc a { color: var(--gf-ink); text-decoration: none; border-bottom: 1px solid transparent; }
-${p} .gf-toc a:hover { color: var(--gf-accent); border-bottom-color: var(--gf-accent); }
-${p} h2 { font-size: 23.5px; font-weight: 700; line-height: 1.36; color: var(--gf-ink); margin: 38px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--gf-border); scroll-margin-top: 24px; }
-${p} h3 { font-size: 18.5px; font-weight: 700; line-height: 1.42; color: var(--gf-ink); margin: 26px 0 10px; scroll-margin-top: 24px; }
-${p} p { margin: 0 0 16px; }
-${p} ul, ${p} ol { margin: 0 0 18px; padding-left: 22px; }
-${p} li { margin-bottom: 8px; }
-${p} a { color: var(--gf-ink); text-decoration: underline; text-decoration-color: var(--gf-accent); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+${p} .gf-inner { container: gf-article / inline-size; max-width: ${t.max_width_px}px; margin: 0 auto; }
+${p} .gf-header { margin-bottom: 1.25em; }
+${p} .gf-kicker { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; color: var(--gf-muted); font-size: .78rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+${p} .gf-kicker::before { content: ""; width: 32px; height: 2px; background: var(--gf-accent); flex: none; }
+${p} .gf-title { font-size: clamp(1.65rem, 1.25rem + 2.5cqi, 3rem); font-weight: 700; line-height: 1.16; letter-spacing: ${lang === 'en' ? '-.025em' : '0'}; color: var(--gf-ink); margin: 0 0 16px; text-wrap: balance; }
+${p} .gf-meta { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: .9rem; color: var(--gf-muted); margin: 0; }
+${p} .gf-summary-card { background: var(--gf-tint); border-left: 3px solid var(--gf-accent); padding: .9em clamp(.8em, 3cqi, 1.2em); margin: 0 0 1.6em; }
+${p} .gf-summary-card > :last-child, ${p} blockquote > :last-child, ${p} .gf-cta > :last-child { margin-bottom: 0; }
+${p} .gf-hero-cta { margin-bottom: 1.5em; }
+${p} .gf-cta-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+${p} .gf-cta-actions a { max-width: 100%; font-size: .95rem; font-weight: 700; }
+${p} .gf-pill-primary, ${p} .gf-pill-outline, ${p} .gf-cta-btn { padding: 10px 22px; border-radius: 999px; text-align: center; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); text-decoration: none; }
+${p} .gf-pill-outline { background: var(--gf-surface); color: var(--gf-ink); border: 1px solid var(--gf-accent); }
+${p} .gf-toc { padding: 16px 0; border-block: 1px solid var(--gf-border); margin-bottom: 1.6em; }
+${p} .gf-toc-title { margin: 0 0 10px; font-size: .98rem; font-weight: 700; }
+${p} .gf-toc ol { margin: 0; padding: 0; list-style: decimal-leading-zero inside; font-size: .95rem; line-height: 1.45; column-gap: 2rem; }
+${p} .gf-toc li { margin: 0; break-inside: avoid; }
+${p} .gf-toc li::marker { color: var(--gf-muted); font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+${p} .gf-toc a { display: inline-block; vertical-align: top; width: calc(100% - 2.5rem); margin-left: .4rem; padding-bottom: 8px; text-decoration: none; }
+${p} .gf-toc a:hover { text-decoration: underline; text-decoration-color: var(--gf-accent); }
+${p} .gf-main > :not(figure,.gf-table-wrap,.gf-layout-grid), ${p} .gf-lead > :not(figure) { max-width: ${lang === 'en' ? '46rem' : '43rem'}; margin-inline: auto; }
+${p} h2, ${p} h3 { font-weight: 700; line-height: 1.3; color: var(--gf-ink); text-wrap: balance; scroll-margin-top: 24px; }
+${p} h2 { font-size: 1.52em; margin: 1.7em 0 .6em; }
+${p} h3 { font-size: 1.2em; margin: 1.4em 0 .5em; }
+${p} p { margin: 0 0 1em; }
+${p} ul, ${p} ol { margin: 0 0 1.2em; padding-left: 1.5em; }
+${p} li { margin-bottom: .55em; }
+${p} a { color: inherit; text-decoration: underline; text-decoration-color: var(--gf-accent); text-decoration-thickness: 2px; text-underline-offset: .18em; }
+${p} :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 ${p} strong { font-weight: 700; }
-${p} blockquote { margin: 22px 0; padding: 15px 20px; background: var(--gf-tint); border-left: 4px solid var(--gf-accent); border-radius: 0 8px 8px 0; color: var(--gf-ink); }
-${p} blockquote p:last-child { margin-bottom: 0; }
-${p} code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--gf-tint); padding: 2px 6px; border-radius: 4px; }
-${p} figure { margin: 26px 0; padding: 0; }
-${p} figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 10px; border: 1px solid var(--gf-border); background: var(--gf-surface); }
-${p} figcaption { margin-top: 10px; font-size: 13.5px; line-height: 1.55; color: var(--gf-muted); text-align: center; }
-${p} .gf-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 22px 0; border: 1px solid var(--gf-border); border-radius: 10px; background: var(--gf-surface); }
-${p} table { width: 100%; border-collapse: collapse; min-width: 540px; font-size: 14.5px; line-height: 1.58; }
-${p} th { background: var(--gf-tint); color: var(--gf-ink); font-weight: 700; text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--gf-border); border-right: 1px solid var(--gf-border); }
-${p} td { padding: 11px 14px; border-bottom: 1px solid var(--gf-border); border-right: 1px solid var(--gf-border); vertical-align: top; }
-${p} th:last-child, ${p} td:last-child { border-right: none; }
-${p} tr:last-child td { border-bottom: none; }
-${p} .gf-cta { margin-top: 42px; padding: 26px 24px; background: var(--gf-cta-bg); color: var(--gf-cta-ink); border: 1px solid var(--gf-border); border-radius: 12px; }
-${p} .gf-cta h2, ${p} .gf-cta h3 { margin: 0 0 10px; padding: 0; border: none; font-size: 20.5px; color: var(--gf-cta-ink); }
-${p} .gf-cta p { margin: 0 0 16px; color: var(--gf-cta-ink); opacity: 0.92; }
-${p} .gf-cta-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
-${p} .gf-cta-btn { display: inline-block; padding: 11px 24px; background: var(--gf-cta-btn-bg); color: var(--gf-cta-btn-ink); font-weight: 700; text-decoration: none; border-radius: 999px; }
-${p} .gf-cta-link { color: var(--gf-cta-ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--gf-accent); }
-${p} .gf-placeholder { border: 2px dashed var(--gf-accent); background: var(--gf-tint); border-radius: 10px; padding: 22px; margin: 24px 0; color: var(--gf-ink); }
-@media (max-width: 960px) {
-  ${p} .gf-layout-grid { grid-template-columns: 1fr; gap: 20px; }
-  ${p} .gf-sidebar { position: static; order: -1; }
+${p} blockquote { margin: 1.4em 0; padding: .9em 1.2em; background: var(--gf-tint); border-left: 3px solid var(--gf-accent); }
+${p} code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--gf-tint); padding: 2px 4px; }
+${p} pre { white-space: pre-wrap; }
+${p} figure { margin: 1.6em 0; padding: 0; }
+${p} figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 6px; background: var(--gf-surface); }
+${p} figcaption { margin: .6em auto 0; max-width: 46rem; font-size: .92rem; line-height: 1.5; color: var(--gf-muted); text-align: center; }
+${p} .gf-table-wrap { overflow-x: auto; margin: 1.6em 0; border: 1px solid var(--gf-border); border-radius: 6px; background: var(--gf-surface); }
+${p} table { display: table; width: 100%; border-collapse: collapse; margin: 0; font-size: .94em; line-height: 1.55; }
+${p} th, ${p} td { padding: .8em clamp(.35em, 1.5cqi, 1em); vertical-align: top; min-width: 7em; overflow-wrap: break-word; text-align: left; border: 1px solid var(--gf-border); }
+${p} th { background: var(--gf-tint); font-weight: 700; }
+${p} .gf-cta { margin-top: 2.4em; padding: 1.4em; background: var(--gf-cta-bg); color: var(--gf-cta-ink); border-radius: 8px; }
+${p} .gf-cta h2, ${p} .gf-cta h3 { margin: 0 0 .5em; font-size: 1.25em; color: inherit; }
+${p} .gf-cta a:not(.gf-cta-btn) { font-weight: 700; text-decoration-color: currentColor; }
+${p} .gf-placeholder { border: 2px dashed var(--gf-accent); background: var(--gf-tint); border-radius: 10px; padding: 22px; margin: 24px 0; }
+@container gf-article (min-width: 40rem) {
+  ${p} .gf-headline, ${p} .gf-main { font-size: 1.125rem; }
+  ${p} .gf-summary-card { font-size: 1.08em; }
+  ${p} .gf-toc ol { column-count: 2; }
 }
-@media (max-width: 680px) {
-  ${p} { padding: 24px 16px 42px; font-size: 15.5px; }
-  ${p} .gf-title { font-size: 24.5px; }
-  ${p} h2 { font-size: 20px; margin-top: 30px; }
-  ${p} h3 { font-size: 17px; }
-  ${p} .gf-cta { padding: 20px 18px; }
+@container gf-article (min-width: 54rem) {
+  ${p} .gf-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr) 27%; column-gap: 5%; align-items: start; }
+  ${p} .gf-layout-grid > .gf-headline { grid-column: 1; }
+  ${p} .gf-layout-grid .gf-title { font-size: clamp(2rem, 3.5cqi, 2.6rem); }
+  ${p} .gf-layout-grid > .gf-sidebar { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow: auto; }
+  ${p} .gf-sidebar .gf-toc { margin: 0; border-top: 2px solid var(--gf-accent); padding: 14px 4px; }
+  ${p} .gf-sidebar .gf-toc ol { column-count: 1; }
+  ${p} .gf-sidebar .gf-toc a { padding-block: 6px; }
+  ${p} .gf-sidebar .gf-toc li::marker { line-height: 2.6; }
+  ${p} .gf-layout-grid > .gf-main, ${p} .gf-lead { grid-column: 1; min-width: 0; }
+  ${p} .gf-layout-grid > .gf-main > *, ${p} .gf-layout-grid > .gf-lead > * { margin-inline: 0; }
+  ${p} .gf-layout-grid > .gf-main > :first-child, ${p} .gf-lead > :first-child { margin-top: 0; }
 }
 `.trim();
 }
@@ -437,36 +442,71 @@ function findManifestEntry(manifest, relSrc) {
   return null;
 }
 
-function renderHeroCtaHtml(heroCtaMd) {
-  if (!heroCtaMd) return '';
-  const links = [];
-  for (const l of heroCtaMd.split(/\r?\n/).filter(Boolean)) {
-    const m = l.match(/^\s*[-*]?\s*\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)\s*$/);
-    if (m) links.push({ label: m[1].trim(), href: m[2].trim() });
+// A button can replace a whole link paragraph or a flat list of links.
+// Leave descriptions, mixed lists and nested blocks to Markdown-it.
+function standaloneLinks(block) {
+  const first = block[0].type;
+  if (first === 'bullet_list_open' || first === 'ordered_list_open') {
+    const items = block.slice(1, -1);
+    if (items.some(t => t.type !== 'inline' && t.tag !== 'li' && t.tag !== 'p')) return [];
+    if (items.some((t, i) => t.type === 'list_item_open' && items[i + 1].type !== 'paragraph_open')) return [];
+  } else if (first !== 'paragraph_open') {
+    return [];
   }
-  if (!links.length) return '';
-  return `<div class="gf-hero-cta">${links
-    .map((lnk, idx) => `<a class="${idx === 0 ? 'gf-pill-primary' : 'gf-pill-outline'}" href="${escapeHtml(lnk.href)}">${escapeHtml(lnk.label)}</a>`)
-    .join('')}</div>`;
+
+  const links = [];
+  for (const t of block) {
+    if (t.type !== 'inline') continue;
+    const children = t.children;
+    let i = 0;
+    while (i < children.length) {
+      const start = i;
+      if (children[i].type !== 'link_open' || !/^https?:\/\//i.test(children[i].attrGet('href'))) return [];
+      while (i < children.length && children[i].type !== 'link_close') i++;
+      links.push(children.slice(start, i + 1));
+      i++;
+      if (i === children.length) break;
+      if (!['softbreak', 'hardbreak'].includes(children[i].type)) return [];
+      i++;
+    }
+  }
+  return links;
 }
 
-function renderCtaHtml(ctaMd, mdParser) {
-  if (!ctaMd) return '';
-  const lines = ctaMd.split(/\r?\n/).filter(Boolean);
-  const links = [];
-  const textLines = [];
-  for (const l of lines) {
-    const m = l.match(/^\s*[-*]?\s*\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)\s*$/);
-    if (m) links.push({ label: m[1].trim(), href: m[2].trim() });
-    else textLines.push(l);
+function renderSpecialBlock(source, md, kind) {
+  if (!source) return '';
+  // Parse once so reference definitions resolve across the whole block.
+  const env = {};
+  const tokens = md.parse(source, env);
+  if (tokens.some(t => t.children?.some(c => c.type === 'image'))) {
+    throw new Error(`[!${kind}] does not support images. Place each image in a standalone paragraph in the article body.`);
   }
-  const innerHtml = mdParser.render(textLines.join('\n'));
-  const actionsHtml = links.length
-    ? `<div class="gf-cta-actions">${links
-        .map((lnk, idx) => `<a class="${idx === 0 ? 'gf-cta-btn' : 'gf-cta-link'}" href="${escapeHtml(lnk.href)}">${escapeHtml(lnk.label)}</a>`)
-        .join('')}</div>`
-    : '';
-  return `<section class="gf-cta">\n${innerHtml}\n${actionsHtml}\n</section>`;
+  const render = block => md.renderer.render(block, md.options, env);
+  if (kind === 'SUMMARY') return `<div class="gf-summary-card">\n${render(tokens)}</div>`;
+
+  const hero = kind === 'HERO-CTA';
+  const classes = hero ? ['gf-pill-primary', 'gf-pill-outline'] : ['gf-cta-btn', 'gf-cta-link'];
+  const parts = [];
+  let primary = true;
+  let start = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].level !== 0 || tokens[i].nesting === 1) continue;
+    const block = tokens.slice(start, i + 1);
+    start = i + 1;
+    const links = standaloneLinks(block);
+    if (!links.length) {
+      parts.push(render(block));
+      continue;
+    }
+    const actions = links.map(link => {
+      link[0].attrSet('class', primary ? classes[0] : classes[1]);
+      primary = false;
+      return md.renderer.renderInline(link, md.options, env);
+    });
+    parts.push(`<div class="gf-cta-actions">${actions.join('\n')}</div>`);
+  }
+  const tag = hero ? 'div' : 'section';
+  return `<${tag} class="${hero ? 'gf-hero-cta' : 'gf-cta'}">\n${parts.join('\n')}\n</${tag}>`;
 }
 
 function extractImageSlots(tokens) {
@@ -488,12 +528,11 @@ function extractImageSlots(tokens) {
       const alt = imgTok.content || '';
       const caption = imgTok.attrGet('title') || '';
       const slotIndex = imageSlots.length;
-      imageSlots.push({ src, alt, caption, slotIndex });
-      tokens[i].hidden = true;
-      tokens[i + 1].children = [];
-      tokens[i + 1].content = `@@IMG_SLOT_${slotIndex}@@`;
-      tokens[i + 1].type = 'html_block';
-      tokens[i + 2].hidden = true;
+      const slot = { src, alt, caption, slotIndex };
+      imageSlots.push(slot);
+      tokens[i].type = 'gf_figure';
+      tokens[i].meta = slot;
+      tokens.splice(i + 1, 2);
     }
   }
   return imageSlots;
@@ -522,7 +561,7 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
     const t = tokens[i];
     if (t.type === 'heading_open' && (t.tag === 'h2' || t.tag === 'h3')) {
       const inline = tokens[i + 1];
-      const titleText = inline ? inline.content.trim() : '';
+      const titleText = extractInlineVisibleText(inline) || inline?.content.trim() || '';
       let id;
       if (t.tag === 'h2') {
         h2Idx += 1;
@@ -537,20 +576,20 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
     }
   }
 
+  const tableLabel = lang === 'en' ? 'Data table' : '数据表格';
   const defaultTableOpen = md.renderer.rules.table_open || ((t, idx, opt, env, self) => self.renderToken(t, idx, opt));
   const defaultTableClose = md.renderer.rules.table_close || ((t, idx, opt, env, self) => self.renderToken(t, idx, opt));
-  md.renderer.rules.table_open = (t, idx, opt, env, self) => `<div class="gf-table-wrap">${defaultTableOpen(t, idx, opt, env, self)}`;
-  md.renderer.rules.table_close = (t, idx, opt, env, self) => `${defaultTableClose(t, idx, opt, env, self)}</div>`;
+  md.renderer.rules.table_open = (t, idx, opt, env, self) => `<div class="gf-table-wrap" tabindex="0" role="region" aria-label="${tableLabel}">${defaultTableOpen(t, idx, opt, env, self)}`;
+  md.renderer.rules.table_close = (t, idx, opt, env, self) => `${defaultTableClose(t, idx, opt, env, self)}</div>\n`;
+  md.renderer.rules.th_open = (t, idx, opt, env, self) => {
+    t[idx].attrSet('scope', 'col');
+    return self.renderToken(t, idx, opt);
+  };
 
   const imageSlots = extractImageSlots(tokens);
 
-  md.renderer.rules.html_block = (t, idx) => {
-    const content = t[idx].content;
-    if (/^@@IMG_SLOT_\d+@@$/.test(content)) return `\n${content}\n`;
-    return escapeHtml(content);
-  };
-
-  let renderedBody = md.renderer.render(tokens, md.options, {});
+  md.renderer.rules.gf_figure = (t, idx) => `${t[idx].meta.html}\n`;
+  md.renderer.rules.html_block = (t, idx) => escapeHtml(t[idx].content);
   const maxEdgeCap = Math.min(profile.cms_constraints.max_image_edge || 1800, 2000);
 
   const assetStats = [];
@@ -597,7 +636,8 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
         replacementHtml = `<div class="gf-placeholder"><strong>[待补充配图${roleTag}] ${escapeHtml(path.basename(fullPath))}</strong><br>建议放置路径：<code>${escapeHtml(relPath)}</code><br>Alt：${escapeHtml(altText)}<br>要求：${escapeHtml(brief)}</div>`;
       }
     }
-    renderedBody = renderedBody.replace(`@@IMG_SLOT_${slot.slotIndex}@@`, replacementHtml);
+    slot.html = replacementHtml;
+    slot.wide = entry?.role === 'diagram' || (entry?.role !== 'cover' && path.extname(fullPath).toLowerCase() === '.svg');
   }
 
   if (mode === 'dist') {
@@ -629,18 +669,19 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   const tocHtml = toc.length >= 3
     ? `<nav class="gf-toc" aria-label="${escapeHtml(tocTitle)}"><p class="gf-toc-title">${escapeHtml(tocTitle)}</p><ol>${toc
         .map((item) => `<li><a href="#${item.id}">${escapeHtml(item.title)}</a></li>`)
-        .join('')}</ol></nav>`
+        .join('\n')}</ol></nav>`
     : '';
 
-  const summaryHtml = summaryMd ? `<div class="gf-summary-card">\n${md.render(summaryMd)}</div>` : '';
-  const heroCtaHtml = renderHeroCtaHtml(heroCtaMd);
-  const ctaHtml = renderCtaHtml(ctaMd, md);
+  const summaryHtml = renderSpecialBlock(summaryMd, md, 'SUMMARY');
+  const heroCtaHtml = renderSpecialBlock(heroCtaMd, md, 'HERO-CTA');
+  const ctaHtml = renderSpecialBlock(ctaMd, md, 'CTA');
   const htmlLang = lang === 'en' ? 'en' : 'zh-CN';
   const css = buildTokenizedCss(profile, lang);
-  const useSidebar = profile.theme.layout === 'sidebar-toc' && Boolean(tocHtml);
 
   const metaItems = [
-    `<span>${dateLabel}<time datetime="${escapeHtml(pubDate)}">${escapeHtml(formatDate(pubDate, lang))}</time></span>`,
+    mode === 'preview' && !pubDate
+      ? `<span>${lang === 'en' ? 'Editorial preview' : '预览稿'}</span>`
+      : `<span>${dateLabel}<time datetime="${escapeHtml(pubDate)}">${escapeHtml(formatDate(pubDate, lang))}</time></span>`,
     author ? `<span>${escapeHtml(author)}</span>` : '',
     metaExtra ? `<span>${escapeHtml(metaExtra)}</span>` : '',
   ].filter(Boolean).join('\n      ');
@@ -653,25 +694,40 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
     </p>
   </header>`;
 
-  const innerContent = useSidebar
-    ? `<div class="gf-layout-grid">
+  const headline = `<div class="gf-headline">
+    ${headerHtml}
+    ${summaryHtml}
+    ${heroCtaHtml}
+  </div>`;
+  const sidebar = `<aside class="gf-sidebar">${tocHtml}</aside>`;
+  const renderBody = (items) => md.renderer.render(items, md.options, {});
+  const layout = profile.theme.layout;
+  let innerContent;
+  if (layout === 'sidebar-toc' && tocHtml) {
+    innerContent = `<div class="gf-layout-grid">
+      ${headline}
+      ${sidebar}
+      <div class="gf-main">${renderBody(tokens)}${ctaHtml}</div>
+    </div>`;
+  } else {
+    // End the sticky rail before a full-width table or diagram. Only split
+    // between top-level blocks so lists and quotations remain intact.
+    const split = layout === 'adaptive' && tocHtml
+      ? tokens.findIndex(t => t.level === 0 && (t.type === 'table_open' || t.type === 'gf_figure' && t.meta.wide))
+      : 0;
+    const intro = split === 0 ? '' : renderBody(split < 0 ? tokens : tokens.slice(0, split));
+    const body = split < 0 ? '' : renderBody(tokens.slice(split));
+    innerContent = `${headline}
+    ${intro ? '' : tocHtml}
     <div class="gf-main">
-      ${headerHtml}
-      ${summaryHtml}
-      ${heroCtaHtml}
-      ${renderedBody}
+      ${intro ? `<div class="gf-layout-grid">
+        ${sidebar}
+        <div class="gf-lead">${intro}</div>
+      </div>` : ''}
+      ${body}
       ${ctaHtml}
-    </div>
-    <aside class="gf-sidebar">
-      ${tocHtml}
-    </aside>
-  </div>`
-    : `${headerHtml}
-  ${summaryHtml}
-  ${heroCtaHtml}
-  ${tocHtml}
-  ${renderedBody}
-  ${ctaHtml}`;
+    </div>`;
+  }
 
   const html = `<!doctype html>
 <html lang="${htmlLang}">
@@ -685,7 +741,7 @@ ${metaDescription ? `<meta name="description" content="${escapeHtml(metaDescript
 <style>
 ${css}
 </style>
-<div class="gf-inner">
+<div class="gf-inner gf-${layout}">
   ${innerContent}
 </div>
 </article>

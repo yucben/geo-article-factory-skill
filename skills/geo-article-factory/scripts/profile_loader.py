@@ -13,6 +13,13 @@ PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
 CLASS_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 VALID_FORMATS = {"self_contained_html"}
 VALID_LANGS = {"zh", "en"}
+GEO_AUDIENCES = {
+    "c": "C端",
+    "b": "B端",
+    "b_primary_c_secondary": "主B辅C",
+    "c_primary_b_secondary": "主C辅B",
+}
+LAYOUTS = ("single-column", "sidebar-toc", "adaptive")
 
 
 def validate_profile(data: dict, source: str = "profile.json") -> dict:
@@ -26,6 +33,9 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
     langs = data.get("languages")
     if not isinstance(langs, list) or not langs or any(l not in VALID_LANGS for l in langs):
         raise ValueError(f"{source}: 'languages' must be a non-empty list of 'zh'/'en'")
+    geo_audience = str(data.get("geo_audience") or "").strip()
+    if geo_audience and geo_audience not in GEO_AUDIENCES:
+        raise ValueError(f"{source}: invalid geo_audience '{geo_audience}' (allowed: {sorted(GEO_AUDIENCES)})")
     fmt = data.get("output_format", "self_contained_html")
     if fmt not in VALID_FORMATS:
         raise ValueError(f"{source}: invalid output_format '{fmt}' (allowed: {sorted(VALID_FORMATS)})")
@@ -35,6 +45,10 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
     ccls = str(theme.get("container_class") or f"{pid}-article").strip()
     if not CLASS_RE.fullmatch(ccls):
         raise ValueError(f"{source}: invalid theme.container_class '{ccls}'")
+
+    layout = theme.get("layout")
+    if layout not in LAYOUTS:
+        layout = "single-column"
 
     cms_in = data.get("cms_constraints") or {}
     if not isinstance(cms_in, dict):
@@ -61,6 +75,7 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         "name": str(data["name"]).strip(),
         "site_url": str(data.get("site_url") or "").strip(),
         "languages": list(langs),
+        "geo_audience": geo_audience,
         "authors": dict(data.get("authors") or {l: str(data["name"]).strip() for l in langs}),
         "default_kickers": dict(data.get("default_kickers") or {}),
         "default_kb": str(data.get("default_kb") or "").strip(),
@@ -121,8 +136,8 @@ def validate_profile(data: dict, source: str = "profile.json") -> dict:
         },
         "theme": {
             "container_class": ccls,
-            "layout": str(theme.get("layout") or "single-column") if str(theme.get("layout") or "single-column") in ("single-column", "sidebar-toc") else "single-column",
-            "max_width_px": int(theme.get("max_width_px", 860)),
+            "layout": layout,
+            "max_width_px": int(theme.get("max_width_px", 860 if layout == "single-column" else 1120)),
             "bg": str(theme.get("bg") or "#FAF8F3"),
             "surface": str(theme.get("surface") or "#FFFFFF"),
             "tint": str(theme.get("tint") or "#F2EFE6"),

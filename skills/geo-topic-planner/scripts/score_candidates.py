@@ -2,8 +2,8 @@
 """Step 2 & Step 4: Market-routed AI Judge Panel scorer for geo-topic-planner.
 
 Supports two funnel stages:
-  - questions: Score ~100 GEO short questions -> Top 15 high-commercial-intent core questions
-  - titles:    Score ~100 candidate article titles (AI citation angle + conversion intent) -> Monthly Top N
+  - questions: Score 100 GEO short questions -> Top 20 high-commercial-intent core questions
+  - titles:    Score 100 candidate article titles (AI citation angle + conversion intent) -> Monthly Top 20
 
 Features:
   - Anchored 4-dimension 100-pt rubric + 3-role adversarial veto (buyer / ai_search / compliance)
@@ -53,6 +53,13 @@ from planner_common import (  # noqa: E402
 )
 
 configure_utf8_stdio()
+
+GEO_AUDIENCE_LABELS = {
+    "c": "C端",
+    "b": "B端",
+    "b_primary_c_secondary": "主B辅C",
+    "c_primary_b_secondary": "主C辅B",
+}
 
 QUESTION_SYSTEM_PROMPT = """你是严谨的 B2B/品牌 GEO 三角色联合评审团（①真正掏钱的采购/老板决策者 ②目标 AI 搜索引擎抽取架构师 ③行业合规与事实风控官）。
 请逐条评审候选 GEO 短问题，严格执行 4 维 100 分量表与一票否决制：
@@ -153,6 +160,7 @@ def _build_site_context_block(ctx: dict[str, Any]) -> str:
     lines = [
         f"站点：{prof.get('name')} ({prof.get('site_url')})",
         f"支持语言：{', '.join(prof.get('languages') or [])}",
+        f"GEO对象：{GEO_AUDIENCE_LABELS.get(str(prof.get('geo_audience') or '').strip(), '未设定')}",
         f"可用知识库文件：{', '.join(kb_names) if kb_names else '(未配置)'}",
     ]
     if redlines:
@@ -500,8 +508,33 @@ def _spearman_rho(ids_a: list[str], ids_b: list[str]) -> float:
     return round(1.0 - (6.0 * d2) / (n * (n * n - 1)), 4)
 
 
+def _title_purpose(item: dict[str, Any]) -> str:
+    purpose = str(item.get("purpose") or "").strip()
+    if purpose:
+        return purpose
+    ai_pos = str(item.get("ai_citation_angle") or "").strip()
+    conv = str(item.get("conversion_intent") or "").strip()
+    parts = []
+    if ai_pos:
+        parts.append(f"AI 引用定位：{ai_pos}")
+    if conv:
+        parts.append(f"转化意图：{conv}")
+    return "；".join(parts) or "-"
+
+
 def _render_markdown_report(result: dict[str, Any], stage: str) -> str:
     agg = result["ranking"]
+    title_stage = stage == "titles"
+    table_header = (
+        "| Rank | ID | Dim | Score | Judges | Cannibalization | KB Files | GEO 标题 | AI 引用定位 + 转化意图 | Alerts |"
+        if title_stage
+        else "| Rank | ID | Dim | Score | Judges | Cannibalization | KB Files | Candidate | Alerts |"
+    )
+    table_divider = (
+        "| :---: | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- | :--- |"
+        if title_stage
+        else "| :---: | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |"
+    )
     lines = [
         f"# GEO Topic Planner — {'Step 2: Top Short Questions' if stage == 'questions' else 'Step 4: Monthly Candidate Titles'}",
         "",
@@ -513,8 +546,8 @@ def _render_markdown_report(result: dict[str, Any], stage: str) -> str:
         "",
         "## Selected Top Candidates",
         "",
-        "| Rank | ID | Dim | Score | Judges | Cannibalization | KB Files | Candidate | Alerts |",
-        "| :---: | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |",
+        table_header,
+        table_divider,
     ]
     for rank, item in enumerate(agg["selected_top_k"], start=1):
         label = item.get("question") if stage == "questions" else item.get("title")
@@ -523,7 +556,10 @@ def _render_markdown_report(result: dict[str, Any], stage: str) -> str:
         kbs = ", ".join((item.get("kb_grounding") or {}).get("matched_files") or []) or "-"
         alerts = "; ".join(item.get("alerts") or []) or "-"
         dim_s = item.get("dimension") or "-"
-        lines.append(f"| {rank} | {item['id']} | `{dim_s}` | **{item['weighted_score']}** | {j_str} | {cann} | {kbs} | {label} | {alerts} |")
+        if title_stage:
+            lines.append(f"| {rank} | {item['id']} | `{dim_s}` | **{item['weighted_score']}** | {j_str} | {cann} | {kbs} | {label} | {_title_purpose(item)} | {alerts} |")
+        else:
+            lines.append(f"| {rank} | {item['id']} | `{dim_s}` | **{item['weighted_score']}** | {j_str} | {cann} | {kbs} | {label} | {alerts} |")
 
     if agg["deduped_near_duplicates"]:
         lines.extend(["", "## Filtered Near-Duplicates / Cluster Caps", ""])
@@ -551,7 +587,7 @@ def main() -> int:
     parser.add_argument("--mode", default="gateway", choices=["gateway", "prompt-only", "ingest"])
     parser.add_argument("--report", dest="reports", action="append", default=[], help="For --mode ingest: judge=path/to/reply.txt (repeatable)")
     parser.add_argument("--batch-size", type=int, default=20, help="Candidates per judge API batch (default 20)")
-    parser.add_argument("--top-k", type=int, default=0, help="Number of top candidates to select (default: 15 for questions, 20 for titles)")
+    parser.add_argument("--top-k", type=int, default=0, help="Number of top candidates to select (default: 20 for questions and titles)")
     parser.add_argument("--dup-cutoff", type=float, default=DEFAULT_MMR_DUP_CUTOFF, help="MMR near-duplicate similarity cutoff")
     parser.add_argument("--max-per-cluster", type=int, default=0, help="Optional cap per intent_cluster/pillar (0=unlimited)")
     parser.add_argument("--max-per-dimension", type=int, default=0, help="Optional cap per D1-D7 dimension for balanced 7-dimension coverage (0=unlimited)")
@@ -570,7 +606,7 @@ def main() -> int:
         print("ERROR: No valid candidates found in input file.", file=sys.stderr)
         return 2
 
-    top_k = args.top_k if args.top_k > 0 else (15 if args.stage == "questions" else 20)
+    top_k = args.top_k if args.top_k > 0 else 20
     out_dir = (
         Path(args.out_dir).expanduser().resolve()
         if args.out_dir
@@ -691,7 +727,7 @@ def main() -> int:
     scored_md.write_text(_render_markdown_report(result, args.stage), encoding="utf-8")
     write_csv_bom(
         scored_csv,
-        ["rank", "id", "dimension", "dimension_label", "selected", "weighted_score", "veto", "veto_roles", "cannibalization_status", "matched_slug", "kb_files", "text", "en_title", "alerts", "judge_scores"],
+        ["rank", "id", "dimension", "dimension_label", "selected", "weighted_score", "veto", "veto_roles", "cannibalization_status", "matched_slug", "kb_files", "text", "en_title", "purpose", "alerts", "judge_scores"],
         [
             {
                 "rank": idx,
@@ -707,6 +743,7 @@ def main() -> int:
                 "kb_files": ", ".join((item.get("kb_grounding") or {}).get("matched_files") or []),
                 "text": item.get("question") if args.stage == "questions" else item.get("title"),
                 "en_title": item.get("en_title") or "",
+                "purpose": _title_purpose(item) if args.stage == "titles" else "",
                 "alerts": "; ".join(item.get("alerts") or []),
                 "judge_scores": item.get("judge_scores") or {},
             }

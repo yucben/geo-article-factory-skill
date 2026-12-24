@@ -3,7 +3,7 @@
 
 Persists two long-lived site assets inside <workspace>/profiles/<site-id>/topic-bank/:
   1. core-questions.{json,md,csv}       — Cumulative core GEO question bank with coverage state
-  2. monthly-samples/YYYY-MM.{json,md,csv} — Monthly Top-15 sampling sheet with T0 & T+30d
+  2. monthly-samples/YYYY-MM.{json,md,csv} — Monthly Top-20 sampling sheet with T0 & T+30d
                                              target-engine citation baseline tracking
 
 Subcommands:
@@ -560,7 +560,7 @@ def main() -> int:
     p_prom.add_argument("--scored", required=True, help="Path to score_candidates.py scored.json")
     p_prom.add_argument("--month", default="", help="Month key YYYY-MM (default: current month)")
     p_prom.add_argument("--market", default="", help="Override market (cn/global)")
-    p_prom.add_argument("--limit", type=int, default=15, help="Max questions to promote (default 15)")
+    p_prom.add_argument("--limit", type=int, default=20, help="Max questions to promote (default 20)")
     p_prom.set_defaults(func=cmd_promote)
 
     p_sync = sub.add_parser("sync-coverage", help="Re-check Core Question Bank against live sitemap & workspace articles")

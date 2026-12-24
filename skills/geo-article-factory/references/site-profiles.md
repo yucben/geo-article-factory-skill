@@ -18,6 +18,7 @@ python3 <SKILL_DIR>/scripts/init_profile.py \
   --name "Acme Cloud" \
   --site-url "https://acme-cloud.example/" \
   --languages zh,en \
+  --geo-audience b \
   --theme-preset emerald-clean \
   --layout sidebar-toc \
   --kb path/to/acme-kb.md \
@@ -26,7 +27,7 @@ python3 <SKILL_DIR>/scripts/init_profile.py \
 ```
 
 This creates a self-contained project folder `profiles/acme-cloud/` (zero symlinks):
-- `profiles/acme-cloud/profile.json` — languages, default authors, tokenized CSS palette/fonts, curated `verified_links`, `compliance_redlines`, `terminology_locks`, `terminology_rules`, `lang_url_rules`, `article_url_template`, scoring thresholds, and CMS byte/image constraints.
+- `profiles/acme-cloud/profile.json` — languages, `geo_audience` (`c`, `b`, `b_primary_c_secondary`, or `c_primary_b_secondary`), default authors, tokenized CSS palette/fonts, curated `verified_links`, `compliance_redlines`, `terminology_locks`, `terminology_rules`, `lang_url_rules`, `article_url_template`, scoring thresholds, and CMS byte/image constraints.
 - `profiles/acme-cloud/editorial-guide.md` — protagonist voice, Pass 1 vs Pass 2 KB slicing instructions, and domain terminology rules.
 - `profiles/acme-cloud/publish-guide.md` — private CMS backend guide for `geo-cms-publisher` (admin URL & field mapping, zero credentials).
 - `profiles/acme-cloud/knowledge-base/` — copied `.md` knowledge base files belonging to this project.
@@ -37,11 +38,27 @@ This creates a self-contained project folder `profiles/acme-cloud/` (zero symlin
 ## Theme Tokens (`profile.json → theme`)
 
 All generated self-contained HTML uses scoped CSS variables under `.<container_class>`:
-- `container_class` (e.g., `acme-article`), `layout` (`sidebar-toc` sticky desktop right TOC + mobile auto-stack, or `single-column`), `max_width_px`
+- `container_class` (e.g., `acme-article`), `layout`, `max_width_px`
 - Built-in theme presets: `emerald-clean` (white + crisp emerald `#2E9E5B` + sticky right TOC), `warm-editorial`, `olive-gold`, `modern-slate`
 - `bg`, `surface`, `tint`, `ink`, `muted`, `border`, `accent`
 - `cta_bg`, `cta_ink`, `cta_btn_bg`, `cta_btn_ink`
 - `fonts_by_lang` (`zh`, `en` system/site-local sans-serif stacks—zero remote fonts)
+
+### Article layout
+
+New profiles and standalone conversions default to `"layout": "sidebar-toc", "max_width_px": 1120`. Changing the color preset in the workbench preserves the selected layout. Existing site profiles keep their settings. The profile controls the width available to the entire article. Paragraphs use up to 46rem in English and 43rem in Chinese.
+
+| Layout | Wide container |
+| --- | --- |
+| `adaptive` | The title and summary span the page. The contents sit beside the opening text until the first top-level table or diagram. Tables and diagrams can use the full width from there. |
+| `sidebar-toc` | The contents stay beside the article, including its tables. |
+| `single-column` | The contents precede the body. Wide images and tables share the article width. |
+
+The compiler builds the contents from three or more H2 headings. Below 54rem of available inner width, all layouts stack in reading order. This also works inside a narrow CMS iframe on a large monitor. An embedded article can only use the space its host provides. Check both the host wrapper and the HTML preview when sizing a page.
+
+Use `--layout adaptive` with `init_profile.py` or select the adaptive option when creating a site in the workbench. The standalone converter also accepts `--layout` for a single conversion. Switching to a different two-column layout in that command gives a narrow legacy profile at least 1120px of potential width without editing the profile file.
+
+Use regular Markdown for tables and a descriptive heading above each one. Keep units, qualifications and source links in the visible text. The HTML retains headings, anchors, column headers, figures and captions even when a reader strips CSS. Check the CMS-rendered version for a single title and working anchors. Let the host supply page metadata such as canonical URLs and Article JSON-LD.
 
 ## CMS Safety Defaults (`profile.json → cms_constraints`)
 

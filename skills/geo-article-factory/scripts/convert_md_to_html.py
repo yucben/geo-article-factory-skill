@@ -24,8 +24,8 @@ from urllib.parse import unquote
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from init_profile import THEME_PRESETS  # noqa: E402
-from profile_loader import load_profile, resolve_site_local_hooks, validate_profile  # noqa: E402
+from init_profile import THEME_PRESETS, theme_preset  # noqa: E402
+from profile_loader import LAYOUTS, load_profile, resolve_site_local_hooks, validate_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
 configure_utf8_stdio()
@@ -110,7 +110,7 @@ def main() -> int:
     parser.add_argument("--workspace", default=".", help="Workspace root when using --site (default: current directory)")
     parser.add_argument("--profile-path", default="", help="Optional explicit profile.json path")
     parser.add_argument("--theme", default="emerald-clean", choices=list(THEME_PRESETS.keys()), help="Theme preset when not using --site")
-    parser.add_argument("--layout", default="", choices=["", "sidebar-toc", "single-column"], help="Optional layout override")
+    parser.add_argument("--layout", default="", choices=("", *LAYOUTS), help="Optional layout override")
     parser.add_argument("--lang", default="auto", choices=["auto", "zh", "en"], help="Document language (default: auto-detect)")
     parser.add_argument("--title", default="", help="Override H1 title (default: first '# ' heading in Markdown)")
     parser.add_argument("--author", default="", help="Optional author/brand byline")
@@ -161,19 +161,17 @@ def main() -> int:
             explicit_pp = Path(args.profile_path).expanduser().resolve() if args.profile_path.strip() else None
             profile = load_profile(args.site.strip().lower(), workspace=ws, profile_path=explicit_pp)
             if args.layout:
-                profile["theme"]["layout"] = args.layout
+                theme = profile["theme"]
+                if args.layout in ("sidebar-toc", "adaptive") and theme["layout"] != args.layout:
+                    # A one-off preview can outgrow the source site's single-column preset.
+                    theme["max_width_px"] = max(1120, theme["max_width_px"])
+                theme["layout"] = args.layout
             local_hooks = resolve_site_local_hooks(ws, profile["id"])
             py_dir_str = py_dir_str or local_hooks.get("cms_python_dir", "")
             ts_san_str = ts_san_str or local_hooks.get("cms_ts_sanitizer", "")
             allow_any_links = bool(args.allow_any_links or profile.get("allow_any_links"))
         else:
-            preset = dict(THEME_PRESETS[args.theme])
-            if args.layout:
-                preset["layout"] = args.layout
-                if args.layout == "sidebar-toc" and preset.get("max_width_px", 860) < 1040:
-                    preset["max_width_px"] = 1120
-                elif args.layout == "single-column" and preset.get("max_width_px", 860) > 960:
-                    preset["max_width_px"] = 860
+            preset = theme_preset(args.theme, args.layout)
             has_images = bool(MD_IMAGE_RE.search(rewritten_md))
             profile = validate_profile({
                 "id": "direct-html",

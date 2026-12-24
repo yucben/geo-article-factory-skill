@@ -865,7 +865,7 @@ def sync_bank_coverage(workspace: Path, site_id: str, month: str = "") -> dict:
         return {"ok": True, "sync": res, "overview": get_planner_overview(workspace, sid, month=month)}
 
 
-def promote_run(workspace: Path, site_id: str, run_id: str, month: str = "", limit: int = 15, ids: list[str] | None = None) -> dict:
+def promote_run(workspace: Path, site_id: str, run_id: str, month: str = "", limit: int = 20, ids: list[str] | None = None) -> dict:
     sid = validate_site_id(site_id)
     m = validate_month(month)
     if not RUN_ID_RE.fullmatch(str(run_id or "")):
@@ -873,7 +873,7 @@ def promote_run(workspace: Path, site_id: str, run_id: str, month: str = "", lim
     pdir = find_planner_scripts_dir()
     if not pdir:
         raise RuntimeError("geo-topic-planner skill not installed")
-    lim_arg = parse_bounded_int(limit, 15, 1, 100, "limit")
+    lim_arg = parse_bounded_int(limit, 20, 1, 100, "limit")
 
     with site_bank_lock(workspace, sid):
         bdir = topic_bank_dir(workspace, sid)
@@ -1512,7 +1512,7 @@ def start_scoring_job(
     if not candidates:
         raise ValueError("At least 1 candidate question/title is required")
 
-    top_k = parse_bounded_int(payload.get("top_k"), 15 if stage == "questions" else 20, 1, 100, "top_k")
+    top_k = parse_bounded_int(payload.get("top_k"), 20, 1, 100, "top_k")
     max_per_dim = parse_bounded_int(payload.get("max_per_dimension"), 0, 0, 50, "max_per_dimension")
     batch_size = parse_bounded_int(payload.get("batch_size"), 10, 1, 40, "batch_size")
     include_covered = bool(payload.get("include_covered", False))
