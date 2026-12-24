@@ -91,6 +91,60 @@ def _setup_mock_workspace(ws: Path) -> Path:
 
 
 class GeoTopicPlannerTests(unittest.TestCase):
+    def test_pi_model_import_prefers_seed_and_reports_actual_model_id(self) -> None:
+        import configure_judges as cj  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as td:
+            models_path = Path(td) / "models.json"
+            models_path.write_text(json.dumps({
+                "providers": {
+                    "gateway": {
+                        "baseUrl": "http://127.0.0.1:8080/v1",
+                        "models": [
+                            {"id": "doubao/deepseek-v3", "name": "Doubao DeepSeek"},
+                            {"id": "seed-lite-fallback", "name": "Seed Lite"},
+                            {"id": "DOUBAO/SEED-1-6-251015", "name": "Seed"},
+                        ],
+                    }
+                }
+            }), encoding="utf-8")
+            imported = cj._import_from_pi_models(models_path, "gateway")
+            self.assertEqual(imported["judge_providers"]["doubao"]["model"], "DOUBAO/SEED-1-6-251015")
+
+            # Reversing the source order must not let the DeepSeek route win.
+            data = json.loads(models_path.read_text(encoding="utf-8"))
+            data["providers"]["gateway"]["models"] = list(reversed(data["providers"]["gateway"]["models"]))
+            models_path.write_text(json.dumps(data), encoding="utf-8")
+            imported_reversed = cj._import_from_pi_models(models_path, "gateway")
+            self.assertEqual(imported_reversed["judge_providers"]["doubao"]["model"], "DOUBAO/SEED-1-6-251015")
+
+            # No qualified Seed route means no Doubao judge is fabricated.
+            data["providers"]["gateway"]["models"] = [{"id": "doubao/deepseek-v3"}]
+            models_path.write_text(json.dumps(data), encoding="utf-8")
+            no_seed = cj._import_from_pi_models(models_path, "gateway")
+            self.assertNotIn("doubao", no_seed["judge_providers"])
+
+    def test_pi_model_import_cli_outputs_selected_model_id(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            models_path = ws / "models.json"
+            models_path.write_text(json.dumps({
+                "providers": {
+                    "gateway": {
+                        "baseUrl": "http://127.0.0.1:8080/v1",
+                        "models": [{"id": "doubao/seed-1-6-test"}],
+                    }
+                }
+            }), encoding="utf-8")
+            proc = _run_script(
+                "configure_judges.py",
+                ["--workspace", str(ws), "--from-pi-models", str(models_path), "--pi-provider", "gateway"],
+                cwd=ws,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            output = json.loads(proc.stdout)
+            self.assertEqual(output["judge_models"]["doubao"], "doubao/seed-1-6-test")
+
     def test_sop_uses_top20_defaults_and_title_purpose_output(self) -> None:
         import score_candidates as sc  # noqa: PLC0415
 
@@ -573,6 +627,134 @@ class GeoTopicPlannerTests(unittest.TestCase):
                 self.assertIn("/v1/chat/completions", paths_hit)
                 self.assertIn("/v1/responses", paths_hit)
                 self.assertIn("fast-doubao", {m for _, m in calls_seen})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_gateway_tool_calls_empty_content_fails_without_score_artifact(self) -> None:
+        requests_seen: list[dict] = []
+
+        class ToolCallGatewayHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                requests_seen.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                payload = json.dumps({
+                    "choices": [{
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": "",
+                            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "score"}}],
+                        },
+                    }]
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server = _FastLocalHTTPServer(("127.0.0.1", 0), ToolCallGatewayHandler)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td)
+                _setup_mock_workspace(ws)
+                base_url = f"http://127.0.0.1:{port}/v1"
+                self.assertEqual(
+                    _run_script(
+                        "configure_judges.py",
+                        ["--workspace", str(ws), "--add-judge", "doubao", "--base-url", base_url, "--model", "mock-tool-calls"],
+                        cwd=ws,
+                    ).returncode,
+                    0,
+                )
+                q_file = ws / "cands.json"
+                q_file.write_text(json.dumps([{"id": "Q01", "question": "小批量护肤品代工怎么选？"}], ensure_ascii=False), encoding="utf-8")
+                out_dir = ws / "tool-call-run"
+                proc = _run_script(
+                    "score_candidates.py",
+                    [
+                        "--workspace", str(ws), "--site", "demo-oem", "--stage", "questions",
+                        "--input", str(q_file), "--market", "cn", "--mode", "gateway", "--out-dir", str(out_dir),
+                    ],
+                    cwd=ws,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("finish_reason=tool_calls", proc.stderr)
+                self.assertIn("Disable tool calling/tools", proc.stderr)
+                self.assertFalse((out_dir / "scored.json").exists())
+                self.assertTrue(requests_seen)
+                self.assertNotIn("tools", requests_seen[0])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_gateway_fallback_tool_calls_failure_is_not_swallowed(self) -> None:
+        class FallbackToolCallGatewayHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if body.get("model") == "primary-invalid":
+                    response = {"choices": [{"finish_reason": "stop", "message": {"content": ""}}]}
+                else:
+                    response = {
+                        "choices": [{
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "content": "",
+                                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "score"}}],
+                            },
+                        }]
+                    }
+                payload = json.dumps(response).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server = _FastLocalHTTPServer(("127.0.0.1", 0), FallbackToolCallGatewayHandler)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td)
+                _setup_mock_workspace(ws)
+                base_url = f"http://127.0.0.1:{port}/v1"
+                setup = _run_script(
+                    "configure_judges.py",
+                    ["--workspace", str(ws), "--add-judge", "doubao", "--base-url", base_url, "--model", "primary-invalid"],
+                    cwd=ws,
+                )
+                self.assertEqual(setup.returncode, 0, setup.stderr)
+                local_config = ws / ".geo-factory-local.json"
+                config = json.loads(local_config.read_text(encoding="utf-8"))
+                config["judge_providers"]["doubao"]["fallback_model"] = "fallback-tool-calls"
+                local_config.write_text(json.dumps(config), encoding="utf-8")
+
+                q_file = ws / "cands.json"
+                q_file.write_text(json.dumps([{"id": "Q01", "question": "小批量护肤品代工怎么选？"}], ensure_ascii=False), encoding="utf-8")
+                out_dir = ws / "fallback-tool-call-run"
+                proc = _run_script(
+                    "score_candidates.py",
+                    [
+                        "--workspace", str(ws), "--site", "demo-oem", "--stage", "questions",
+                        "--input", str(q_file), "--market", "cn", "--mode", "gateway", "--out-dir", str(out_dir),
+                    ],
+                    cwd=ws,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("finish_reason=tool_calls", proc.stderr)
+                self.assertFalse((out_dir / "scored.json").exists())
         finally:
             server.shutdown()
             server.server_close()
