@@ -84,6 +84,25 @@ For either scoring stage, ask the user which AI judges to use. If the user has n
 
 ## Step 1: Collect Multi-Source Seeds & Author 100 Natural GEO Short Questions
 
+### 短问题硬性格式
+
+`question` 字段只写真实用户会直接输入搜索框的一句话。它不是选题说明、采购简报或文章标题。
+
+- 中文控制在 **6–24 个汉字**（不计问号和空格），英文控制在 **3–12 个词**。
+- 一条只保留一个核心意图和一个问句，不拼接“目标客户、证据、产线、MOQ、认证、周期”等说明。
+- 不在问题里写公司名、内部 SKU、知识库文件名、`目标：`、`证据：`、分号、破折号或多组并列条件。
+- `target_audience`、`kb_files`、`kb_evidence_anchor`、`dimension` 和 `pillar` 单独保存，不能塞回 `question`。
+- 允许保留用户真的会搜索的品类、标准或场景词，例如“防脱洗发水 OEM 怎么选？”、“FDA MoCRA 和 FDA 认证一样吗？”。
+- 审阅版也要把“短问题”单独放一列，目标客户、维度和证据各自成列。问题、目标和证据不能拼成一行长文案。
+
+用户认可的短问风格是“什么是头皮抗衰？”、“头皮抗衰和普通头疗有什么区别？”、“做头疗对防脱有用吗？”、“小批量护肤品代工怎么选？”和“头皮抗衰加盟怎么选品牌？”。
+
+下面这类长句必须拆成短问，不能原样进入 `question`：
+
+> 想搭建一套从洗发水、头皮精华到发膜的防脱洗护全套产品线，有哪些同厂全剂型 OEM/ODM 方案推荐？
+
+可改成“防脱洗护全剂型 OEM 怎么选？”，再把 B2B 品牌方和特证、产线等内容分别写入 `target_audience` 与 `kb_evidence_anchor`。
+
 1. Gather and normalize seeds from raw sources (sales/RFQ inquiry logs, GSC query CSV, 5118/Aizhan/Ahrefs/Semrush CSV, optional free Baidu/Google Suggest autocomplete, and site KB headings):
    ```bash
    python3 <PLANNER_DIR>/scripts/collect_seeds.py \
@@ -104,7 +123,7 @@ For either scoring stage, ask the user which AI judges to use. If the user has n
        "form": "short",
        "pillar": "OEM Factory Selection",
        "seed_keyword": "广州防脱洗发水代工厂",
-       "question": "广州防脱洗发水OEM代工厂选哪家，怎么查双特证和产能？",
+       "question": "防脱洗发水 OEM 怎么选？",
        "target_audience": "B2B brand owner / sourcing lead",
        "kb_files": ["company-kb.md"],
        "kb_evidence_anchor": "ISO 22716/GMPC, 47000m2 plant, dual anti-hair-loss permits"
