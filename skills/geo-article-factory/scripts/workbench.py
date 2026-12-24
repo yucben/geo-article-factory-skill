@@ -56,7 +56,7 @@ SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from export_publish_bundle import export_bundle  # noqa: E402
-from profile_loader import PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
+from profile_loader import LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
 from version_check import check_for_update  # noqa: E402
 import workbench_planner as wp  # noqa: E402
@@ -1149,7 +1149,7 @@ def make_handler(
                     template = str(body.get(f"article_url_{locale}") or "").strip()
                     if template:
                         cmd.extend([f"--article-url-{locale}", template])
-                if layout in ("single-column", "sidebar-toc"):
+                if layout in LAYOUTS:
                     cmd.extend(["--layout", layout])
                 if site_url:
                     cmd.extend(["--site-url", site_url])

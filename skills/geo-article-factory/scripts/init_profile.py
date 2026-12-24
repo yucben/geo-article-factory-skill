@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from profile_loader import PROFILE_ID_RE, save_site_local_hooks, validate_profile  # noqa: E402
+from profile_loader import GEO_AUDIENCES, LAYOUTS, PROFILE_ID_RE, save_site_local_hooks, validate_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
 
 configure_utf8_stdio()
@@ -28,7 +28,6 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif"}
 
 THEME_PRESETS = {
     "emerald-clean": {
-        "layout": "sidebar-toc",
         "bg": "#FFFFFF",
         "surface": "#FFFFFF",
         "tint": "#F5F7FA",
@@ -43,7 +42,6 @@ THEME_PRESETS = {
         "max_width_px": 1120,
     },
     "warm-editorial": {
-        "layout": "single-column",
         "bg": "#FDF9F3",
         "surface": "#FFFFFF",
         "tint": "#F5EBDD",
@@ -58,7 +56,6 @@ THEME_PRESETS = {
         "max_width_px": 820,
     },
     "olive-gold": {
-        "layout": "single-column",
         "bg": "#F6F5EC",
         "surface": "#FFFFFF",
         "tint": "#EFECE0",
@@ -73,7 +70,6 @@ THEME_PRESETS = {
         "max_width_px": 880,
     },
     "modern-slate": {
-        "layout": "sidebar-toc",
         "bg": "#FFFFFF",
         "surface": "#FFFFFF",
         "tint": "#F3F5F8",
@@ -88,7 +84,6 @@ THEME_PRESETS = {
         "max_width_px": 1120,
     },
     "daohefashion": {
-        "layout": "sidebar-toc",
         "bg": "#FDF9F3",
         "surface": "#FFFFFF",
         "tint": "#F5EBDD",
@@ -106,7 +101,6 @@ THEME_PRESETS = {
         },
     },
     "huaxia-cosmetic": {
-        "layout": "single-column",
         "bg": "#F6F5EC",
         "surface": "#FFFFFF",
         "tint": "#EFECE0",
@@ -125,6 +119,17 @@ THEME_PRESETS = {
         },
     },
 }
+
+
+def theme_preset(theme: str, layout: str = "") -> dict:
+    preset = dict(THEME_PRESETS[theme])
+    preset["layout"] = layout or "sidebar-toc"
+    if preset["layout"] == "single-column":
+        if preset["max_width_px"] > 960:
+            preset["max_width_px"] = 860
+    else:
+        preset["max_width_px"] = max(1120, preset["max_width_px"])
+    return preset
 
 
 def extract_links_from_kb(kb_path: Path, site_url: str) -> list[str]:
@@ -166,11 +171,15 @@ def main() -> int:
     parser.add_argument("--name", required=True, help="Display name (e.g. Acme Industrial)")
     parser.add_argument("--site-url", default="", help="Primary site URL (e.g. https://acme.example/)")
     parser.add_argument("--languages", default="zh", help="Comma-separated languages: zh, en, or zh,en")
+    parser.add_argument(
+        "--geo-audience", default="", choices=("", *GEO_AUDIENCES),
+        help="GEO 对象: c=C端, b=B端, b_primary_c_secondary=主B辅C, c_primary_b_secondary=主C辅B",
+    )
     parser.add_argument("--author-zh", default="", help="Default Chinese author/brand line")
     parser.add_argument("--author-en", default="", help="Default English author/brand line")
     parser.add_argument("--output-format", default="self_contained_html", choices=["self_contained_html"])
     parser.add_argument("--theme-preset", default="emerald-clean", choices=list(THEME_PRESETS.keys()))
-    parser.add_argument("--layout", default="", choices=["", "single-column", "sidebar-toc"], help="Optional layout override")
+    parser.add_argument("--layout", default="", choices=("", *LAYOUTS), help="Optional layout override")
     parser.add_argument("--kb", default="", help="Optional knowledge base .md path (copied into profiles/<id>/knowledge-base/ & auto-extracts links)")
     parser.add_argument("--keep-external-kb", action="store_true", help="Reference external --kb path directly instead of copying into project folder")
     parser.add_argument("--assets-dir", default="", help="Optional directory of vetted real photos to copy into profiles/<id>/assets/")
@@ -269,18 +278,13 @@ def main() -> int:
     if args.article_url_en.strip():
         article_url_tpl["en"] = args.article_url_en.strip()
 
-    preset = dict(THEME_PRESETS[args.theme_preset])
-    if args.layout:
-        preset["layout"] = args.layout
-        if args.layout == "sidebar-toc" and preset.get("max_width_px", 860) < 1040:
-            preset["max_width_px"] = 1120
-        elif args.layout == "single-column" and preset.get("max_width_px", 860) > 960:
-            preset["max_width_px"] = 860
+    preset = theme_preset(args.theme_preset, args.layout)
     profile_data = validate_profile({
         "id": pid,
         "name": args.name.strip(),
         "site_url": args.site_url.strip(),
         "languages": langs,
+        "geo_audience": args.geo_audience.strip(),
         "authors": {
             **({"zh": args.author_zh.strip() or args.name.strip()} if "zh" in langs else {}),
             **({"en": args.author_en.strip() or args.name.strip()} if "en" in langs else {}),

@@ -90,6 +90,7 @@ def inspect_site(directory: Path, loader) -> dict:
             else:
                 site.update(
                     profile="ok", languages=profile["languages"],
+                    geo_audience=profile.get("geo_audience", ""),
                     site_url=bool(profile["site_url"]),
                     kb=kb_status(directory, profile["default_kb"]),
                     verified_links=len(profile["verified_links"]),

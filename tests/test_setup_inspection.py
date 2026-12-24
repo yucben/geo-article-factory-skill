@@ -58,7 +58,7 @@ class SetupInspectionTests(unittest.TestCase):
 
     def test_workspace_override_multiple_sites_and_read_only_reruns(self):
         brand = self.profile("example-brand-cn", default_kb="knowledge-base/PRIVATE.md",
-                             languages=["en"], site_url="https://PRIVATE.example/")
+                             languages=["en"], site_url="https://PRIVATE.example/", geo_audience="b")
         (brand / "knowledge-base").mkdir()
         (brand / "knowledge-base/PRIVATE.md").write_text("PRIVATE", encoding="utf-8")
         self.profile("second", allow_any_links=True)
@@ -75,6 +75,7 @@ class SetupInspectionTests(unittest.TestCase):
         self.assertEqual(result["local_config"], "ok")
         first, second = result["sites"]
         self.assertEqual((first["id"], first["languages"]), ("example-brand-cn", ["en"]))
+        self.assertEqual(first["geo_audience"], "b")
         self.assertTrue(first["site_url"])
         self.assertEqual(first["kb"], "present")
         self.assertFalse(second["site_url"])

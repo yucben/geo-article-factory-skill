@@ -146,6 +146,25 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
                 self.assertIn(title, preview.read_text(encoding="utf-8"))
                 self.assertEqual(list(workspace.iterdir()), [preview])
 
+    def test_guided_setup_starts_the_four_stage_topic_sop_after_profile(self) -> None:
+        setup_text = SETUP_SKILL.joinpath("SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## 首轮 GEO 选题规划", setup_text)
+        self.assertIn("整理 100 个 GEO 关键短问题，然后停下来", setup_text)
+        self.assertIn("恰好 100 个短问题", setup_text)
+        self.assertIn("GEO 对象", setup_text)
+        self.assertIn("C端`、`B端`、`主B辅C`、`主C辅B", setup_text)
+        self.assertIn("按阶段收集信息", setup_text)
+        self.assertIn("评分得到 Top 20 后沉淀核心短问题词库", setup_text)
+        self.assertIn("100 个 GEO 标题和 `AI 引用定位 + 转化意图`", setup_text)
+        self.assertIn("最终给用户 20 条结果", setup_text)
+
+        planner_text = (SKILLS_ROOT / "geo-topic-planner" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("### First planning sprint", planner_text)
+        self.assertIn("exactly 100 grounded GEO short questions", planner_text)
+        self.assertIn("Do not score or turn them into titles", planner_text)
+        self.assertIn("ask which AI judges", planner_text)
+        self.assertIn("Top 20", planner_text)
+
     def test_ci_matrix_and_package_scripts_cross_os(self) -> None:
         ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         for runner in ("ubuntu-latest", "macos-latest", "windows-latest"):

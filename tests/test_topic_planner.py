@@ -91,6 +91,43 @@ def _setup_mock_workspace(ws: Path) -> Path:
 
 
 class GeoTopicPlannerTests(unittest.TestCase):
+    def test_sop_uses_top20_defaults_and_title_purpose_output(self) -> None:
+        import score_candidates as sc  # noqa: PLC0415
+
+        self.assertEqual(sc._title_purpose({
+            "ai_citation_angle": "工厂资质核验表",
+            "conversion_intent": "提交打样需求",
+        }), "AI 引用定位：工厂资质核验表；转化意图：提交打样需求")
+        report = sc._render_markdown_report({
+            "site_id": "demo-oem",
+            "market": "cn",
+            "mode": "ingest",
+            "ranking": {
+                "active_judges": ["doubao"],
+                "primary_judges": ["doubao"],
+                "score_spread": {"min": 88, "max": 88, "stdev": 0},
+                "selected_top_k": [{
+                    "id": "T001", "dimension": "D2", "title": "广州防脱洗发水 OEM 工厂怎么核验",
+                    "ai_citation_angle": "工厂资质核验表", "conversion_intent": "提交打样需求",
+                    "weighted_score": 88, "judge_scores": {"doubao": 88},
+                    "cannibalization": {"status": "new"}, "kb_grounding": {"matched_files": ["factory-kb.md"]},
+                    "alerts": [],
+                }],
+                "deduped_near_duplicates": [], "covered_excluded": [], "vetoed": [],
+                "dimension_coverage": {"counts": {}},
+            },
+        }, "titles")
+        self.assertIn("GEO 标题", report)
+        self.assertIn("AI 引用定位 + 转化意图", report)
+        self.assertIn("AI 引用定位：工厂资质核验表；转化意图：提交打样需求", report)
+
+        planner_text = (PLANNER_DIR / "scripts" / "score_candidates.py").read_text(encoding="utf-8")
+        bank_text = (PLANNER_DIR / "scripts" / "manage_topic_bank.py").read_text(encoding="utf-8")
+        export_text = (PLANNER_DIR / "scripts" / "export_batch_plan.py").read_text(encoding="utf-8")
+        self.assertIn("top_k = args.top_k if args.top_k > 0 else 20", planner_text)
+        self.assertIn('default=20, help="Max questions to promote (default 20)"', bank_text)
+        self.assertIn('default=20, help="Max number of articles to schedule (default 20)"', export_text)
+
     def test_dual_channel_cannibalization_and_mmr_dedup(self) -> None:
         existing = [
             {"slug": "local-vs-china-cosmetics-oem-manufacturing", "title": "本地还是中国化妆品OEM代工更划算", "en_title": "Local vs China Cosmetics OEM Manufacturing", "url": "https://demo-oem.example/guides/local-vs-china-cosmetics-oem-manufacturing/"},

@@ -4,9 +4,9 @@ description: >-
   Upstream GEO topic planning, commercial-intent funnel, persistent core question
   bank, monthly citation sampling sheet, and market-routed AI judge panel skill
   for geo-article-factory. Converts multi-source SEO keywords, buyer inquiries,
-  autocomplete suggestions, and private knowledge-base facts into ~100 GEO short
-  questions, filters Top 15 high-intent questions with anti-cannibalization and
-  adversarial veto checks, expands ~100 candidate titles, runs market-weighted
+  autocomplete suggestions, and private knowledge-base facts into 100 GEO short
+  questions, filters Top 20 high-intent questions with anti-cannibalization and
+  adversarial veto checks, expands 100 candidate titles, runs market-weighted
   judge scoring (Doubao primary for CN, GPT primary for global via OpenAI-compatible
   gateways or prompt-only/ingest fallback), and exports init_batch.py-ready
   batch-plan.json schedules.
@@ -22,17 +22,17 @@ compatibility: >-
 Turns raw site truth (`knowledge-base/` + live `sitemap-links.json`) and real buyer demand into a calibrated, anti-cannibalized monthly GEO publishing schedule that feeds directly into `geo-article-factory`'s `init_batch.py`.
 
 ```text
-Step 1: Multi-Source Seeds -> ~100 Natural GEO Short Questions (+ Cannibalization & KB Pre-Check)
+Step 1: Multi-Source Seeds -> 100 Natural GEO Short Questions (+ Cannibalization & KB Pre-Check)
    │
    ▼
-Step 2: Anchored Rubric + 3-Role Adversarial Veto + MMR Dedup -> Top 15 High-Intent Questions
+Step 2: Anchored Rubric + 3-Role Adversarial Veto + MMR Dedup -> Top 20 High-Intent Questions
    │
    ▼
 Step 3: Persist Core Question Bank & Monthly Sampling Sheet (with T0 / T+30d Citation Baseline)
    │
    ▼
-Step 4: Fission Top 15 -> ~100 Candidate Titles (AI Citation Angle + Conversion Intent)
-        -> Market-Routed AI Judge Panel (CN: Doubao primary | Global: GPT primary) -> Top N
+Step 4: Fission Top 20 -> 100 Candidate Titles (AI Citation Angle + Conversion Intent)
+        -> Market-Routed AI Judge Panel (CN: Doubao primary | Global: GPT primary) -> Top 20
    │
    ▼
 Step 5: Human Sign-Off -> Export Locked-Slug batch-plan.json -> geo-article-factory init_batch.py
@@ -51,9 +51,16 @@ Step 5: Human Sign-Off -> Export Locked-Slug batch-plan.json -> geo-article-fact
 
 Before finalizing a monthly plan, always confirm these preference decisions with the user (never guess silently):
 1. **Target GEO market** (`cn` Doubao-primary, `global` GPT-primary, or `bilingual` split) and any custom judge weight split.
-2. **Monthly article quota & publish cadence** (e.g., 15–20 posts/month on `weekdays`, `every-2-days`, `daily`, or `same-day` cluster).
-3. **Refresh policy**: whether already-covered live topics (`cannibalization.status == "covered"`) should be excluded (default) or explicitly included for refresh.
-4. **Human sign-off**: confirm the Top 15 core questions (Step 2/3) and approve/edit the final Top N monthly titles (Step 4/5) before initializing articles.
+2. **GEO object** (`C端`, `B端`, `主B辅C`, or `主C辅B`) if it was not already saved in the site profile.
+3. **Monthly article quota & publish cadence**. This SOP produces 20 approved titles per month. Confirm the cadence (`weekdays`, `every-2-days`, `daily`, or `same-day`).
+4. **Refresh policy**: whether already-covered live topics (`cannibalization.status == "covered"`) should be excluded (default) or explicitly included for refresh.
+5. **Human sign-off**: confirm the Top 20 core questions (Step 2/3) and approve/edit the final Top 20 monthly titles (Step 4/5) before initializing articles.
+
+### First planning sprint
+
+When a setup flow has a verified site profile, a bound knowledge base, and a confirmed language, follow the four-stage SOP below. The first stage must produce exactly 100 grounded GEO short questions and then stop for the user's review. Do not score or turn them into titles until the user approves the question set.
+
+For either scoring stage, ask the user which AI judges to use. If the user has no preference or no local gateway is configured, run `--mode prompt-only`, provide the generated prompts, and wait for the user to paste back the judge JSON replies. Do not silently choose a judge or present an unscored ranking as final.
 
 ---
 
@@ -73,7 +80,7 @@ Before finalizing a monthly plan, always confirm these preference decisions with
 
 ---
 
-## Step 1: Collect Multi-Source Seeds & Author ~100 Natural GEO Short Questions
+## Step 1: Collect Multi-Source Seeds & Author 100 Natural GEO Short Questions
 
 1. Gather and normalize seeds from raw sources (sales/RFQ inquiry logs, GSC query CSV, 5118/Aizhan/Ahrefs/Semrush CSV, optional free Baidu/Google Suggest autocomplete, and site KB headings):
    ```bash
@@ -86,7 +93,7 @@ Before finalizing a monthly plan, always confirm these preference decisions with
      [--autocomplete none|baidu|google|both] \
      --include-kb-headings
    ```
-2. Read `profiles/<site-id>/topic-bank/seeds-latest.json` plus the site's raw `knowledge-base/*.md` files. Expand/rewrite the seeds into **~100 natural-language GEO short questions** balanced across the **7 Dimensions (`D1` Solution · `D2` Standard · `D3` Category · `D4` Industry · `D5` Specific Product · `D6` Standard+Industry · `D7` Comprehensive)** (see [references/seven-dimensions.md](references/seven-dimensions.md)) and save as `questions-candidates.json`:
+2. Read `profiles/<site-id>/topic-bank/seeds-latest.json` plus the site's raw `knowledge-base/*.md` files. Expand/rewrite the seeds into **exactly 100 natural-language GEO short questions** balanced across the **7 Dimensions (`D1` Solution · `D2` Standard · `D3` Category · `D4` Industry · `D5` Specific Product · `D6` Standard+Industry · `D7` Comprehensive)** (see [references/seven-dimensions.md](references/seven-dimensions.md)) and save as `questions-candidates.json`. Also write a human-readable review view such as `questions-candidates.md`:
    ```json
    [
      {
@@ -105,7 +112,11 @@ Before finalizing a monthly plan, always confirm these preference decisions with
 
 ---
 
-## Step 2: Score ~100 GEO Short Questions → Top 15 High-Intent Core Questions
+3. **STOP for review.** Show the 100 questions, their dimensions, target audiences, and KB evidence anchors. Ask one question only: “这 100 个 GEO 短问题是否符合你的业务和客户提问方式？要修改哪些？” Wait for approval or edits before Step 2.
+
+## Step 2: Score 100 GEO Short Questions → Top 20 High-Intent Core Questions
+
+Before scoring, ask which AI judges the user wants to use. The choices may include Doubao, GPT, DeepSeek, Gemini, Claude, or another compatible judge. If the user does not choose, do not infer a preferred judge. Generate the `--mode prompt-only` prompts for the configured market panel, tell the user which AI should receive each prompt, and wait for the returned JSON reports.
 
 Run the anchored 4-dimension rubric + 3-role adversarial veto + MMR semantic deduplication (`--dup-cutoff 0.32` default):
 
@@ -114,7 +125,7 @@ Run the anchored 4-dimension rubric + 3-role adversarial veto + MMR semantic ded
 python3 <PLANNER_DIR>/scripts/score_candidates.py \
   --workspace . --site <site-id> --stage questions \
   --input questions-candidates.json --market <cn|global> \
-  --mode gateway --batch-size 20 --top-k 15 [--calibrate]
+  --mode gateway --batch-size 20 --top-k 20 [--calibrate]
 
 # Zero-API fallback (manual relay into Doubao / ChatGPT web chat):
 python3 <PLANNER_DIR>/scripts/score_candidates.py \
@@ -127,23 +138,23 @@ python3 <PLANNER_DIR>/scripts/score_candidates.py \
   --report doubao=doubao-reply.txt --report gpt=gpt-reply.txt
 ```
 
-Review `scored.md` (and `scored.csv` in Excel): inspect any `primary_low` / `primary_divergence` alerts, `missing_kb_binding` flags, and the `Adversarial Veto Audit Log`. Confirm the Top 15 with the user before Step 3.
+Review `scored.md` (and `scored.csv` in Excel): inspect any `primary_low` / `primary_divergence` alerts, `missing_kb_binding` flags, and the `Adversarial Veto Audit Log`. Present the resulting Top 20 with scores and reasons, then get the user's confirmation before Step 3. If safety filters leave fewer than 20, report the shortfall and keep the gap visible instead of filling it with unsupported questions.
 
 ---
 
-## Step 3: Persist Core Question Bank & Monthly Sampling Sheet (with T0 Baseline)
+## Step 3: Persist the Top 20 Core Question Bank & Monthly Sampling Sheet (with T0 Baseline)
 
-Promote the confirmed Top 15 into durable site assets under `profiles/<site-id>/topic-bank/`:
+Promote the confirmed Top 20 into durable site assets under `profiles/<site-id>/topic-bank/`:
 
 ```bash
 python3 <PLANNER_DIR>/scripts/manage_topic_bank.py promote \
   --workspace . --site <site-id> \
-  --scored <run-dir>/scored.json --month <YYYY-MM> --limit 15
+  --scored <run-dir>/scored.json --month <YYYY-MM> --limit 20
 ```
 
 This creates/updates both JSON, Markdown, and Excel-safe UTF-8 BOM CSV views:
 - `profiles/<site-id>/topic-bank/core-questions.{json,md,csv}` — cumulative bank with `active` / `covered` status (refresh anytime via `manage_topic_bank.py sync-coverage`).
-- `profiles/<site-id>/topic-bank/monthly-samples/<YYYY-MM>.{json,md,csv}` — Top 15 sampling sheet with `t0` (pre-publish) and `t30` (post-publish) engine mention/citation slots.
+- `profiles/<site-id>/topic-bank/monthly-samples/<YYYY-MM>.{json,md,csv}` — Top 20 sampling sheet with `t0` (pre-publish) and `t30` (post-publish) engine mention/citation slots.
 
 Record baseline (`t0`) or post-publish (`t30`) engine probes anytime to measure real citation lift:
 ```bash
@@ -153,21 +164,30 @@ python3 <PLANNER_DIR>/scripts/manage_topic_bank.py record-probe \
 
 ---
 
-## Step 4: Fission Top 15 → ~100 Candidate Titles (Across `D1`–`D7`) → Target-Engine Judge Panel
+## Step 4: Fission the Top 20 Core Questions → 100 Candidate Titles (Across `D1`–`D7`) → Target-Engine Judge Panel
 
-1. Expand the 15 confirmed core questions into **~100 concrete candidate article titles** (`titles-candidates.json`) covering all **7 Dimensions (`D1`–`D7`, see [references/seven-dimensions.md](references/seven-dimensions.md))**, each explicitly specifying:
+1. Expand the 20 confirmed core questions into **exactly 100 concrete candidate article titles** (`titles-candidates.json`) covering all **7 Dimensions (`D1`–`D7`, see [references/seven-dimensions.md](references/seven-dimensions.md))**. Each title must explicitly specify:
    - `id`, `dimension` (`D1`–`D7`), `source_question`, `title`, `en_title` (for bilingual sites), `slug` (optional locked ASCII slug),
    - `ai_citation_angle` (what exact extractable claim/table/evidence wins AI citation),
    - `conversion_intent` (exact next-step buyer action: quote, sample, trial, factory audit),
+   - `purpose` (the combined output line in the form `AI 引用定位 + 转化意图`),
    - `kb_files` (concrete file name(s) inside `knowledge-base/`).
-2. Run the market-routed judge panel (**CN**: Doubao primary; **Global**: GPT primary), optionally adding `--max-per-dimension 4` to enforce balanced 7-dimension representation:
+2. Show the 100 title candidates and their `purpose` fields. Ask which AI judges to use for this scoring stage. If there is no choice, generate the `--mode prompt-only` prompts and wait for pasted judge reports.
+3. Run the market-routed judge panel (**CN**: Doubao primary; **Global**: GPT primary), optionally adding `--max-per-dimension 4` to enforce balanced 7-dimension representation:
    ```bash
    python3 <PLANNER_DIR>/scripts/score_candidates.py \
      --workspace . --site <site-id> --stage titles \
      --input titles-candidates.json --market <cn|global> \
      --mode gateway --batch-size 20 --top-k 20 [--max-per-dimension 4]
    ```
-3. Present `scored.md` / `scored.csv` to the user to select/approve the final monthly publish list (e.g., 12–20 titles).
+4. Present exactly 20 scored results to the user for approval. If safety filters leave fewer than 20, report the shortfall and do not manufacture replacements. Each final result must be shown as:
+
+   ```text
+   GEO 标题：...
+   AI 引用定位 + 转化意图：...
+   ```
+
+   Do not call these titles locked or ready for publication until the user approves them.
 
 ---
 
@@ -179,7 +199,7 @@ Convert the approved titles into a locked-slug, zero-cannibalization publishing 
 python3 <PLANNER_DIR>/scripts/export_batch_plan.py \
   --workspace . --site <site-id> \
   --input <titles-run-dir>/scored.json \
-  --count <N> --start-date <YYYY-MM-DD> --cadence <weekdays|daily|every-2-days|same-day> \
+  --count 20 --start-date <YYYY-MM-DD> --cadence <weekdays|daily|every-2-days|same-day> \
   [--ids T001,T004,T009] [--require-kb] [--init-batch]
 ```
 

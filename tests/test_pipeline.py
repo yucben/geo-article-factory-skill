@@ -145,6 +145,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                     "--name", "Acme Cloud Observability",
                     "--site-url", "https://acme-cloud.example",
                     "--languages", "en",
+                    "--geo-audience", "b",
                     "--theme-preset", "emerald-clean",
                     "--kb", str(kb),
                 ],
@@ -153,6 +154,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             p_info = json.loads(p_init.stdout)
             self.assertEqual(p_info["profile_id"], "acme-saas")
             prof_data = json.loads(Path(p_info["profile_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(prof_data["geo_audience"], "b")
             self.assertIn("https://acme-cloud.example/docs/traces", prof_data["verified_links"])
             self.assertIn("https://acme-cloud.example/pricing", prof_data["verified_links"])
             self.assertNotIn("https://acme-cloud.example/logo.png", prof_data["verified_links"])
@@ -1764,6 +1766,9 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             # 6d. profile_loader.py & profile_loader.mjs reject invalid title_suffix / title_suffix_chars values
             import profile_loader as pl  # noqa: PLC0415
             base_valid = {"id": "val-test", "name": "Val Test", "languages": ["zh"]}
+            self.assertEqual(pl.validate_profile({**base_valid, "geo_audience": "b_primary_c_secondary"})["geo_audience"], "b_primary_c_secondary")
+            with self.assertRaises(ValueError):
+                pl.validate_profile({**base_valid, "geo_audience": "unknown"})
             for bad_cms in (
                 {"title_suffix_chars": None},
                 {"title_suffix_chars": "5.5"},
@@ -1785,6 +1790,18 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             self.assertNotEqual(mjs_bad.returncode, 0)
             self.assertIn("title_suffix_chars", mjs_bad.stderr)
+            bad_audience_path = ws / "bad-audience-profile.json"
+            bad_audience_path.write_text(json.dumps({**base_valid, "geo_audience": "unknown"}), encoding="utf-8")
+            mjs_bad_audience = subprocess.run(
+                [
+                    "node", "--input-type=module", "-e",
+                    f"import {{ resolveProfile }} from {json.dumps((SCRIPTS_DIR / 'profile_loader.mjs').as_uri())}; "
+                    f"resolveProfile({{}}, {json.dumps(str(en_art))}, {json.dumps(str(bad_audience_path))});",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(mjs_bad_audience.returncode, 0)
+            self.assertIn("geo_audience", mjs_bad_audience.stderr)
 
     def test_retro_lint_host_hygiene_compact_prompt_degraded_fail_closed_and_quota_breaker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

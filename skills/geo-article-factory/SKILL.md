@@ -43,8 +43,11 @@ If the user **already has a finished `.md` file + local images** and only wants 
 python3 <SKILL_DIR>/scripts/convert_md_to_html.py \
   --md <path/to/article.md> [--images-dir <path/to/images>] \
   [--theme emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic] \
+  [--layout adaptive|single-column|sidebar-toc] \
   [--site <site-id> --workspace .] [--date <YYYY-MM-DD>] [--out <output.html>]
 ```
+
+Standalone conversions default to a right-hand table of contents on wide screens. A saved site profile keeps its layout. To try full-width tables for one conversion, pass `--layout adaptive`. See [site profiles](references/site-profiles.md#article-layout) for the persistent setting and CMS sizing.
 
 Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` + `verify_html.py`). Built-in profiles `daohe` (`daohefashion.com`) and `huaxia` (`huaxia-cosmetic.com`) work out of the box via `--site daohe` / `--site huaxia`, or use `--theme daohefashion` / `--theme huaxia-cosmetic` for standalone visual styling with arbitrary links.
 
@@ -64,6 +67,7 @@ Then run:
 python3 <SKILL_DIR>/scripts/init_profile.py \
   --workspace . --id <site-id> --name "<Brand Name>" --site-url "<https://example.com/>" \
   --languages <zh|en|zh,en> --theme-preset <emerald-clean|warm-editorial|olive-gold|modern-slate|daohefashion|huaxia-cosmetic> \
+  [--layout adaptive|single-column|sidebar-toc] \
   --kb <path/to/kb.md> [--assets-dir <path/to/real-photos>] \
   [--article-url-zh "<https://example.com/zh/guides/{slug}/>"] \
   [--article-url-en "<https://example.com/guides/{slug}/>"] \
