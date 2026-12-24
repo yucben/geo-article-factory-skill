@@ -65,6 +65,17 @@ Many unified local/team gateways (such as LiteLLM, OneAPI, NewAPI, Magpie, or di
 - Set `"max_concurrency": 1` for rate-limited or slower reasoning upstreams (e.g., Doubao Pro / free tiers) so batches queue cleanly instead of timing out.
 - Set optional `"fallback_model": "<faster-model-id>"` on any judge entry to fall back automatically if the primary model times out.
 
+### Gateway response contract
+
+Gateway mode requires each Chat Completions response to contain the judge's JSON
+as text in `choices[0].message.content`. If a gateway returns HTTP 200 with
+`finish_reason=tool_calls`, an empty `message.content`, and `message.tool_calls`,
+the scorer stops with an actionable error and does not write `scored.json`.
+Configure the gateway route to disable tool calling for this judge, then retry.
+The scorer already omits `tools` from its request, so a separate `--no-tools`
+switch is unnecessary. If the route cannot provide plain text, use the
+`--mode prompt-only` and `--mode ingest` workflow instead.
+
 ## 3. Zero-API Fallback (`--mode prompt-only` + `--mode ingest`)
 
 When a teammate has no API key or gateway and only uses web/desktop Doubao or ChatGPT:

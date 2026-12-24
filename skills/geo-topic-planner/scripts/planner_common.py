@@ -765,6 +765,10 @@ class _SafeGatewayRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class GatewayResponseError(RuntimeError):
+    """A successful HTTP response that cannot satisfy the text-score contract."""
+
+
 def call_openai_compat(
     provider_cfg: Mapping[str, Any],
     system_prompt: str,
@@ -827,8 +831,19 @@ def call_openai_compat(
                                 parts.append(str(c.get("text") or ""))
                     text = "".join(parts)
             else:
-                text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                choice = (data.get("choices") or [{}])[0] or {}
+                message = choice.get("message") or {}
+                text = str(message.get("content") or "")
+                tool_calls = message.get("tool_calls") or []
+                if choice.get("finish_reason") == "tool_calls" and tool_calls and not text.strip():
+                    raise GatewayResponseError(
+                        f"Gateway returned finish_reason=tool_calls with empty message.content for {model}. "
+                        "This scorer requires plain JSON text. Disable tool calling/tools in the gateway, "
+                        "or rerun with --mode prompt-only and then --mode ingest."
+                    )
             return text, dt
+        except GatewayResponseError:
+            raise
         except urllib.error.HTTPError as exc:
             err_body = ""
             try:

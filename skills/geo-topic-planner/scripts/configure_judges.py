@@ -32,17 +32,51 @@ def _import_from_pi_models(pi_models_path: Path, provider_name: str) -> dict:
     base_url = str(prov.get("baseUrl") or prov.get("base_url") or "").strip().rstrip("/")
     models = prov.get("models") or []
 
-    def _pick(keywords: tuple[str, ...]) -> tuple[str, str] | None:
-        for m in models:
-            mid = str(m.get("id") or "")
-            mname = str(m.get("name") or "")
+    def _pick(
+        keywords: tuple[str, ...],
+        *,
+        priority_keywords: tuple[str, ...] = (),
+        exclude_keywords: tuple[str, ...] = (),
+    ) -> tuple[str, str] | None:
+        """Pick a model deterministically, preferring specific routes over aliases.
+
+        ``models.json`` ordering is not a stable signal.  In particular, gateway
+        routes such as ``doubao/deepseek-*`` contain ``doubao`` but are not
+        Doubao Seed models, so callers can explicitly exclude those routes.
+        """
+        matches: list[tuple[int, int, str, str]] = []
+        for index, m in enumerate(models):
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or "").strip()
+            if not mid:
+                continue
+            mname = str(m.get("name") or "").strip()
             hay = f"{mid} {mname}".lower()
-            if any(k in hay for k in keywords):
-                return mid, str(m.get("api") or default_api)
-        return None
+            if any(k.lower() in hay for k in exclude_keywords):
+                continue
+            if not any(k.lower() in hay for k in keywords):
+                continue
+            priority = len(priority_keywords)
+            for rank, keyword in enumerate(priority_keywords):
+                if keyword.lower() in hay:
+                    priority = rank
+                    break
+            matches.append((priority, index, mid, str(m.get("api") or default_api)))
+        if not matches:
+            return None
+        _, _, mid, api_type = min(matches)
+        return mid, api_type
 
     picked = {
-        "doubao": _pick(("doubao/seed", "seed-lite", "doubao-seed", "doubao")),
+        # Seed routes must win regardless of models.json order.  A route such as
+        # doubao/deepseek-v3 is deliberately excluded even though it contains
+        # the provider name.
+        "doubao": _pick(
+            ("doubao/seed", "seed-lite", "doubao-seed"),
+            priority_keywords=("doubao/seed", "seed-lite", "doubao-seed"),
+            exclude_keywords=("deepseek",),
+        ),
         "deepseek": _pick(("auto/deepseek", "deepseek-v4", "deepseek")),
         "gpt": _pick(("auto/gpt", "codex/gpt", "gpt-")),
         "minimax": _pick(("minimax",)),
@@ -157,6 +191,11 @@ def main() -> int:
         "status": "ok",
         "config_path": str(cfg_path),
         "judges_configured": sorted((updates.get("judge_providers") or {}).keys()),
+        "judge_models": {
+            alias: cfg.get("model")
+            for alias, cfg in (updates.get("judge_providers") or {}).items()
+            if isinstance(cfg, dict) and cfg.get("model")
+        },
         "market_panels": updates.get("market_panels") or {},
     }, ensure_ascii=False, indent=2))
     return 0

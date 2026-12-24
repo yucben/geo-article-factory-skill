@@ -50,6 +50,7 @@ from planner_common import (  # noqa: E402
     read_text_auto,
     write_csv_bom,
     write_json,
+    GatewayResponseError,
 )
 
 configure_utf8_stdio()
@@ -327,6 +328,11 @@ def _run_gateway_scoring(
                 missing = sorted(expected_ids - set(rows))
                 note = f"partial_missing:{','.join(missing)}" if missing else ""
                 return judge_name, batch_idx, rows, dt, note
+            except GatewayResponseError:
+                # This is a protocol mismatch, not a transient provider failure.
+                # Propagate it so gateway mode exits without writing a consumable
+                # all-unscored report or silently switching models.
+                raise
             except Exception as exc:  # noqa: BLE001
                 fb_model = str(prov.get("fallback_model") or "").strip()
                 if fb_model:
@@ -335,6 +341,11 @@ def _run_gateway_scoring(
                     try:
                         rows, dt = _invoke(prov_fb)
                         return judge_name, batch_idx, rows, dt, f"used_fallback:{fb_model}"
+                    except GatewayResponseError:
+                        # A fallback protocol mismatch is equally fatal. Do not
+                        # turn it into an empty batch that can produce a
+                        # consumable all-unscored report.
+                        raise
                     except Exception as fb_exc:  # noqa: BLE001
                         return judge_name, batch_idx, {}, 0.0, f"{exc}; fallback failed: {fb_exc}"
                 return judge_name, batch_idx, {}, 0.0, str(exc)
@@ -659,7 +670,11 @@ def main() -> int:
     gateway_meta: dict[str, Any] = {}
     calibration: dict[str, Any] | None = None
     if args.mode == "gateway":
-        per_judge, gateway_meta = _run_gateway_scoring(enriched, site_block, args.stage, panel, providers, args.batch_size)
+        try:
+            per_judge, gateway_meta = _run_gateway_scoring(enriched, site_block, args.stage, panel, providers, args.batch_size)
+        except GatewayResponseError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if args.calibrate:
             shuffled = list(enriched)
             random.Random(20261208).shuffle(shuffled)
