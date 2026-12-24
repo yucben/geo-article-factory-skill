@@ -192,6 +192,8 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         self.assertIn("`target_audience`、`kb_files`、`kb_evidence_anchor`", planner_text)
         self.assertIn("问题、目标和证据不能拼成一行长文案", planner_text)
         self.assertIn("头皮抗衰和普通头疗有什么区别", planner_text)
+        self.assertIn("立即进入 AI 评审团配置", planner_text)
+        self.assertIn("100 个短问题已确认，接下来配置 AI 评审团", planner_text)
         self.assertIn("Do not score or turn them into titles", planner_text)
         self.assertIn("ask which AI judges", planner_text)
         self.assertIn("Top 20", planner_text)
