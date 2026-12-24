@@ -6,12 +6,11 @@ import argparse
 import json
 import os
 from pathlib import Path, PureWindowsPath
-import shutil
 import stat
-import subprocess
 import sys
 
-DEFAULT_FACTORY = Path(__file__).resolve().parents[2] / "geo-article-factory"
+SETUP = Path(__file__).resolve().parents[1]
+DEFAULT_FACTORY = SETUP.parent / "geo-article-factory"
 
 
 def local_config(path: Path) -> str:
@@ -102,75 +101,56 @@ def inspect_site(directory: Path, loader) -> dict:
     return site
 
 
-def resolve_packages(node: str | None) -> tuple[bool, bool]:
-    # doctor.diagnose() requires packages, executing arbitrary workspace JS even offline.
-    # Resolve entry points only. Actual imports are checked later by the build.
-    if node:
-        probe = """
-        const paths = [process.cwd()];
-        const pkg = process.env.GEO_FACTORY_NODE_PKG;
-        if (pkg && require('fs').existsSync(pkg)) paths.push(require('path').dirname(pkg));
-        console.log(JSON.stringify(['sharp', 'markdown-it'].map(pkg => {
-          try { require.resolve(pkg, { paths }); return true; } catch { return false; }
-        })));
-        """
-        try:
-            result = subprocess.run([node, "-e", probe], timeout=10, capture_output=True)
-            if result.returncode == 0:
-                sharp, markdown_it = json.loads(result.stdout)
-                return bool(sharp), bool(markdown_it)
-        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-            pass
-    return False, False
-
-
 def inspect_factory(factory: Path, workspace: Path, report: dict):
     if not factory.exists():
         return None
     report["factory"] = "invalid"
     scripts = factory / "scripts"
-    required = (
-        "doctor.py", "profile_loader.py", "runtime_env.py", "version_check.py", "audit_helpers.py",
-        "init_profile.py", "convert_md_to_html.py", "verify_html.py", "build_html.mjs", "profile_loader.mjs",
-    )
-    if not (factory / "SKILL.md").is_file() or not (factory / "package.json").is_file():
+    # Import only the explicitly trusted installation, never a namesake from cwd.
+    if workspace == factory or not all((scripts / f).is_file() for f in (
+        "doctor.py", "profile_loader.py", "runtime_env.py", "version_check.py",
+    )):
         return None
-    if not all((scripts / f).is_file() for f in required):
-        return None
-    # Keep cwd out of executable discovery and disable Node preloads and disk caches.
-    os.chdir(factory)
-    for key in list(os.environ):
-        if key.startswith("NODE_"):
-            del os.environ[key]
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(scripts))
     try:
         import doctor
         import profile_loader
 
-        node = shutil.which("node")
-        if node and workspace in Path(node).resolve().parents:
-            node = None
-        version, _ = doctor.parse_node_version(node) if node else (None, "")
-        sharp, markdown_it = resolve_packages(node)
+        ready = doctor.probe_readiness(workspace, setup_dir=SETUP)
+        for key in ("ok", "installation_complete", "preview_ready", "skills", "missing_skills",
+                    "check_defensive_copy", "next_actions"):
+            report[key] = ready[key]
+        # Keep installation paths and host configuration out of the inventory.
+        report["copy_check"] = {k: v for k, v in ready["copy_check"].items() if k != "source"}
+        report["companions"] = {
+            "planner": ready["companion_planner_installed"],
+            "publisher": ready["companion_publisher_installed"],
+        }
+        node = ready["node"]
         home = Path.home()
         report["environment"] = {
-            "python_ok": sys.version_info >= (3, 9),
-            "node_ok": bool(version and version >= (18, 0, 0)),
-            "npm": bool(shutil.which("npm")),
-            "sharp": sharp,
-            "markdown_it": markdown_it,
+            "python_ok": ready["python"]["ok"],
+            "node_ok": node["ok_for_build"],
+            "npm": bool(node["npm_bin"]),
+            "sharp": node["sharp_found"],
+            "markdown_it": node["markdown_it_found"],
+            "sharp_ok": node["sharp_ok"],
+            "markdown_it_ok": node["markdown_it_ok"],
         }
         report["optional"] = {
-            "check_defensive_copy": bool(shutil.which("check-defensive-copy")),
             "review_tier": doctor._detect_review_tier(home)["recommended_tier"],
             "browser_drivers": doctor._detect_browser_drivers(home),
-            "ts_cms_hook": bool(version and version >= (22, 6, 0)),
+            "ts_cms_hook": node["ok_for_ts_cms_hook"],
         }
+        if not ready["skills"]["geo-article-factory"] and not ready["preview_ready"]:
+            return None
         report["builtin_sites"] = [site["id"] for site in profile_loader.list_profiles()]
-        report["factory"] = "ok"
+        if ready["skills"]["geo-article-factory"]:
+            report["factory"] = "ok"
         return profile_loader
-    except (ImportError, SyntaxError, OSError, AttributeError, KeyError, TypeError, ValueError):
+    except (ImportError, SyntaxError, OSError, AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+        report.update(ok=False, installation_complete=False, preview_ready=False)
         return None
 
 
@@ -183,6 +163,10 @@ def main() -> None:
     workspace = args.workspace.expanduser().resolve()
     factory = args.factory_dir.expanduser().resolve()
     report = {
+        "ok": False, "installation_complete": False, "preview_ready": False,
+        "skills": None, "missing_skills": ["geo-article-factory"],
+        "check_defensive_copy": False, "copy_check": None,
+        "next_actions": ["Install or repair geo-article-factory, or pass --factory-dir with its trusted directory."],
         "factory": "missing",
         "workspace": "missing", "local_config": "missing",
         "companions": {
@@ -215,7 +199,7 @@ def main() -> None:
             report["workspace"] = "invalid"
     except OSError:
         report["workspace"] = "invalid"
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

@@ -71,6 +71,7 @@ class BundlePlanTest(unittest.TestCase):
             state.update(state_extra)
         (adir / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for lang in build_langs:
+            (adir / f"draft.{lang}.md").write_text(f"# {slug}\n", encoding="utf-8")
             html = (html_by_lang or {}).get(
                 lang,
                 f"<!doctype html><html><head><title>{slug}-{lang}</title></head><body><h1>{slug}</h1></body></html>",

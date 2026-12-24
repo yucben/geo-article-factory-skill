@@ -1,5 +1,5 @@
 import { initPlannerModule } from './planner.js';
-import { initPublishModule } from './publish.js';
+import { initPublishModule, showExportWarnings } from './publish.js';
 
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
@@ -108,6 +108,7 @@ function phaseLabel(p) {
   return {
     initialized: '已初始化',
     awaiting_human_assets: '待配图',
+    pending_verification: '待重新验收',
     completed: '已验收就绪',
   }[p] || p;
 }
@@ -226,7 +227,7 @@ function renderSkillUpdateModal() {
   const body = $('#skillUpdateBody');
   if (!u || !body) return;
   const releaseHref = safeHttpsUrl(u.release_url);
-  const cliCmd = u.update_commands?.npx_skills || 'npx skills add yucben/geo-article-factory-skill';
+  const cliCmd = u.update_commands?.npx_skills || 'npx skills add yucben/geo-article-factory-skill\nnpx skills add yucben/anti-defensive-copy-skill';
   const agentPrompt = u.update_commands?.agent_prompt || '';
   const highlights = Array.isArray(u.highlights) ? u.highlights : [];
   body.innerHTML = [
@@ -242,10 +243,10 @@ function renderSkillUpdateModal() {
     highlights.length
       ? `<div><div class="eyebrow" style="margin-bottom:6px">本次更新要点</div><ul class="update-highlights">${highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>`
       : '',
-    `<p class="muted small">安全保证：以下升级方式仅更新 Skill 脚本与规范目录，不会覆盖或删除你工作区里的 <code>profiles/</code>、<code>articles/</code>、<code>knowledge-bases/</code> 与 <code>.geo-factory-local.json</code>。</p>`,
+    `<p class="muted small">升级前先核对本地修改。保留项目资料和私人配置，安装四个 GEO 技能和文案检查技能后重新自检。</p>`,
     `<div class="update-cmd-card">
       <div class="update-cmd-head">
-        <strong>方式一：命令行一键升级（Claude Code / Cursor / Codex / Antigravity）</strong>
+        <strong>用命令行依次更新两个仓库</strong>
         <button type="button" class="btn btn-quiet btn-xs" id="btnCopyUpdateCli">复制命令</button>
       </div>
       <pre class="update-cmd-code">${esc(cliCmd)}</pre>
@@ -267,13 +268,13 @@ function renderSkillUpdateModal() {
 async function loadHealth() {
   try {
     state.health = await api('/api/health');
-    const ok = state.health.node_available && state.health.sharp_ok && state.health.markdown_it_ok;
+    const ok = state.health.installation_complete;
     const txt = $('#envStatusText');
     const dot = $('#envStatusDot');
     if (txt) {
       txt.textContent = ok
         ? `${state.health.profiles_count} 站点 · ${state.health.articles_count} 篇`
-        : '环境缺失';
+        : state.health.preview_ready ? '可预览 · 待补装' : '环境待修复';
     }
     if (dot) dot.className = `status-dot ${ok ? 'dot-ok' : 'dot-warn'}`;
     renderUpdateBadge(state.health.update);
@@ -282,6 +283,7 @@ async function loadHealth() {
       scheduleUpdateRecheck();
     }
   } catch {
+    state.health = null;
     const txt = $('#envStatusText');
     const dot = $('#envStatusDot');
     if (txt) txt.textContent = '连接异常';
@@ -510,8 +512,21 @@ async function uploadKbFile(file, targetInputSel, targetSelectSel) {
   }
 }
 
-function renderEnvModal() {
-  const h = state.health || {};
+async function openEnvModal() {
+  await loadHealth();
+  const h = state.health;
+  if (!h) {
+    $('#modalEnv').hidden = true;
+    toast('暂时无法读取自检结果，请检查工作台连接。', true);
+    return;
+  }
+  const skills = h.skills || {};
+  const coreMissing = (h.missing_skills || []).filter(name => ['setup-geo-factory-skill', 'geo-article-factory'].includes(name));
+  const copyHint = h.check_defensive_copy_available
+    ? '正常和违规样稿均已实测。评审与正式导出会复查当前原稿。'
+    : skills['anti-defensive-copy']
+      ? '检查器运行失败。请恢复配套技能的 scripts/check_defensive_copy.py，再点环境自检。'
+      : '请从 github.com/yucben/anti-defensive-copy-skill 安装到主技能同级目录，再点环境自检。';
   const nodeBinOk = Boolean(h.node_available);
   const nodeOk = Boolean(nodeBinOk && h.sharp_ok && h.markdown_it_ok);
   const installTarget = h.skill_dir || h.workspace || '.';
@@ -524,9 +539,9 @@ function renderEnvModal() {
   let nodeHint = 'WebP 压缩、SVG 栅格化与 HTML 编译均已就绪';
   let nodeExtra = '';
   if (!nodeBinOk) {
-    nodeHint = '本机尚未安装 Node.js：请先访问 nodejs.org 安装 LTS 版本（Windows 可在终端运行 winget install OpenJS.NodeJS.LTS，macOS 运行 brew install node），装完重启工作台即可。';
+    nodeHint = '需要 Node.js 18 或更高版本。请从 nodejs.org 安装 LTS 版本并重启工作台。';
   } else if (!nodeOk) {
-    nodeHint = '本机已有 Node.js，只差安装 sharp 与 markdown-it 两个打包依赖：';
+    nodeHint = '请在主技能目录安装或修复 sharp 和 markdown-it。';
     nodeExtra = `
       <div class="env-cmd-box">
         <button type="button" class="btn btn-primary btn-sm" id="btnAutoInstallNode">一键自动安装</button>
@@ -559,12 +574,15 @@ function renderEnvModal() {
   $('#envDetailBody').innerHTML = [
     `<p class="mono-meta">工作区：${esc(h.workspace || '—')}</p>`,
     row('GEO Article Factory 版本', verOk, verHint, verExtra, verBadge),
-    row('Python 3', true, `当前版本 ${h.python_version || ''}`),
+    row('新手引导与文章生产', skills['setup-geo-factory-skill'] && skills['geo-article-factory'],
+      coreMissing.length ? `请修复 ${coreMissing.join('、')}。` : h.preview_ready ? '可查看本地样稿并整理项目资料。' : '请检查下方运行环境。'),
+    row('文案检查 · anti-defensive-copy（必装）', h.check_defensive_copy_available, copyHint, '',
+      h.check_defensive_copy_available ? '已通过' : skills['anti-defensive-copy'] ? '待修复' : '待补装'),
+    row('Python 3.9+', h.python_ok, `当前版本 ${h.python_version || ''}`),
     row('Node.js + sharp + markdown-it', nodeOk, nodeHint, nodeExtra),
     row('上游选题规划 Skill (geo-topic-planner)', Boolean(h.companion_planner_installed), '七大维度核心词库、市场路由多模型评审团与一键排期建篇'),
-    row('本机评审团配置 (.geo-factory-local.json)', Boolean(h.judge_panel_configured), '可接入 Magpie 或任意 OpenAI 兼容网关；未配置时可使用「仅导出 Prompt」零 API 模式'),
+    row('本机评审团配置（可选）', Boolean(h.judge_panel_configured), '未配置时可导出评审提示词，手动录入评分。', '', h.judge_panel_configured ? '已配置' : '手动评审'),
     row('下游发布 Skill (geo-cms-publisher)', Boolean(h.companion_publisher_installed), '锁定 slug 发版与线上回填复测'),
-    row('check-defensive-copy CLI（可选）', Boolean(h.check_defensive_copy_available), '防 AI 防御性检测命令；未装也不影响编辑与打包 HTML，需要时可安装 github.com/yucben/anti-defensive-copy-skill'),
   ].join('');
   const copyBtn = $('#btnCopyNodeCmd');
   if (copyBtn) copyBtn.addEventListener('click', () => copyText(installCmd, '已复制 Node 依赖安装命令'));
@@ -582,8 +600,7 @@ function renderEnvModal() {
       autoBtn.textContent = '正在安装（约 5–20 秒）…';
       try {
         await api('/api/env/install-node-deps', { method: 'POST', body: '{}' });
-        await loadHealth();
-        renderEnvModal();
+        await openEnvModal();
         toast('Node 依赖 sharp 与 markdown-it 安装成功！');
       } catch (e) {
         autoBtn.disabled = false;
@@ -804,12 +821,6 @@ function renderWorkspace() {
     siteBadge.style.color = '';
   }
 
-  const pBadge = $('#hdrPhaseBadge');
-  if (pBadge) {
-    const dotCls = st.phase === 'completed' ? 'dot-ok' : 'dot-warn';
-    pBadge.className = 'status-text';
-    pBadge.innerHTML = `<span class="status-dot ${dotCls}"></span>${esc(phaseLabel(st.phase))}`;
-  }
   $('#hdrDate').textContent = st.publish_date || '';
   $('#hdrTitle').textContent = st.titles?.zh || st.titles?.en || d.slug;
 
@@ -819,7 +830,6 @@ function renderWorkspace() {
   $('#dotStep2').className = `step-dot ${lastScore && lastScore.mean_score >= 80 ? 'ok' : lastScore ? 'warn' : ''}`;
   const missingSlots = (d.slots || []).filter((s) => !s.exists).length;
   $('#dotStep3').className = `step-dot ${d.slots?.length && missingSlots === 0 ? 'ok' : 'warn'}`;
-  $('#dotStep4').className = `step-dot ${d.dist?.verify?.all_passed ? 'ok' : ''}`;
 
   renderDraftStep();
   renderReviewStep();
@@ -973,12 +983,15 @@ async function saveMeta() {
   if (!d) return;
   const titles = { ...(d.state.titles || {}), [state.draftLang]: $('#inpMetaTitle').value.trim() };
   const publish_date = $('#inpMetaDate').value.trim();
+  const changes = { base_sha256: d.state_sha256, titles };
+  if (publish_date !== (d.state.publish_date || '')) changes.publish_date = publish_date;
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/meta`, {
       method: 'PUT',
-      body: JSON.stringify({ base_sha256: d.state_sha256, titles, publish_date }),
+      body: JSON.stringify(changes),
     });
     d.state = res.state;
+    d.dist.verify = res.verify;
     d.state_sha256 = res.state_sha256;
     d.revision = res.revision;
     renderWorkspace();
@@ -991,10 +1004,11 @@ async function saveMeta() {
 async function runCopyCheck() {
   const d = state.detail;
   if (!d) return;
+  if (state.dirtyDraft) return toast('请先保存当前正文再检查', true);
   const box = $('#copyGateBox');
   box.hidden = false;
   box.className = 'copy-gate-box';
-  box.textContent = '正在运行 check-defensive-copy…';
+  box.textContent = '正在检查已保存的正文…';
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/check-copy`, {
       method: 'POST',
@@ -1005,8 +1019,8 @@ async function runCopyCheck() {
       box.textContent = res.message;
       return;
     }
-    box.className = `copy-gate-box ${res.passed ? 'ok' : 'err'}`;
-    box.textContent = res.output || (res.passed ? '通过：0 ERROR' : '存在 ERROR');
+    box.className = `copy-gate-box ${!res.passed ? 'err' : res.warnings?.length ? 'warn' : 'ok'}`;
+    box.textContent = res.output || (res.passed ? '文案检查通过' : '文案检查未通过');
   } catch (e) {
     box.className = 'copy-gate-box err';
     box.textContent = e.message;
@@ -1014,7 +1028,14 @@ async function runCopyCheck() {
 }
 
 /* Step 2: Reviews */
+function showReviewWarnings(warnings = []) {
+  const box = $('#reviewWarnings');
+  box.hidden = !warnings.length;
+  box.textContent = warnings.join('\n');
+}
+
 function renderReviewStep() {
+  showReviewWarnings();
   const d = state.detail;
   renderLangSegs('#reviewLangToggle', state.reviewLang, (lang) => {
     state.reviewLang = lang;
@@ -1215,6 +1236,13 @@ async function saveManifest() {
 /* Step 4: Preview & Export */
 function renderPreviewStep() {
   const d = state.detail;
+  const pBadge = $('#hdrPhaseBadge');
+  if (pBadge) {
+    const dotCls = d.state.phase === 'completed' ? 'dot-ok' : 'dot-warn';
+    pBadge.className = 'status-text';
+    pBadge.innerHTML = `<span class="status-dot ${dotCls}"></span>${esc(phaseLabel(d.state.phase))}`;
+  }
+  $('#dotStep4').className = `step-dot ${d.dist?.verify?.completed ? 'ok' : ''}`;
   renderLangSegs('#previewLangToggle', state.previewLang, (lang) => {
     state.previewLang = lang;
     renderPreviewStep();
@@ -1226,7 +1254,9 @@ function renderPreviewStep() {
   const frame = $('#deviceFrame');
   frame.className = `device-frame ${state.viewport}`;
 
-  const ready = state.previewKind === 'dist' ? d.dist?.ready?.[state.previewLang] : d.preview?.ready?.[state.previewLang];
+  const ready = state.previewKind === 'dist'
+    ? d.dist?.verify?.completed && d.dist?.ready?.[state.previewLang]
+    : d.preview?.ready?.[state.previewLang];
   const iframe = $('#previewFrame');
   const empty = $('#previewEmpty');
 
@@ -1241,7 +1271,9 @@ function renderPreviewStep() {
   }
 
   const verify = d.dist?.verify;
-  const rep = verify?.reports?.find((r) => r.file.endsWith(`-${state.previewLang}.html`));
+  const rep = Array.isArray(verify?.reports)
+    ? verify.reports.find((r) => typeof r?.file === 'string' && r.file.endsWith(`-${state.previewLang}.html`))
+    : null;
   const summaryEl = $('#verifySummary');
   if (rep) {
     const cap = rep.max_bytes || 2 * 1024 * 1024;
@@ -1249,24 +1281,29 @@ function renderPreviewStep() {
     const pct = Math.min(100, Math.round((rep.bytes / cap) * 100));
     const fillCls = pct > 90 ? 'err' : pct > 75 ? 'warn' : '';
     summaryEl.innerHTML = `
-      <span class="badge ${rep.passed ? 'ok' : 'err'}">${rep.passed ? 'CMS 契约通过' : '验收未通过'}</span>
+      <span class="badge ${verify.completed ? 'ok' : rep.passed === true ? 'warn' : 'err'}">${verify.completed ? '正式验收通过' : rep.passed === true ? '待正式验收' : '验收未通过'}</span>
+      ${verify.reasons?.length ? `<span class="muted small">${esc(verify.reasons[0])}</span>` : ''}
       <span class="budget-meter">
         <span>${rep.mib} / ${capMib} MiB (${pct}%)</span>
         <span class="budget-track"><span class="budget-fill ${fillCls}" style="width:${pct}%"></span></span>
       </span>
       <span class="mono-meta">${rep.image_count} 图内嵌 · ${rep.anchor_count} 锚点 · ${rep.table_count} 表格</span>
-      ${rep.errors?.length ? `<span class="badge err">${esc(rep.errors[0])}</span>` : ''}`;
+      ${rep.errors?.length ? `<span class="badge err">${esc(rep.errors[0])}</span>` : ''}
+      ${Array.isArray(rep.warnings) && rep.warnings.length ? `<span class="muted small">${esc(rep.warnings.join(' · '))}</span>` : ''}`;
   } else {
     summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含 Base64 静态文件。';
   }
 
-  const distReady = Boolean(d.dist?.ready?.[state.previewLang]);
+  const distReady = Boolean(d.dist?.ready?.[state.previewLang] && verify?.completed && rep?.passed);
   $('#btnCopyHtml').disabled = !distReady;
   const dl = $('#btnDownloadHtml');
   dl.classList.toggle('disabled', !distReady);
   if (distReady) {
     dl.href = `/api/articles/${encodeURIComponent(d.slug)}/html?kind=dist&lang=${state.previewLang}&download=1`;
     dl.download = `${d.slug}-${state.previewLang}.html`;
+  } else {
+    dl.removeAttribute('href');
+    dl.removeAttribute('download');
   }
 }
 
@@ -1284,7 +1321,7 @@ async function runBuild(mode) {
     renderWorkspace();
     loadArticles(false);
     if (mode === 'dist') {
-      toast(res.verify?.all_passed ? '编译完成，CMS 契约全项通过' : '编译完成，但存在验收警告，请查看红标', !res.verify?.all_passed);
+      toast(res.verify?.completed ? '正式验收通过，可导出 HTML' : '正式验收未通过，请查看检查结果', !res.verify?.completed);
     } else {
       toast('预览编译完成');
     }
@@ -1319,8 +1356,10 @@ function articlesSignature(list) {
 
 function startRevisionPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
+  let checking = false;
   state.pollTimer = setInterval(async () => {
-    if (document.hidden) return;
+    if (document.hidden || checking) return;
+    checking = true;
     try {
       const data = await api('/api/articles');
       const fresh = data.articles || [];
@@ -1341,11 +1380,21 @@ function startRevisionPoll() {
       }
       if (state.activeSlug && state.detail) {
         const cur = fresh.find((a) => a.slug === state.activeSlug);
-        if (cur && cur.revision !== state.detail.revision) {
+        const detail = state.detail;
+        if (cur && cur.revision !== detail.revision) {
           $('#syncBanner').hidden = false;
+        } else if (cur && cur.verify_passed !== (detail.dist?.verify?.completed ?? null)) {
+          // The checker can change without an article edit. Leave unsaved text alone.
+          const updated = await api(`/api/articles/${encodeURIComponent(cur.slug)}`);
+          if (state.detail !== detail || updated.revision !== detail.revision) return;
+          detail.dist = updated.dist;
+          detail.state.phase = updated.state.phase;
+          renderPreviewStep();
         }
       }
-    } catch {}
+    } catch {} finally {
+      checking = false;
+    }
   }, 4000);
 }
 
@@ -1361,6 +1410,7 @@ async function exportHtmlFolder() {
       body: JSON.stringify({ site: state.siteFilter || 'all' }),
     });
     const shown = res.display_path || res.folder;
+    showExportWarnings($, res.warnings);
     toast(`已导出 ${res.count} 份正式 HTML → ${shown}`);
   } catch (e) {
     toast(e.message, true);
@@ -1386,7 +1436,7 @@ function getCommandItems() {
     { cat: '运维', label: '新建项目站点 Profile', run: () => $('#btnNewProfile')?.click() },
     { cat: '运维', label: '导入选题规划表 (.xlsx/.csv)', run: () => $('#btnImportBank')?.click() },
     { cat: '运维', label: '导出正式 HTML 文件夹', run: () => exportHtmlFolder() },
-    { cat: '运维', label: '本地运行环境自检', run: () => renderEnvModal() },
+    { cat: '运维', label: '本地运行环境自检', run: openEnvModal },
   ];
   for (const p of state.profiles) {
     cmds.push({
@@ -1448,9 +1498,9 @@ function openCmdPalette() {
 
 /* Wire Events */
 function bindEvents() {
-  $('#envStatusTrigger').addEventListener('click', renderEnvModal);
+  $('#envStatusTrigger').addEventListener('click', openEnvModal);
   $('#btnUpdateBadge')?.addEventListener('click', renderSkillUpdateModal);
-  $('#btnMenuEnv')?.addEventListener('click', () => { closeAllPopovers(); renderEnvModal(); });
+  $('#btnMenuEnv')?.addEventListener('click', () => { closeAllPopovers(); openEnvModal(); });
   $('#btnMenuNewArticle')?.addEventListener('click', () => { closeAllPopovers(); $('#btnNewArticle')?.click(); });
   $('#btnMenuImportBank')?.addEventListener('click', () => { closeAllPopovers(); $('#btnImportBank')?.click(); });
 
@@ -1605,6 +1655,7 @@ function bindEvents() {
         method: 'POST',
         body: JSON.stringify({ lang: state.reviewLang, round: Number($('#selManualRound').value) }),
       });
+      showReviewWarnings(res.warnings);
       await copyText(res.prompt, '已生成并复制本轮盲评 Prompt');
     } catch (e) { toast(e.message, true); }
   });
@@ -1631,6 +1682,7 @@ function bindEvents() {
       $('#txtRev1').value = '';
       $('#txtRev2').value = '';
       renderWorkspace();
+      showReviewWarnings(res.summary.warnings);
       toast(`计分完成：均分 ${res.summary.mean_score}（${res.summary.decision}）`);
     } catch (e) { toast(e.message, true); }
   });
@@ -1667,8 +1719,8 @@ function bindEvents() {
     const d = state.detail;
     if (!d) return;
     try {
-      const res = await fetch(`/api/articles/${encodeURIComponent(d.slug)}/html?kind=dist&lang=${state.previewLang}`);
-      if (!res.ok) throw new Error('尚未编译正式 HTML');
+      const res = await fetch(`/api/articles/${encodeURIComponent(d.slug)}/html?kind=dist&lang=${state.previewLang}&download=1`);
+      if (!res.ok) throw new Error((await res.json()).error || '请先完成正式验收');
       const html = await res.text();
       await copyText(html, `已复制 ${d.slug}-${state.previewLang}.html 完整源码`);
     } catch (e) { toast(e.message, true); }

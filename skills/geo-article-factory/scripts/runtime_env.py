@@ -56,13 +56,15 @@ def run_utf8(
     )
 
 
-def parse_node_version(node_bin: str | None = None) -> tuple[tuple[int, int, int] | None, str]:
+def parse_node_version(
+    node_bin: str | None = None, *, cwd: Path | None = None, env: Mapping[str, str] | None = None,
+) -> tuple[tuple[int, int, int] | None, str]:
     """Return ((major, minor, patch), raw_version_str) for Node.js, or (None, '')."""
     exe = node_bin or shutil.which("node")
     if not exe:
         return None, ""
     try:
-        proc = run_utf8([exe, "--version"], timeout=10)
+        proc = run_utf8([exe, "--version"], cwd=cwd, env=env, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None, ""
     if proc.returncode != 0:

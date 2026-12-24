@@ -21,8 +21,18 @@ jobs:
           - os: windows-latest
             python-version: "3.11"
     runs-on: ${{ matrix.os }}
+    env:
+      GEO_FACTORY_COPY_SKILL_DIR: ${{ github.workspace }}/.ci/anti-defensive-copy/skills/anti-defensive-copy
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install the required copy skill for the full production checks
+        uses: actions/checkout@v4
+        with:
+          repository: yucben/anti-defensive-copy-skill
+          ref: 0b2d4e70a8031a0222c6cbdbe6ea0b9db28191e9
+          path: .ci/anti-defensive-copy
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -114,15 +114,23 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
                 resolved = (f.parent / target.split("#")[0]).resolve()
                 self.assertTrue(resolved.exists(), f"Broken link {target!r} in {f}")
 
-        # Install prompts must point to installation-and-hosts.md and forbid symlinks
-        for pf in [
-            REPO_ROOT / "prompts" / "install-and-adapt-prompt-zh.txt",
-            REPO_ROOT / "prompts" / "install-and-adapt-prompt-en.txt",
-        ]:
-            ptxt = pf.read_text(encoding="utf-8")
-            self.assertIn("references/installation-and-hosts.md", ptxt)
-            self.assertIn("doctor.py", ptxt)
-            self.assertIn(f"skills/{SETUP_SKILL.name}", ptxt)
+    def test_install_and_upgrade_instructions_require_all_five_skills(self):
+        hosts = (GEO_SKILL / "references/installation-and-hosts.md").read_text(encoding="utf-8")
+        for lang, readme in (("zh", "README.md"), ("en", "README_EN.md")):
+            prompt = (REPO_ROOT / f"prompts/install-and-adapt-prompt-{lang}.txt").read_text(encoding="utf-8")
+            self.assertIn(prompt, (REPO_ROOT / readme).read_text(encoding="utf-8"))
+            self.assertIn(prompt, hosts)
+            for required in ("references/installation-and-hosts.md", "doctor.py", "installation_complete=true",
+                             "skills/setup-geo-factory-skill", "skills/geo-topic-planner", "skills/geo-article-factory",
+                             "skills/geo-cms-publisher", "skills/anti-defensive-copy", "yucben/anti-defensive-copy-skill"):
+                self.assertIn(required, prompt)
+            self.assertNotRegex(prompt.lower(), r"可选|optional")
+        upgrade = version_check._build_update_commands(version_check.DEFAULT_REPO, "2.4.0", "2.3.0")
+        for command in upgrade.values():
+            self.assertIn("yucben/anti-defensive-copy-skill", command)
+        self.assertIn("installation_complete=true", upgrade["agent_prompt"])
+        for old in ("2.3.0", "2.4.0", ""):
+            self.assertEqual(version_check._build_update_commands(version_check.DEFAULT_REPO, old, "2.4.0"), {})
 
     def test_guided_setup_samples_work_without_site_or_user_files(self) -> None:
         for lang in ("zh", "en"):

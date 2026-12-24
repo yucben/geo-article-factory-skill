@@ -6,7 +6,7 @@ Enforces final pre-production safety checks:
   - Locks unique ASCII slugs (preventing collisions with existing site slugs or within batch)
   - Verifies KB file bindings
   - Assigns staggered or same-day publish dates
-  - Optionally invokes sibling geo-article-factory/scripts/init_batch.py directly (--init-batch)
+  - Optionally invokes geo-article-factory/scripts/init_batch.py directly (--init-batch)
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from planner_common import (  # noqa: E402
     DEFAULT_CANNIBAL_BLOCK,
     DEFAULT_CANNIBAL_WARN,
-    SIBLING_FACTORY_DIR,
+    FACTORY_DIR,
     VALID_SLUG_RE,
     check_cannibalization,
     check_kb_grounding,
@@ -78,7 +78,7 @@ def main() -> int:
     parser.add_argument("--block-threshold", type=float, default=DEFAULT_CANNIBAL_BLOCK)
     parser.add_argument("--warn-threshold", type=float, default=DEFAULT_CANNIBAL_WARN)
     parser.add_argument("--out", default="", help="Output batch-plan.json path")
-    parser.add_argument("--init-batch", action="store_true", help="Immediately invoke sibling geo-article-factory/scripts/init_batch.py")
+    parser.add_argument("--init-batch", action="store_true", help="Immediately invoke geo-article-factory/scripts/init_batch.py")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
@@ -257,9 +257,9 @@ def main() -> int:
 
     init_result = None
     if args.init_batch:
-        init_script = SIBLING_FACTORY_DIR / "scripts" / "init_batch.py"
+        init_script = FACTORY_DIR / "scripts" / "init_batch.py"
         if not init_script.is_file():
-            print(f"ERROR: Sibling init_batch.py not found at {init_script}", file=sys.stderr)
+            print(f"ERROR: init_batch.py not found at {init_script}. Check GEO_FACTORY_SKILL_DIR.", file=sys.stderr)
             return 2
         proc = run_utf8([
             sys.executable,

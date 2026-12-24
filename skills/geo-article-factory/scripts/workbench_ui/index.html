@@ -13,7 +13,7 @@
     <header class="paper-topbar">
       <div class="topbar-left">
         <button type="button" class="brand-trigger" id="envStatusTrigger" title="查看本地运行环境自检">
-          <span class="status-dot dot-ok" id="envStatusDot"></span>
+          <span class="status-dot" id="envStatusDot"></span>
           <span class="brand-word">GEO</span>
           <span class="env-mini-text" id="envStatusText">检查中…</span>
         </button>
@@ -276,6 +276,7 @@
                   </div>
                 </div>
 
+                <div class="copy-gate-box warn" id="reviewWarnings" role="status" hidden></div>
                 <div class="manual-review-drawer" id="manualReviewDrawer" hidden>
                   <div class="drawer-inline-head">
                     <div>
@@ -822,6 +823,16 @@
         </label>
         <div id="bankTableWrap" class="bank-list" hidden></div>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalExportWarnings" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalExportWarningsTitle">
+      <div class="modal-head">
+        <h2 id="modalExportWarningsTitle">已导出，发布前请核对文案</h2>
+        <button type="button" class="icon-close" data-close-modal="modalExportWarnings" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body"><div class="copy-gate-box warn" id="exportWarnings"></div></div>
     </div>
   </div>
 
