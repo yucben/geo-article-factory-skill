@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_ROOT = REPO_ROOT / "skills"
@@ -23,6 +24,7 @@ SETUP_SKILL = SKILLS_ROOT / "setup-geo-factory-skill"
 SCRIPTS = GEO_SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import runtime_env  # noqa: E402
 from runtime_env import detached_popen_kwargs, parse_node_version  # noqa: E402
 import doctor  # noqa: E402
 import verify_html  # noqa: E402
@@ -388,6 +390,48 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         finally:
             doctor.run_utf8 = orig_run
             doctor.shutil.which = orig_npm_which
+
+    def test_windows_child_processes_hide_console_windows(self) -> None:
+        with patch.object(runtime_env.os, "name", "posix"):
+            self.assertEqual(runtime_env.windows_no_window_kwargs(), {})
+        with patch.object(runtime_env.os, "name", "nt"), patch.object(
+            runtime_env.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True
+        ):
+            self.assertEqual(runtime_env.windows_no_window_kwargs(), {"creationflags": 0x08000000})
+
+        run_py = (REPO_ROOT / "scripts" / "run_py.mjs").read_text(encoding="utf-8")
+        self.assertGreaterEqual(run_py.count("windowsHide: process.platform === 'win32'"), 2)
+
+    def test_production_subprocess_calls_have_console_guards(self) -> None:
+        guarded_files = [
+            GEO_SKILL / "scripts" / "runtime_env.py",
+            GEO_SKILL / "scripts" / "audit_helpers.py",
+            GEO_SKILL / "scripts" / "copy_check.py",
+            GEO_SKILL / "scripts" / "workbench.py",
+            GEO_SKILL / "scripts" / "workbench_planner.py",
+            SKILLS_ROOT / "geo-topic-planner" / "scripts" / "planner_common.py",
+        ]
+        calls = []
+        for path in guarded_files:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                owner = node.func.value
+                if not isinstance(owner, ast.Name) or owner.id != "subprocess":
+                    continue
+                if node.func.attr not in {"run", "Popen"}:
+                    continue
+                segment = ast.get_source_segment(source, node) or ""
+                calls.append((path, node.lineno, segment))
+        self.assertGreaterEqual(len(calls), 8)
+        for path, lineno, segment in calls:
+            self.assertRegex(
+                segment,
+                r"windows_no_window_kwargs|_windows_no_window_kwargs|detached_popen_kwargs",
+                f"Missing Windows console guard at {path}:{lineno}",
+            )
 
     def test_no_machine_local_paths_in_tracked_files(self) -> None:
         """Fail if any tracked file leaks developer-specific home paths."""

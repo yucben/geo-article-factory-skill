@@ -53,6 +53,7 @@ def run_utf8(
         errors="replace",
         timeout=timeout,
         check=check,
+        **windows_no_window_kwargs(),
     )
 
 
@@ -82,3 +83,10 @@ def detached_popen_kwargs() -> dict:
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
         return {"creationflags": flags, "close_fds": True}
     return {"start_new_session": True, "close_fds": True}
+
+
+def windows_no_window_kwargs() -> dict:
+    """Return subprocess kwargs that prevent a transient Windows console window."""
+    if os.name != "nt":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}

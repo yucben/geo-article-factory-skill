@@ -41,7 +41,7 @@ from copy_check import check_copy, probe_copy
 from doctor import find_companion
 from export_publish_bundle import _check_verified_and_fresh, article_profile_path, resolve_expected_url
 from profile_loader import list_profiles, load_profile
-from runtime_env import run_utf8, utf8_env
+from runtime_env import run_utf8, utf8_env, windows_no_window_kwargs
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
@@ -1448,6 +1448,7 @@ def run_cli_streaming(cmd: list[str], update_cb, timeout: int = 300) -> tuple[in
         encoding="utf-8",
         errors="replace",
         env=_factory_env(),
+        **windows_no_window_kwargs(),
     )
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
