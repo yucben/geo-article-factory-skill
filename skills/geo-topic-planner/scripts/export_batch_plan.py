@@ -87,6 +87,7 @@ def main() -> int:
     parser.add_argument("--warn-threshold", type=float, default=DEFAULT_CANNIBAL_WARN)
     parser.add_argument("--out", default="", help="Output batch-plan.json path")
     parser.add_argument("--init-batch", action="store_true", help="Immediately invoke geo-article-factory/scripts/init_batch.py")
+    parser.add_argument("--force", action="store_true", help="For weekly clusters, explicitly replace an existing plan or batch contract")
     parser.add_argument("--weekly-cluster", action="store_true", help="Require a fixed 5-article weekly cluster with one pillar and four children published on the same date")
     parser.add_argument("--cluster-link-strategy", choices=["hub_and_spoke", "dense_mesh"], default="", help="Weekly cluster link contract")
     args = parser.parse_args()
@@ -122,11 +123,47 @@ def main() -> int:
 
     if args.ids:
         wanted = [x.strip() for x in args.ids.split(",") if x.strip()]
+        if weekly_cluster and len(wanted) != len(set(wanted)):
+            print("ERROR: --weekly-cluster --ids cannot contain duplicate candidate IDs.", file=sys.stderr)
+            return 2
         by_id = {str(it.get("id") or ""): it for it in source_items}
         source_items = [by_id[w] for w in wanted if w in by_id]
         if weekly_cluster and len(source_items) != 5:
             print(f"ERROR: --weekly-cluster with --ids requires exactly 5 selected IDs, got {len(source_items)}.", file=sys.stderr)
             return 2
+
+    # Check weekly output and factory contract before running selection. This
+    # keeps a rerun from reaching a misleading "no eligible articles" result
+    # after the first export has already created its article workspaces.
+    batch_id = args.batch_id.strip() or (f"weekly-{args.start_date}" if weekly_cluster else f"plan-{args.start_date[:7]}")
+    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
+        print(f"ERROR: Invalid --batch-id '{batch_id}'. Use letters, digits, '.', '_', '-' only.", file=sys.stderr)
+        return 2
+    plans_dir = (Path(ctx["topic_bank_dir"]) / "plans").resolve()
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+    else:
+        out_path = (plans_dir / f"{batch_id}-batch-plan.json").resolve()
+        if out_path.parent != plans_dir:
+            print(f"ERROR: batch_id '{batch_id}' escapes plans directory.", file=sys.stderr)
+            return 2
+    if weekly_cluster:
+        existing_plan = out_path.exists()
+        contract_path = (Path(ctx["profile_dir"]) / "batches" / batch_id / "cluster-links.json").resolve()
+        existing_contract = contract_path.exists()
+        if (existing_plan or existing_contract) and not args.force:
+            conflicts = []
+            if existing_plan:
+                conflicts.append(f"plan {out_path}")
+            if existing_contract:
+                conflicts.append(f"batch contract {contract_path}")
+            print(
+                "ERROR: Weekly export would replace an existing "
+                + " and ".join(conflicts)
+                + ". Pass --force to replace it explicitly.",
+                file=sys.stderr,
+            )
+            return 1
 
     # Re-run deterministic cannibalization & KB grounding checks on final selection
     cann_list = check_cannibalization(
@@ -267,21 +304,9 @@ def main() -> int:
     for rec, pub_date in zip(accepted, dates):
         rec["date"] = pub_date
 
-    batch_id = args.batch_id.strip() or (f"weekly-{args.start_date}" if weekly_cluster else f"plan-{args.start_date[:7]}")
-    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
-        print(f"ERROR: Invalid --batch-id '{batch_id}'. Use letters, digits, '.', '_', '-' only.", file=sys.stderr)
-        return 2
     if weekly_cluster:
         for item in accepted:
             item["cluster_id"] = batch_id
-    plans_dir = (Path(ctx["topic_bank_dir"]) / "plans").resolve()
-    if args.out:
-        out_path = Path(args.out).expanduser().resolve()
-    else:
-        out_path = (plans_dir / f"{batch_id}-batch-plan.json").resolve()
-        if out_path.parent != plans_dir:
-            print(f"ERROR: batch_id '{batch_id}' escapes plans directory.", file=sys.stderr)
-            return 2
     plan_payload = {
         "batch_id": batch_id,
         "site_id": ctx["site_id"],
@@ -331,6 +356,7 @@ def main() -> int:
             "--spec", str(out_path),
             *( ["--weekly-cluster"] if weekly_cluster else [] ),
             *( ["--cluster-link-strategy", cluster_link_strategy] if weekly_cluster else [] ),
+            *( ["--force"] if weekly_cluster and args.force else [] ),
         ])
         if proc.returncode != 0:
             print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)

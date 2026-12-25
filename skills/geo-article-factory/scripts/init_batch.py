@@ -19,12 +19,13 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from init_article import validate_date  # noqa: E402
+from init_article import validate_date, validate_slug  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 
@@ -108,6 +109,9 @@ def main() -> int:
     if not items:
         print("ERROR: Batch spec contains no articles.", file=sys.stderr)
         return 2
+    if any(not isinstance(item, dict) for item in items):
+        print("ERROR: Every batch item must be a JSON object.", file=sys.stderr)
+        return 2
 
     def _first_value(item: dict, *keys: str) -> str:
         for key in keys:
@@ -147,20 +151,6 @@ def main() -> int:
         if incomplete:
             print(f"ERROR: Weekly cluster metadata incomplete for: {', '.join(incomplete)}.", file=sys.stderr)
             return 2
-    batch_id = args.batch_id.strip() or spec_batch_id or f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
-        print(f"ERROR: Invalid batch_id '{batch_id}'. Use a single safe name (letters, digits, '.', '_', '-').", file=sys.stderr)
-        return 2
-    if not weekly_cluster and not args.batch_id.strip() and not spec_batch_id:
-        default_batch_id = batch_id
-        profile_dir_for_id = Path(profile["_meta"]["profile_dir"])
-        if profile["_meta"]["scope"] == "builtin":
-            profile_dir_for_id = ws / "profiles" / profile["id"]
-        batches_dir_for_id = profile_dir_for_id / "batches"
-        suffix = 2
-        while (batches_dir_for_id / batch_id / "cluster-links.json").is_file():
-            batch_id = f"{default_batch_id}-{suffix}"
-            suffix += 1
     try:
         dates = [validate_date(str(it.get("date") or "")) for it in items]
     except ValueError as exc:
@@ -178,6 +168,28 @@ def main() -> int:
         print("ERROR: Weekly cluster requires link_mode=same_day_mesh.", file=sys.stderr)
         return 2
 
+    explicit_batch_id = args.batch_id.strip() or spec_batch_id
+    if explicit_batch_id:
+        batch_id = explicit_batch_id
+    elif weekly_cluster:
+        # Keep the factory's implicit weekly ID identical to export_batch_plan.py.
+        batch_id = f"weekly-{next(iter(unique_dates))}"
+    else:
+        batch_id = f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
+        print(f"ERROR: Invalid batch_id '{batch_id}'. Use a single safe name (letters, digits, '.', '_', '-').", file=sys.stderr)
+        return 2
+    if not weekly_cluster and not explicit_batch_id:
+        default_batch_id = batch_id
+        profile_dir_for_id = Path(profile["_meta"]["profile_dir"])
+        if profile["_meta"]["scope"] == "builtin":
+            profile_dir_for_id = ws / "profiles" / profile["id"]
+        batches_dir_for_id = profile_dir_for_id / "batches"
+        suffix = 2
+        while (batches_dir_for_id / batch_id / "cluster-links.json").is_file():
+            batch_id = f"{default_batch_id}-{suffix}"
+            suffix += 1
+
     # Build expected URLs per article
     article_records: list[dict] = []
     seen_slugs: set[str] = set()
@@ -186,6 +198,11 @@ def main() -> int:
         slug = str(it.get("slug") or "").strip().lower()
         if not slug or not pub_date or not str(it.get("title") or "").strip():
             print(f"ERROR: Each batch item requires 'slug', 'title', and 'date': {it}", file=sys.stderr)
+            return 2
+        try:
+            slug = validate_slug(slug)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 2
         if slug in seen_slugs:
             print(f"ERROR: Duplicate slug in batch spec: '{slug}'.", file=sys.stderr)
@@ -223,6 +240,37 @@ def main() -> int:
         for lang in langs:
             if any(not item["urls"].get(lang) for item in article_records):
                 parser.error(f"--strict-siblings requires article_url_template.{lang} before initialization")
+
+    # Complete the checks that init_article.py would perform for every item before
+    # creating any article or batch directory. This keeps a bad weekly spec
+    # transactional instead of leaving earlier article workspaces behind.
+    article_root = ws / "articles"
+    for rec in article_records:
+        kb_items = rec["kb"] or ([str(profile.get("default_kb"))] if profile.get("default_kb") else [])
+        if not kb_items:
+            print(f"ERROR: Article '{rec['slug']}' has no knowledge base. Add 'kb' or configure profile.default_kb.", file=sys.stderr)
+            return 2
+        missing_kb = [p for p in kb_items if not Path(p).expanduser().is_file()]
+        if missing_kb:
+            print(f"ERROR: Knowledge base file not found for '{rec['slug']}': {missing_kb[0]}", file=sys.stderr)
+            return 2
+        article_dir = article_root / rec["slug"]
+        if article_dir.exists() and not args.force:
+            print(f"ERROR: Article workspace already exists: {article_dir} (pass --force to reinitialize)", file=sys.stderr)
+            return 1
+
+    profile_dir = Path(profile["_meta"]["profile_dir"])
+    if profile["_meta"]["scope"] == "builtin":
+        profile_dir = ws / "profiles" / profile["id"]
+    batches_root = (profile_dir / "batches").resolve()
+    batch_dir = (batches_root / batch_id).resolve()
+    if batch_dir == batches_root or not batch_dir.is_relative_to(batches_root):
+        print(f"ERROR: batch_id '{batch_id}' escapes batches directory.", file=sys.stderr)
+        return 2
+    cluster_path = batch_dir / "cluster-links.json"
+    if cluster_path.exists() and not args.force:
+        print(f"ERROR: Batch '{batch_id}' already exists. Pass --force to replace its cluster contract.", file=sys.stderr)
+        return 1
 
     # Compute per-article allowed, recommended & forbidden sibling URLs
     allowed_by_slug: dict[str, dict[str, list[str]]] = {}
@@ -264,20 +312,10 @@ def main() -> int:
         if args.strict_siblings or weekly_cluster:
             required_by_slug[slug] = rec_lang
 
-    profile_dir = Path(profile["_meta"]["profile_dir"])
-    if profile["_meta"]["scope"] == "builtin":
-        profile_dir = ws / "profiles" / profile["id"]
-    batches_root = (profile_dir / "batches").resolve()
+    batches_root_existed = batches_root.exists()
+    batch_dir_existed = batch_dir.exists()
     batches_root.mkdir(parents=True, exist_ok=True)
-    batch_dir = (batches_root / batch_id).resolve()
-    if batch_dir == batches_root or not batch_dir.is_relative_to(batches_root):
-        print(f"ERROR: batch_id '{batch_id}' escapes batches directory.", file=sys.stderr)
-        return 2
     batch_dir.mkdir(parents=True, exist_ok=True)
-    cluster_path = batch_dir / "cluster-links.json"
-    if cluster_path.exists() and not args.force:
-        print(f"ERROR: Batch '{batch_id}' already exists. Pass --force to replace its cluster contract.", file=sys.stderr)
-        return 1
     staged_cluster_path = batch_dir / "cluster-links.json.tmp"
     staged_cluster_path.unlink(missing_ok=True)
     cluster_data = {
@@ -300,7 +338,25 @@ def main() -> int:
     staged_cluster_path.write_text(json.dumps(cluster_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     initialized: list[dict] = []
+    created_article_dirs: list[Path] = []
+
+    def _cleanup_failed_initialization() -> None:
+        staged_cluster_path.unlink(missing_ok=True)
+        for path in reversed(created_article_dirs):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+        if not batch_dir_existed and batch_dir.is_dir() and not cluster_path.exists():
+            shutil.rmtree(batch_dir, ignore_errors=True)
+        if not batches_root_existed and batches_root.is_dir():
+            try:
+                batches_root.rmdir()
+            except OSError:
+                pass
+
     for rec in article_records:
+        expected_article_dir = article_root / rec["slug"]
+        if not expected_article_dir.exists():
+            created_article_dirs.append(expected_article_dir)
         cmd = [
             sys.executable,
             str(SCRIPTS_DIR / "init_article.py"),
@@ -320,7 +376,7 @@ def main() -> int:
             cmd.append("--force")
         proc = run_utf8(cmd)
         if proc.returncode != 0:
-            staged_cluster_path.unlink(missing_ok=True)
+            _cleanup_failed_initialization()
             print(f"ERROR initializing '{rec['slug']}': {proc.stderr.strip() or proc.stdout.strip()}", file=sys.stderr)
             return proc.returncode
         art_dir = Path(json.loads(proc.stdout)["article_dir"])

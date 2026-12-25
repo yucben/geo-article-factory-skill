@@ -437,6 +437,45 @@ class GeoTopicPlannerTests(unittest.TestCase):
                     ["https://demo-oem.example/zh/guides/weekly-oem-cluster-1/"],
                 )
 
+            # Weekly explicit IDs must be unique, and rerunning an existing weekly
+            # export cannot overwrite its plan or contract without --force.
+            duplicate_ids = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-21", "--cadence", "same-day",
+                    "--ids", "T001,T001,T002,T003,T004",
+                ],
+                cwd=ws,
+            )
+            self.assertNotEqual(duplicate_ids.returncode, 0)
+            self.assertIn("duplicate candidate IDs", duplicate_ids.stderr)
+
+            plan_before = Path(output["out_json"]).read_bytes()
+            overwrite = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-21", "--cadence", "same-day",
+                    "--cluster-link-strategy", "hub_and_spoke", "--require-kb", "--init-batch",
+                ],
+                cwd=ws,
+            )
+            self.assertNotEqual(overwrite.returncode, 0)
+            self.assertIn("Pass --force", overwrite.stderr)
+            self.assertEqual(Path(output["out_json"]).read_bytes(), plan_before)
+
+            forced = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-21", "--cadence", "same-day",
+                    "--cluster-link-strategy", "hub_and_spoke", "--require-kb", "--init-batch", "--allow-refresh", "--force",
+                ],
+                cwd=ws,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+
     def test_cross_vendor_review_security_and_edge_regressions(self) -> None:
         """Regression suite for all P1/P2 findings from independent cross-vendor code review."""
         # P2 #14: slugify_ascii enforces downstream >=2 char slug length

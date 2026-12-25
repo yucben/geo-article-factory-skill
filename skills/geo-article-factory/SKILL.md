@@ -114,6 +114,10 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO ob
    link to every child and each child to link back to the pillar. Child-to-child
    links are optional contextual links. `dense_mesh` can be selected when every
    same-day sibling link is intentional.
+   When a weekly spec omits `batch_id`, the factory derives `weekly-YYYY-MM-DD`
+   from the shared publish date. It validates all five slugs, required metadata,
+   KB paths, and existing article workspaces before creating any article
+   directory.
    - `same_day_mesh` allows same-day links. For sequential publication, link to earlier entries in the input list. With `--strict-siblings`, earlier links are required and forward links are blocked. Resolve cycles before export.
    - `staggered_dag` (auto-selected when dates span multiple days): only links to live site pages and earlier-dated articles—blocks accidental links to future unpublished posts. Sibling links are optional contextual recommendations; weave site product/capability/FAQ/older-guide URLs freely.
 2. **Verbatim Fact-Sheet Protocol**: Read the **positive fact sections** of the KB and populate `articles/<slug>/fact-sheet.md` by **quoting figures, certifications, capacity vs. output wording, regulatory scopes, and URLs verbatim** from the source KB. Preserve every scope qualifier (e.g., "factory-side technical files", "annual capacity", "key stages", "most destination markets")—never compress or paraphrase away boundaries.

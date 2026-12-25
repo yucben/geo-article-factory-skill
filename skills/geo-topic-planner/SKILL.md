@@ -241,6 +241,11 @@ python3 <PLANNER_DIR>/scripts/export_batch_plan.py \
   --cluster-link-strategy hub_and_spoke --require-kb --init-batch
 ```
 
+Weekly exports refuse to replace an existing `batch-plan.json` or
+`cluster-links.json` contract. Use `--force` only when intentionally replacing
+both the plan and, with `--init-batch`, the factory contract. A weekly `--ids`
+list must contain five distinct candidate IDs.
+
 The resulting contract requires the pillar to link to all four children and
 each child to link back to the pillar. Child-to-child links remain optional
 contextual links. Use `--cluster-link-strategy dense_mesh` only when every
