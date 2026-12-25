@@ -628,7 +628,10 @@ def check_kb_grounding(
     # Fallback: match candidate text + anchor against KB headings/snippets
     q_text = " ".join(
         str(candidate.get(k) or "")
-        for k in ("question", "title", "en_title", "kb_evidence_anchor", "seed_keyword")
+        for k in (
+            "question", "main_question", "source_question", "title", "en_title",
+            "kb_evidence_anchor", "kb_evidence", "seed_keyword",
+        )
     )
     q_zh = _tokenize_zh(q_text)
     q_en = _tokenize_en(q_text)

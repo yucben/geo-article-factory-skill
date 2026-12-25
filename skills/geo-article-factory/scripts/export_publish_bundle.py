@@ -199,20 +199,30 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
         for _, _, item in items:
             register(site, slug, item["lang"], item["expected_url"])
         cluster = states[site, slug].get("cluster_links_path")
-        if cluster and cluster not in seen_clusters:
-            seen_clusters.add(cluster)
+        if cluster:
             path = workspace / cluster
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 if data.get("site_id", site) != site:
                     raise ValueError(f"Wrong site in batch for {slug}")
-                if data.get("strict_siblings") and len(data.get("articles", [])) > 1:
-                    for peer in data["articles"]:
-                        if not all((peer.get("urls") or {}).get(row["lang"]) for _, _, row in items):
-                            raise ValueError(f"Missing strict batch URL for {peer['slug']}. Reconcile the batch links.")
-                for sibling in data.get("articles", []):
-                    for lang, url in sibling.get("urls", {}).items():
-                        register(site, sibling["slug"], lang, url)
+                if data.get("cluster_type") == "weekly-5":
+                    current_langs = states[site, slug].get("languages") or profiles[(site, article_profile_path(states[site, slug]))]["languages"]
+                    stale = [
+                        peer.get("slug")
+                        for peer in data.get("articles", [])
+                        if any(not (peer.get("urls") or {}).get(lang) for lang in current_langs)
+                    ]
+                    if stale:
+                        raise ValueError(f"STALE_WEEKLY_CLUSTER_LANGUAGE: {slug} requires URL entries for {current_langs}; missing in {stale}")
+                if cluster not in seen_clusters:
+                    seen_clusters.add(cluster)
+                    if data.get("strict_siblings") and len(data.get("articles", [])) > 1:
+                        for peer in data["articles"]:
+                            if not all((peer.get("urls") or {}).get(row["lang"]) for _, _, row in items):
+                                raise ValueError(f"Missing strict batch URL for {peer['slug']}. Reconcile the batch links.")
+                    for sibling in data.get("articles", []):
+                        for lang, url in sibling.get("urls", {}).items():
+                            register(site, sibling["slug"], lang, url)
 
     graph = TopologicalSorter()
     for source, items in groups.items():
@@ -251,6 +261,17 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
                     raise ValueError(f"MISSING_LINK_TARGET: {slug} ({lang}) links to unavailable {href}")
                 elif dates[dest] > dates[source]:
                     raise ValueError(f"DEPENDENCY_DATE_CONFLICT: {slug} links to later article {target}")
+                elif (
+                    dates[source]
+                    and dates[dest] == dates[source]
+                    and states[source].get("cluster_type") == "weekly-5"
+                    and states[dest].get("cluster_type") == "weekly-5"
+                    and states[source].get("cluster_id")
+                    and states[source].get("cluster_id") == states[dest].get("cluster_id")
+                ):
+                    # A declared weekly cluster is one same-day publication group. Its
+                    # mutual editorial links do not create upload ordering dependencies.
+                    continue
                 else:
                     graph.add(source, dest)
     try:
@@ -261,8 +282,13 @@ def _order_groups(workspace: Path, groups: dict, states: dict, profiles: dict) -
     ordered = []
     while graph.is_active():
         for group in graph.get_ready():
-            heapq.heappush(ready, (dates[group], group))
-        _, group = heapq.heappop(ready)
+            group_state = states.get(group, {})
+            role_rank = 0 if (
+                group_state.get("cluster_type") == "weekly-5"
+                and group_state.get("cluster_role") == "pillar"
+            ) else 1
+            heapq.heappush(ready, (dates[group], role_rank, group))
+        _, _, group = heapq.heappop(ready)
         ordered.extend(groups[group])
         graph.done(group)
     return ordered

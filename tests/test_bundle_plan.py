@@ -227,6 +227,44 @@ class BundlePlanTest(unittest.TestCase):
             result2 = epb.export_bundle(ws, ws / "out-rec", slug_filter={"source"}, allow_unverified=True)
             self.assertEqual(result2["count"], 1)
 
+    def test_weekly_cluster_mutual_links_share_same_day_publish_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            self._make_profile(ws, ["zh"])
+            cluster_path = ws / "weekly-cluster.json"
+            slugs = ["weekly-pillar", "weekly-child-1", "weekly-child-2", "weekly-child-3", "weekly-child-4"]
+            urls = {slug: f"https://bundleco.example/zh/guides/{slug}/" for slug in slugs}
+            required = {
+                "weekly-pillar": {"zh": [urls[slug] for slug in slugs[1:]]},
+                **{slug: {"zh": [urls["weekly-pillar"]]} for slug in slugs[1:]},
+            }
+            cluster_path.write_text(json.dumps({
+                "batch_id": "weekly-2026-12-22",
+                "site_id": self.site,
+                "cluster_type": "weekly-5",
+                "cluster_link_strategy": "hub_and_spoke",
+                "link_mode": "same_day_mesh",
+                "required_by_slug": required,
+                "articles": [{"slug": slug, "date": "2026-12-22", "urls": {"zh": urls[slug]}} for slug in slugs],
+            }, ensure_ascii=False), encoding="utf-8")
+            for index, slug in enumerate(slugs):
+                role = "pillar" if index == 0 else "child"
+                targets = slugs[1:] if role == "pillar" else ["weekly-pillar"]
+                links = " ".join(f'<a href="{urls[target]}">{target}</a>' for target in targets)
+                self._make_article(
+                    ws, slug, "2026-12-22", ["zh"],
+                    html_by_lang={"zh": f"<html><body><h1>{slug}</h1>{links}</body></html>"},
+                    state_extra={
+                        "cluster_links_path": str(cluster_path),
+                        "cluster_type": "weekly-5",
+                        "cluster_id": "weekly-2026-12-22",
+                        "cluster_role": role,
+                    },
+                )
+            result = epb.export_bundle(ws, ws / "out", slug_filter=set(slugs), allow_unverified=True)
+            self.assertEqual(result["count"], 5)
+            self.assertEqual([group["slug"] for group in result["publish_groups"]], slugs)
+
     def test_cross_batch_target_and_stale_cluster_language(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)

@@ -386,6 +386,57 @@ class GeoTopicPlannerTests(unittest.TestCase):
             self.assertIn("guangzhou-anti-hair-loss-oem-verification", matched_slugs)
             self.assertIn("low-moq-1000-skincare-oem-packaging", matched_slugs)
 
+    def test_weekly_five_cluster_export_and_factory_handoff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            _setup_mock_workspace(ws)
+            titles = []
+            for index in range(5):
+                role = "pillar" if index == 0 else "child"
+                titles.append({
+                    "id": f"T{index + 1:03d}",
+                    "slug": f"weekly-oem-cluster-{index + 1}",
+                    "title": f"防脱洗护集群文章 {index + 1}",
+                    "cluster_role": role,
+                    "main_question": f"防脱洗护主题问题 {index + 1}？",
+                    "ai_citation_angle": f"可引用的证据表 {index + 1}",
+                    "conversion_intent": "提交打样需求",
+                    "kb_evidence": "ISO 22716 / GMPC 与打样周期",
+                    "exclusion_boundary": f"不覆盖集群文章 {index + 1} 之外的细分问题",
+                    "kb_files": ["factory-kb.md"],
+                    "weighted_score": 90 - index,
+                })
+            input_path = ws / "weekly-titles.json"
+            input_path.write_text(json.dumps(titles, ensure_ascii=False), encoding="utf-8")
+            proc = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-21", "--cadence", "same-day",
+                    "--cluster-link-strategy", "hub_and_spoke", "--require-kb", "--init-batch",
+                ],
+                cwd=ws,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            output = json.loads(proc.stdout)
+            self.assertEqual(output["scheduled_count"], 5)
+            self.assertEqual(output["init_batch_result"]["link_mode"], "same_day_mesh")
+            plan = json.loads(Path(output["out_json"]).read_text(encoding="utf-8"))
+            self.assertEqual(plan["batch_id"], "weekly-2026-12-21")
+            self.assertEqual(plan["cluster_type"], "weekly-5")
+            self.assertEqual(plan["cluster_link_strategy"], "hub_and_spoke")
+            self.assertEqual({item["date"] for item in plan["articles"]}, {"2026-12-21"})
+            self.assertEqual(sum(item["cluster_role"] == "pillar" for item in plan["articles"]), 1)
+            self.assertEqual(sum(item["cluster_role"] == "child" for item in plan["articles"]), 4)
+            cluster_path = Path(output["init_batch_result"]["cluster_links_path"])
+            cluster = json.loads(cluster_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(cluster["required_by_slug"]["weekly-oem-cluster-1"]["zh"]), 4)
+            for index in range(2, 6):
+                self.assertEqual(
+                    cluster["required_by_slug"][f"weekly-oem-cluster-{index}"]["zh"],
+                    ["https://demo-oem.example/zh/guides/weekly-oem-cluster-1/"],
+                )
+
     def test_cross_vendor_review_security_and_edge_regressions(self) -> None:
         """Regression suite for all P1/P2 findings from independent cross-vendor code review."""
         # P2 #14: slugify_ascii enforces downstream >=2 char slug length

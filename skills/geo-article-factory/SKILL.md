@@ -107,6 +107,13 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO ob
    python3 <SKILL_DIR>/scripts/init_batch.py \
      --workspace . --site <site-id> --spec <batch.json> [--link-mode auto|same_day_mesh|staggered_dag]
    ```
+   For a weekly five-article cluster, the batch spec can declare `cluster_type: "weekly-5"`,
+   exactly one `cluster_role: "pillar"`, and four `cluster_role: "child"` items. The
+   planner's `--weekly-cluster --cadence same-day` export creates this contract
+   automatically. The default `hub_and_spoke` link strategy requires the pillar to
+   link to every child and each child to link back to the pillar. Child-to-child
+   links are optional contextual links. `dense_mesh` can be selected when every
+   same-day sibling link is intentional.
    - `same_day_mesh` allows same-day links. For sequential publication, link to earlier entries in the input list. With `--strict-siblings`, earlier links are required and forward links are blocked. Resolve cycles before export.
    - `staggered_dag` (auto-selected when dates span multiple days): only links to live site pages and earlier-dated articles—blocks accidental links to future unpublished posts. Sibling links are optional contextual recommendations; weave site product/capability/FAQ/older-guide URLs freely.
 2. **Verbatim Fact-Sheet Protocol**: Read the **positive fact sections** of the KB and populate `articles/<slug>/fact-sheet.md` by **quoting figures, certifications, capacity vs. output wording, regulatory scopes, and URLs verbatim** from the source KB. Preserve every scope qualifier (e.g., "factory-side technical files", "annual capacity", "key stages", "most destination markets")—never compress or paraphrase away boundaries.

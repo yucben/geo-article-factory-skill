@@ -758,6 +758,87 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertEqual(manifest["articles"][0]["slug"], "mesh-a")
             self.assertEqual(manifest["articles"][0]["expected_url"], "https://batchco.example/zh/guides/mesh-a/")
 
+    def test_weekly_five_cluster_requires_pillar_child_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# Weekly cluster KB\nVerified factory facts.\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws), "--id", "weeklyco", "--name", "WeeklyCo",
+                    "--site-url", "https://weeklyco.example/", "--languages", "zh", "--geo-audience", "b",
+                    "--kb", str(kb), "--article-url-zh", "https://weeklyco.example/zh/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            articles = []
+            for index in range(5):
+                role = "pillar" if index == 0 else "child"
+                articles.append({
+                    "slug": f"weekly-{index + 1}",
+                    "title": f"每周主题集群文章 {index + 1}",
+                    "date": "2026-12-20",
+                    "purpose": "AI citation + qualified inquiry",
+                    "kb": str(kb),
+                    "cluster_role": role,
+                    "main_question": f"每周主题问题 {index + 1}？",
+                    "ai_citation_angle": f"可抽取的基准结论 {index + 1}",
+                    "conversion_intent": "提交咨询需求",
+                    "kb_evidence": "Verified factory facts",
+                    "exclusion_boundary": f"不重复覆盖文章 {index + 1} 以外的细分问题",
+                })
+            spec = ws / "weekly.json"
+            spec.write_text(json.dumps({
+                "batch_id": "weekly-2026-12-20",
+                "cluster_type": "weekly-5",
+                "cluster_link_strategy": "hub_and_spoke",
+                "articles": articles,
+            }, ensure_ascii=False), encoding="utf-8")
+            result = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weeklyco", "--spec", str(spec)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(result["link_mode"], "same_day_mesh")
+            self.assertEqual(result["cluster_type"], "weekly-5")
+            self.assertEqual(result["cluster_link_strategy"], "hub_and_spoke")
+            cluster = json.loads(Path(result["cluster_links_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(cluster["cluster_type"], "weekly-5")
+            self.assertEqual(cluster["cluster_link_strategy"], "hub_and_spoke")
+            repeat = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weeklyco", "--spec", str(spec)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(repeat.returncode, 0)
+            self.assertIn("already exists", repeat.stderr)
+            pillar_required = cluster["required_by_slug"]["weekly-1"]["zh"]
+            self.assertEqual(len(pillar_required), 4)
+            for index in range(2, 6):
+                child_required = cluster["required_by_slug"][f"weekly-{index}"]["zh"]
+                self.assertEqual(child_required, ["https://weeklyco.example/zh/guides/weekly-1/"])
+                state = json.loads((ws / "articles" / f"weekly-{index}" / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["cluster_role"], "child")
+                self.assertEqual(state["cluster_id"], "weekly-2026-12-20")
+
+            child = ws / "articles" / "weekly-2"
+            (child / "draft.zh.md").write_text("# 每周主题集群文章 2\n\n尚未回链支柱页。\n", encoding="utf-8")
+            lint_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            self.assertIn("Missing required cluster sibling link", lint_bad.stdout)
+
+            (child / "draft.zh.md").write_text(
+                "# 每周主题集群文章 2\n\n回到[主题总览](https://weeklyco.example/zh/guides/weekly-1/)。\n",
+                encoding="utf-8",
+            )
+            lint_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(lint_ok.stdout)["all_passed"])
+
     def test_audit_site_links_internal_error_vs_external_warning(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import socketserver
