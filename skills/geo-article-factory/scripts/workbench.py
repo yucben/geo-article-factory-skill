@@ -61,7 +61,7 @@ from copy_check import check_copy  # noqa: E402
 from doctor import install_node_deps, probe_readiness  # noqa: E402
 from export_publish_bundle import _check_verified_and_fresh, export_bundle  # noqa: E402
 from profile_loader import GEO_AUDIENCES, LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
-from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env  # noqa: E402
+from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env, windows_no_window_kwargs  # noqa: E402
 from version_check import check_for_update  # noqa: E402
 import workbench_planner as wp  # noqa: E402
 
@@ -1712,7 +1712,7 @@ def open_browser_url(url: str) -> bool:
     """Open URL in user's browser, with WSL Windows browser fallback."""
     if shutil.which("wslview"):
         try:
-            subprocess.Popen(["wslview", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["wslview", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **windows_no_window_kwargs())
             return True
         except OSError:
             pass
@@ -1722,7 +1722,7 @@ def open_browser_url(url: str) -> bool:
         proc_ver = ""
     if ("microsoft" in proc_ver or "wsl" in proc_ver) and shutil.which("cmd.exe"):
         try:
-            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **windows_no_window_kwargs())
             return True
         except OSError:
             pass

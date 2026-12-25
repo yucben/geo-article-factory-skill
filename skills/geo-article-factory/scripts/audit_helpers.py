@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit
 
+from runtime_env import windows_no_window_kwargs
+
 MD_IMAGE_RE = re.compile(r"""!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\)""")
 MD_LINK_RE = re.compile(r'(?<!!)\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)')
 MD_REF_DEF_RE = re.compile(r'^\s*\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))', re.M)
@@ -463,7 +465,7 @@ def inspect_markdown(text: str) -> dict:
     """Resolve review-visible slots with the same MarkdownIt tokens as the builder."""
     helper = Path(__file__).with_name("build_html.mjs")
     proc = subprocess.run(["node", str(helper), "--inspect-markdown"], input=text, encoding="utf-8",
-                          capture_output=True, timeout=30)
+                          capture_output=True, timeout=30, **windows_no_window_kwargs())
     if proc.returncode:
         raise ValueError(f"Cannot parse Markdown: {proc.stderr[:320]}")
     return json.loads(proc.stdout)

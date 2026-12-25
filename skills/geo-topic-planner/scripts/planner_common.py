@@ -118,6 +118,13 @@ def utf8_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def windows_no_window_kwargs() -> dict[str, int]:
+    """Return subprocess kwargs that prevent a transient Windows console window."""
+    if os.name != "nt":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
 def run_utf8(
     cmd: Sequence[str],
     *,
@@ -136,6 +143,7 @@ def run_utf8(
         errors="replace",
         timeout=timeout,
         check=check,
+        **windows_no_window_kwargs(),
     )
 
 

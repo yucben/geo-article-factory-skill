@@ -12,6 +12,13 @@ _SIBLING = Path(__file__).resolve().parents[2] / "anti-defensive-copy"
 _TIMEOUT = 5
 
 
+def _windows_no_window_kwargs() -> dict:
+    """Return subprocess kwargs that prevent a transient Windows console window."""
+    if os.name != "nt":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
 def _valid_skill(root: Path) -> bool:
     manifest = root / "SKILL.md"
     if not manifest.is_file() or not manifest.resolve().is_relative_to(root):
@@ -72,7 +79,7 @@ def _scan(command: list[str], root: Path, env: dict, text: str, name: str = "dra
     proc = subprocess.run(
         [*command, "--stdin", "--name", name, "--include-legal", "--format", "json"],
         input=text.encode("utf-8"), cwd=root, env=env, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, timeout=_TIMEOUT,
+        stderr=subprocess.DEVNULL, timeout=_TIMEOUT, **_windows_no_window_kwargs(),
     )
     data = json.loads(proc.stdout.decode("utf-8"), object_pairs_hook=_unique_object,
                       parse_constant=_invalid_number)

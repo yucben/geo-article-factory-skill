@@ -27,11 +27,12 @@ for (const [bin, prefix] of candidates) {
   const probe = spawnSync(
     bin,
     [...prefix, '-c', 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)'],
-    { stdio: 'ignore' }
+    { stdio: 'ignore', windowsHide: process.platform === 'win32' }
   );
   if (probe.status === 0) {
     const res = spawnSync(bin, [...prefix, ...args], {
       stdio: 'inherit',
+      windowsHide: process.platform === 'win32',
       env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
     });
     process.exit(res.status ?? 1);
