@@ -228,6 +228,31 @@ python3 <PLANNER_DIR>/scripts/export_batch_plan.py \
   [--ids T001,T004,T009] [--require-kb] [--init-batch]
 ```
 
+For a weekly five-article topic cluster, provide five approved titles with one
+`cluster_role` set to `pillar` and four set to `child`. Each item must also carry
+`main_question`, `ai_citation_angle`, `conversion_intent`, `kb_evidence`, and
+`exclusion_boundary`. Export the cluster on one date with the hub-and-spoke
+contract:
+
+```bash
+python3 <PLANNER_DIR>/scripts/export_batch_plan.py \
+  --workspace . --site <site-id> --input <titles-run-dir>/scored.json \
+  --weekly-cluster --count 5 --start-date <YYYY-MM-DD> --cadence same-day \
+  --cluster-link-strategy hub_and_spoke --require-kb --init-batch
+```
+
+Weekly exports refuse to replace an existing `batch-plan.json` or
+`cluster-links.json` contract. Use `--force` only when intentionally replacing
+both the plan and, with `--init-batch`, the factory contract. A weekly `--ids`
+list must contain five distinct candidate IDs.
+
+The resulting contract requires the pillar to link to all four children and
+each child to link back to the pillar. Child-to-child links remain optional
+contextual links. Use `--cluster-link-strategy dense_mesh` only when every
+same-day sibling link is deliberately part of the editorial design. The
+factory rejects incomplete roles, missing cluster metadata, unequal dates, or
+missing language URL templates before it creates article workspaces.
+
 Without `--init-batch`, inspect the generated `batch-plan.md` / `.csv` / `.json`, then hand off to `geo-article-factory`:
 ```bash
 python3 <GEO_FACTORY_SKILL_DIR>/scripts/init_batch.py \

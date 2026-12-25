@@ -758,6 +758,183 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertEqual(manifest["articles"][0]["slug"], "mesh-a")
             self.assertEqual(manifest["articles"][0]["expected_url"], "https://batchco.example/zh/guides/mesh-a/")
 
+    def test_weekly_five_cluster_requires_pillar_child_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "kb.md"
+            kb.write_text("# Weekly cluster KB\nVerified factory facts.\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws), "--id", "weeklyco", "--name", "WeeklyCo",
+                    "--site-url", "https://weeklyco.example/", "--languages", "zh", "--geo-audience", "b",
+                    "--kb", str(kb), "--article-url-zh", "https://weeklyco.example/zh/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            articles = []
+            for index in range(5):
+                role = "pillar" if index == 0 else "child"
+                articles.append({
+                    "slug": f"weekly-{index + 1}",
+                    "title": f"每周主题集群文章 {index + 1}",
+                    "date": "2026-12-20",
+                    "purpose": "AI citation + qualified inquiry",
+                    "kb": str(kb),
+                    "cluster_role": role,
+                    "main_question": f"每周主题问题 {index + 1}？",
+                    "ai_citation_angle": f"可抽取的基准结论 {index + 1}",
+                    "conversion_intent": "提交咨询需求",
+                    "kb_evidence": "Verified factory facts",
+                    "exclusion_boundary": f"不重复覆盖文章 {index + 1} 以外的细分问题",
+                })
+            spec = ws / "weekly.json"
+            spec.write_text(json.dumps({
+                "batch_id": "weekly-2026-12-20",
+                "cluster_type": "weekly-5",
+                "cluster_link_strategy": "hub_and_spoke",
+                "articles": articles,
+            }, ensure_ascii=False), encoding="utf-8")
+            result = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weeklyco", "--spec", str(spec)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(result["link_mode"], "same_day_mesh")
+            self.assertEqual(result["cluster_type"], "weekly-5")
+            self.assertEqual(result["cluster_link_strategy"], "hub_and_spoke")
+            cluster = json.loads(Path(result["cluster_links_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(cluster["cluster_type"], "weekly-5")
+            self.assertEqual(cluster["cluster_link_strategy"], "hub_and_spoke")
+            repeat = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weeklyco", "--spec", str(spec)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(repeat.returncode, 0)
+            self.assertIn("already exists", repeat.stderr)
+            pillar_required = cluster["required_by_slug"]["weekly-1"]["zh"]
+            self.assertEqual(len(pillar_required), 4)
+            for index in range(2, 6):
+                child_required = cluster["required_by_slug"][f"weekly-{index}"]["zh"]
+                self.assertEqual(child_required, ["https://weeklyco.example/zh/guides/weekly-1/"])
+                state = json.loads((ws / "articles" / f"weekly-{index}" / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["cluster_role"], "child")
+                self.assertEqual(state["cluster_id"], "weekly-2026-12-20")
+
+            child = ws / "articles" / "weekly-2"
+            (child / "draft.zh.md").write_text("# 每周主题集群文章 2\n\n尚未回链支柱页。\n", encoding="utf-8")
+            lint_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(lint_bad.returncode, 0)
+            self.assertIn("Missing required cluster sibling link", lint_bad.stdout)
+
+            (child / "draft.zh.md").write_text(
+                "# 每周主题集群文章 2\n\n回到[主题总览](https://weeklyco.example/zh/guides/weekly-1/)。\n",
+                encoding="utf-8",
+            )
+            lint_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(json.loads(lint_ok.stdout)["all_passed"])
+
+    def test_weekly_preflight_auto_id_dense_mesh_bilingual_urls_and_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            kb = ws / "weekly-kb.md"
+            kb.write_text("# Weekly KB\nVerified facts.\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "init_profile.py"),
+                    "--workspace", str(ws), "--id", "weekly-bilingual", "--name", "Weekly Bilingual",
+                    "--site-url", "https://weekly-bilingual.example/", "--languages", "zh,en", "--geo-audience", "b",
+                    "--kb", str(kb),
+                    "--article-url-zh", "https://weekly-bilingual.example/zh/guides/{slug}/",
+                    "--article-url-en", "https://weekly-bilingual.example/guides/{slug}/",
+                ],
+                capture_output=True, text=True, check=True,
+            )
+
+            def weekly_items(kb_value: str | None = str(kb)) -> list[dict[str, str]]:
+                rows = []
+                for index in range(5):
+                    row = {
+                        "slug": f"dense-weekly-{index + 1}",
+                        "title": f"Dense weekly article {index + 1}",
+                        "date": "2026-12-25",
+                        "cluster_role": "pillar" if index == 0 else "child",
+                        "main_question": f"Question {index + 1}",
+                        "ai_citation_angle": f"Citation {index + 1}",
+                        "conversion_intent": "Request a quote",
+                        "kb_evidence": "Verified facts",
+                        "exclusion_boundary": f"Boundary {index + 1}",
+                    }
+                    if kb_value is not None:
+                        row["kb"] = kb_value
+                    rows.append(row)
+                return rows
+
+            spec = ws / "dense-weekly.json"
+            spec.write_text(json.dumps({
+                "cluster_type": "weekly-5",
+                "cluster_link_strategy": "dense_mesh",
+                "articles": weekly_items(),
+            }), encoding="utf-8")
+            result = json.loads(subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weekly-bilingual", "--spec", str(spec)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            self.assertEqual(result["batch_id"], "weekly-2026-12-25")
+            cluster = json.loads(Path(result["cluster_links_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(cluster["cluster_link_strategy"], "dense_mesh")
+            self.assertEqual(len(cluster["required_by_slug"]["dense-weekly-1"]["zh"]), 4)
+            self.assertEqual(len(cluster["required_by_slug"]["dense-weekly-1"]["en"]), 4)
+            self.assertEqual(cluster["articles"][0]["urls"], {
+                "zh": "https://weekly-bilingual.example/zh/guides/dense-weekly-1/",
+                "en": "https://weekly-bilingual.example/guides/dense-weekly-1/",
+            })
+
+            # Invalid slug and missing KB are rejected before any article or batch directory is created.
+            invalid_spec = ws / "invalid-weekly.json"
+            invalid_rows = weekly_items()
+            invalid_rows[1]["slug"] = "bad_slug"
+            invalid_spec.write_text(json.dumps({"cluster_type": "weekly-5", "articles": invalid_rows}), encoding="utf-8")
+            invalid = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weekly-bilingual", "--spec", str(invalid_spec), "--batch-id", "weekly-invalid"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("Invalid slug", invalid.stderr)
+            self.assertFalse((ws / "articles" / "bad_slug").exists())
+            self.assertFalse((ws / "profiles" / "weekly-bilingual" / "batches" / "weekly-invalid").exists())
+
+            missing_spec = ws / "missing-kb-weekly.json"
+            missing_rows = weekly_items()
+            for index, row in enumerate(missing_rows):
+                row["slug"] = f"missing-weekly-{index + 1}"
+            missing_rows[2]["kb"] = str(ws / "does-not-exist.md")
+            missing_spec.write_text(json.dumps({"cluster_type": "weekly-5", "articles": missing_rows}), encoding="utf-8")
+            missing = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weekly-bilingual", "--spec", str(missing_spec), "--batch-id", "weekly-missing"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Knowledge base file not found", missing.stderr)
+            self.assertFalse((ws / "profiles" / "weekly-bilingual" / "batches" / "weekly-missing").exists())
+
+            conflict_spec = ws / "conflict-weekly.json"
+            conflict_rows = weekly_items()
+            conflict_spec.write_text(json.dumps({"cluster_type": "weekly-5", "articles": conflict_rows}), encoding="utf-8")
+            (ws / "articles" / "dense-weekly-1").mkdir(parents=True, exist_ok=True)
+            conflict = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "init_batch.py"), "--workspace", str(ws), "--site", "weekly-bilingual", "--spec", str(conflict_spec), "--batch-id", "weekly-conflict"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("Article workspace already exists", conflict.stderr)
+            self.assertFalse((ws / "profiles" / "weekly-bilingual" / "batches" / "weekly-conflict").exists())
+
     def test_audit_site_links_internal_error_vs_external_warning(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import socketserver

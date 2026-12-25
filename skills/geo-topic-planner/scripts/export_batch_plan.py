@@ -13,9 +13,11 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -41,6 +43,14 @@ from planner_common import (  # noqa: E402
 configure_utf8_stdio()
 
 BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def _first_value(item: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = str(item.get(key) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 def _generate_dates(start_str: str, count: int, cadence: str) -> list[str]:
@@ -71,7 +81,7 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=20, help="Max number of articles to schedule (default 20)")
     parser.add_argument("--start-date", required=True, help="First publish date YYYY-MM-DD")
     parser.add_argument("--cadence", default="weekdays", choices=["weekdays", "daily", "every-2-days", "same-day"])
-    parser.add_argument("--batch-id", default="", help="Batch ID (default: plan-YYYY-MM or plan-YYYYMMDD)")
+    parser.add_argument("--batch-id", default="", help="Batch ID (default: plan-YYYY-MM, or weekly-YYYY-MM-DD for --weekly-cluster)")
     parser.add_argument("--ids", default="", help="Optional comma-separated explicit candidate IDs approved by human")
     parser.add_argument("--allow-refresh", action="store_true", help="Allow already-covered topics into the batch (for refresh)")
     parser.add_argument("--require-kb", action="store_true", help="Skip/fail items with no matched KB file")
@@ -79,12 +89,23 @@ def main() -> int:
     parser.add_argument("--warn-threshold", type=float, default=DEFAULT_CANNIBAL_WARN)
     parser.add_argument("--out", default="", help="Output batch-plan.json path")
     parser.add_argument("--init-batch", action="store_true", help="Immediately invoke geo-article-factory/scripts/init_batch.py")
+    parser.add_argument("--force", action="store_true", help="For weekly clusters, explicitly replace an existing plan or batch contract")
+    parser.add_argument("--weekly-cluster", action="store_true", help="Require a fixed 5-article weekly cluster with one pillar and four children published on the same date")
+    parser.add_argument("--cluster-link-strategy", choices=["hub_and_spoke", "dense_mesh"], default="", help="Weekly cluster link contract")
     args = parser.parse_args()
 
     ws = Path(args.workspace).expanduser().resolve()
     ctx = load_site_context(ws, args.site)
 
     raw = json.loads(read_text_auto(Path(args.input).expanduser().resolve()))
+    weekly_cluster = bool(args.weekly_cluster or (isinstance(raw, dict) and (str(raw.get("cluster_type") or "").strip().lower() == "weekly-5" or raw.get("weekly_cluster"))))
+    raw_cluster_strategy = str(raw.get("cluster_link_strategy") or "").strip().lower() if isinstance(raw, dict) else ""
+    cluster_link_strategy = args.cluster_link_strategy or raw_cluster_strategy or "hub_and_spoke"
+    if cluster_link_strategy == "selective_sibling":
+        cluster_link_strategy = "hub_and_spoke"
+    if weekly_cluster and cluster_link_strategy not in {"hub_and_spoke", "dense_mesh"}:
+        print(f"ERROR: Unknown weekly cluster link strategy '{cluster_link_strategy}'.", file=sys.stderr)
+        return 2
     if isinstance(raw, dict) and "ranking" in raw:
         source_items = list(raw["ranking"].get("all_ranked") if args.ids else (raw["ranking"].get("selected_top_k") or []))
         market = str(raw.get("market") or "cn")
@@ -98,10 +119,53 @@ def main() -> int:
         print("ERROR: Unsupported input JSON format.", file=sys.stderr)
         return 2
 
+    if weekly_cluster and args.cadence != "same-day":
+        print("ERROR: --weekly-cluster requires --cadence same-day so all five articles share one publish date.", file=sys.stderr)
+        return 2
+
     if args.ids:
         wanted = [x.strip() for x in args.ids.split(",") if x.strip()]
+        if weekly_cluster and len(wanted) != len(set(wanted)):
+            print("ERROR: --weekly-cluster --ids cannot contain duplicate candidate IDs.", file=sys.stderr)
+            return 2
         by_id = {str(it.get("id") or ""): it for it in source_items}
         source_items = [by_id[w] for w in wanted if w in by_id]
+        if weekly_cluster and len(source_items) != 5:
+            print(f"ERROR: --weekly-cluster with --ids requires exactly 5 selected IDs, got {len(source_items)}.", file=sys.stderr)
+            return 2
+
+    # Check weekly output and factory contract before running selection. This
+    # keeps a rerun from reaching a misleading "no eligible articles" result
+    # after the first export has already created its article workspaces.
+    batch_id = args.batch_id.strip() or (f"weekly-{args.start_date}" if weekly_cluster else f"plan-{args.start_date[:7]}")
+    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
+        print(f"ERROR: Invalid --batch-id '{batch_id}'. Use letters, digits, '.', '_', '-' only.", file=sys.stderr)
+        return 2
+    plans_dir = (Path(ctx["topic_bank_dir"]) / "plans").resolve()
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+    else:
+        out_path = (plans_dir / f"{batch_id}-batch-plan.json").resolve()
+        if out_path.parent != plans_dir:
+            print(f"ERROR: batch_id '{batch_id}' escapes plans directory.", file=sys.stderr)
+            return 2
+    if weekly_cluster:
+        existing_plan = out_path.exists()
+        contract_path = (Path(ctx["profile_dir"]) / "batches" / batch_id / "cluster-links.json").resolve()
+        existing_contract = contract_path.exists()
+        if (existing_plan or existing_contract) and not args.force:
+            conflicts = []
+            if existing_plan:
+                conflicts.append(f"plan {out_path}")
+            if existing_contract:
+                conflicts.append(f"batch contract {contract_path}")
+            print(
+                "ERROR: Weekly export would replace an existing "
+                + " and ".join(conflicts)
+                + ". Pass --force to replace it explicitly.",
+                file=sys.stderr,
+            )
+            return 1
 
     # Re-run deterministic cannibalization & KB grounding checks on final selection
     cann_list = check_cannibalization(
@@ -125,6 +189,7 @@ def main() -> int:
 
     accepted: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    target_count = 5 if weekly_cluster else args.count
     for idx, (item, cann) in enumerate(zip(source_items, cann_list), start=1):
         if item.get("veto"):
             skipped.append({"id": str(item.get("id") or idx), "reason": "vetoed"})
@@ -183,8 +248,22 @@ def main() -> int:
             kb_field = resolved_default_kb
 
         dim_code = normalize_dimension(item.get("dimension") or item.get("dim") or item.get("维度"))
+        cluster_role = _first_value(item, "cluster_role", "role").lower()
+        main_question = _first_value(item, "main_question", "source_question", "question")
+        kb_evidence = _first_value(item, "kb_evidence", "kb_evidence_anchor")
+        exclusion_boundary = _first_value(item, "exclusion_boundary", "exclusion_boundaries", "exclusions")
+        interlink_relationships = item.get("interlink_relationships") or item.get("interlink_relation") or item.get("link_relationships") or []
+        if isinstance(interlink_relationships, str):
+            interlink_relationships = interlink_relationships.strip()
         accepted.append({
             "source_id": str(item.get("id") or f"T{idx:03d}"),
+            "cluster_role": cluster_role,
+            "main_question": main_question,
+            "ai_citation_angle": ai_pos,
+            "conversion_intent": conv,
+            "kb_evidence": kb_evidence,
+            "exclusion_boundary": exclusion_boundary,
+            "interlink_relationships": interlink_relationships,
             "dimension": dim_code,
             "dimension_label": dimension_label(dim_code),
             "slug": slug,
@@ -199,40 +278,48 @@ def main() -> int:
             "cannibalization_status": cann["status"],
             "adjacent_slug": cann["matched_slug"] if cann["status"] == "adjacent" else "",
         })
-        if len(accepted) >= args.count:
+        if len(accepted) >= target_count:
             break
 
     if not accepted:
         print(json.dumps({"status": "error", "error": "No eligible articles remained after safety checks.", "skipped": skipped}, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 
+    if weekly_cluster:
+        if args.count not in (5, 20):
+            print("ERROR: --weekly-cluster accepts --count 5 or the default 20; the cluster always exports exactly 5 articles.", file=sys.stderr)
+            return 2
+        if len(accepted) != 5:
+            print(f"ERROR: Weekly cluster requires exactly 5 eligible articles, got {len(accepted)}.", file=sys.stderr)
+            return 2
+        roles = [str(a.get("cluster_role") or "").lower() for a in accepted]
+        if roles.count("pillar") != 1 or roles.count("child") != 4:
+            print("ERROR: Weekly cluster requires exactly one cluster_role=pillar and four cluster_role=child items.", file=sys.stderr)
+            return 2
+        required = ("main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary")
+        missing = [str(a.get("source_id")) for a in accepted if any(not str(a.get(k) or "").strip() for k in required)]
+        if missing:
+            print(f"ERROR: Weekly cluster metadata incomplete for: {', '.join(missing)}. Required fields: {', '.join(required)}.", file=sys.stderr)
+            return 2
+
     dates = _generate_dates(args.start_date, len(accepted), args.cadence)
     for rec, pub_date in zip(accepted, dates):
         rec["date"] = pub_date
 
-    batch_id = args.batch_id.strip() or f"plan-{args.start_date[:7]}"
-    if not BATCH_ID_RE.fullmatch(batch_id) or ".." in batch_id:
-        print(f"ERROR: Invalid --batch-id '{batch_id}'. Use letters, digits, '.', '_', '-' only.", file=sys.stderr)
-        return 2
-    plans_dir = (Path(ctx["topic_bank_dir"]) / "plans").resolve()
-    if args.out:
-        out_path = Path(args.out).expanduser().resolve()
-    else:
-        out_path = (plans_dir / f"{batch_id}-batch-plan.json").resolve()
-        if out_path.parent != plans_dir:
-            print(f"ERROR: batch_id '{batch_id}' escapes plans directory.", file=sys.stderr)
-            return 2
+    if weekly_cluster:
+        for item in accepted:
+            item["cluster_id"] = batch_id
     plan_payload = {
         "batch_id": batch_id,
         "site_id": ctx["site_id"],
         "market": market,
         "cadence": args.cadence,
+        "cluster_type": "weekly-5" if weekly_cluster else "",
+        "cluster_link_strategy": cluster_link_strategy if weekly_cluster else "",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "skipped": skipped,
         "articles": accepted,
     }
-    write_json(out_path, plan_payload)
-
     # Human-readable Markdown + CSV schedule views
     md_lines = [
         f"# Monthly GEO Batch Plan — `{batch_id}` (`{ctx['site_id']}`)",
@@ -240,38 +327,69 @@ def main() -> int:
         f"- **Articles Scheduled**: {len(accepted)} | **Skipped**: {len(skipped)} | **Cadence**: `{args.cadence}`",
         f"- **Factory Handoff**: `python3 <GEO_FACTORY_SKILL_DIR>/scripts/init_batch.py --workspace \"{ws}\" --site {ctx['site_id']} --spec \"{out_path}\"`",
         "",
-        "| # | Publish Date | Dim | Locked Slug | Title | EN Title | Score | KB File |",
-        "| :---: | :---: | :---: | :--- | :--- | :--- | :---: | :--- |",
+        "| # | Publish Date | Role | Dim | Locked Slug | Title | EN Title | Score | KB File |",
+        "| :---: | :---: | :---: | :---: | :--- | :--- | :--- | :---: | :--- |",
     ]
     for i, a in enumerate(accepted, start=1):
         md_lines.append(
-            f"| {i} | {a['date']} | `{a.get('dimension') or '-'}` | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
+            f"| {i} | {a['date']} | `{a.get('cluster_role') or '-'}` | `{a.get('dimension') or '-'}` | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
             f"{a['weighted_score']} | {', '.join(a['kb_files']) or '-'} |"
         )
-    out_path.with_suffix(".md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    write_csv_bom(
-        out_path.with_suffix(".csv"),
-        ["date", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
-        accepted,
-    )
-
     init_result = None
     if args.init_batch:
         init_script = FACTORY_DIR / "scripts" / "init_batch.py"
         if not init_script.is_file():
             print(f"ERROR: init_batch.py not found at {init_script}. Check GEO_FACTORY_SKILL_DIR.", file=sys.stderr)
             return 2
-        proc = run_utf8([
-            sys.executable,
-            str(init_script),
-            "--workspace", str(ws),
-            "--site", ctx["site_id"],
-            "--spec", str(out_path),
-        ])
-        if proc.returncode != 0:
-            print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)
-            return proc.returncode
-        init_result = json.loads(proc.stdout)
+
+        # Keep all three output files untouched until the factory accepts the
+        # staged spec. The staging directory lives beside the destination so
+        # successful os.replace calls remain atomic on the same filesystem.
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(tempfile.mkdtemp(prefix=f".{out_path.stem}.stage-", dir=str(out_path.parent)))
+        stage_json = stage_dir / out_path.name
+        stage_md = stage_dir / out_path.with_suffix(".md").name
+        stage_csv = stage_dir / out_path.with_suffix(".csv").name
+        try:
+            write_json(stage_json, plan_payload)
+            stage_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+            write_csv_bom(
+                stage_csv,
+                ["date", "cluster_id", "cluster_role", "main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary", "interlink_relationships", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
+                accepted,
+            )
+            proc = run_utf8([
+                sys.executable,
+                str(init_script),
+                "--workspace", str(ws),
+                "--site", ctx["site_id"],
+                "--spec", str(stage_json),
+                *( ["--weekly-cluster"] if weekly_cluster else [] ),
+                *( ["--cluster-link-strategy", cluster_link_strategy] if weekly_cluster else [] ),
+                *( ["--force"] if weekly_cluster and args.force else [] ),
+            ])
+            if proc.returncode != 0:
+                print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)
+                return proc.returncode
+            init_result = json.loads(proc.stdout)
+            os.replace(stage_json, out_path)
+            os.replace(stage_md, out_path.with_suffix(".md"))
+            os.replace(stage_csv, out_path.with_suffix(".csv"))
+        finally:
+            for staged in (stage_json, stage_md, stage_csv):
+                staged.unlink(missing_ok=True)
+            try:
+                stage_dir.rmdir()
+            except OSError:
+                pass
+    else:
+        write_json(out_path, plan_payload)
+        out_path.with_suffix(".md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        write_csv_bom(
+            out_path.with_suffix(".csv"),
+            ["date", "cluster_id", "cluster_role", "main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary", "interlink_relationships", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
+            accepted,
+        )
 
     print(json.dumps({
         "status": "ok",
