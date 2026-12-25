@@ -476,6 +476,74 @@ class GeoTopicPlannerTests(unittest.TestCase):
             )
             self.assertEqual(forced.returncode, 0, forced.stderr)
 
+    def test_init_batch_failure_keeps_existing_plan_and_removes_staged_exports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            _setup_mock_workspace(ws)
+            profile_path = ws / "profiles" / "demo-oem" / "profile.json"
+            profile = json.loads(profile_path.read_text(encoding="utf-8"))
+            profile["default_kb"] = "knowledge-base/missing.md"
+            profile_path.write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
+            titles = []
+            for index in range(5):
+                titles.append({
+                    "id": f"F{index + 1:03d}",
+                    "slug": f"failed-weekly-{index + 1}",
+                    "title": f"失败初始化测试文章 {index + 1}",
+                    "cluster_role": "pillar" if index == 0 else "child",
+                    "main_question": f"失败测试问题 {index + 1}？",
+                    "ai_citation_angle": "可引用的证据",
+                    "conversion_intent": "提交需求",
+                    "kb_evidence": "Verified facts",
+                    "exclusion_boundary": "不覆盖其他问题",
+                })
+            input_path = ws / "failed-weekly.json"
+            input_path.write_text(json.dumps(titles, ensure_ascii=False), encoding="utf-8")
+
+            plans_dir = ws / "profiles" / "demo-oem" / "topic-bank" / "plans"
+            plans_dir.mkdir(parents=True)
+            old_json = plans_dir / "weekly-2026-12-22-batch-plan.json"
+            old_md = old_json.with_suffix(".md")
+            old_csv = old_json.with_suffix(".csv")
+            old_json.write_text('{"sentinel":"keep"}\n', encoding="utf-8")
+            old_md.write_text("sentinel md\n", encoding="utf-8")
+            old_csv.write_text("sentinel,csv\n", encoding="utf-8")
+            contract_path = ws / "profiles" / "demo-oem" / "batches" / "weekly-2026-12-22" / "cluster-links.json"
+            contract_path.parent.mkdir(parents=True)
+            contract_path.write_text('{"sentinel":"contract-keep"}\n', encoding="utf-8")
+
+            rerun = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-22", "--cadence", "same-day",
+                    "--init-batch", "--force",
+                ],
+                cwd=ws,
+            )
+            self.assertNotEqual(rerun.returncode, 0)
+            self.assertIn("knowledge base file not found", rerun.stderr.lower())
+            self.assertEqual(old_json.read_text(encoding="utf-8"), '{"sentinel":"keep"}\n')
+            self.assertEqual(old_md.read_text(encoding="utf-8"), "sentinel md\n")
+            self.assertEqual(old_csv.read_text(encoding="utf-8"), "sentinel,csv\n")
+            self.assertEqual(contract_path.read_text(encoding="utf-8"), '{"sentinel":"contract-keep"}\n')
+            self.assertEqual(list(plans_dir.glob(".*.stage-*")), [])
+
+            fresh = _run_script(
+                "export_batch_plan.py",
+                [
+                    "--workspace", str(ws), "--site", "demo-oem", "--input", str(input_path),
+                    "--weekly-cluster", "--count", "5", "--start-date", "2026-12-23", "--cadence", "same-day",
+                    "--batch-id", "weekly-fresh-fail", "--init-batch",
+                ],
+                cwd=ws,
+            )
+            self.assertNotEqual(fresh.returncode, 0)
+            self.assertFalse((plans_dir / "weekly-fresh-fail-batch-plan.json").exists())
+            self.assertFalse((plans_dir / "weekly-fresh-fail-batch-plan.md").exists())
+            self.assertFalse((plans_dir / "weekly-fresh-fail-batch-plan.csv").exists())
+            self.assertEqual(list(plans_dir.glob(".*.stage-*")), [])
+
     def test_cross_vendor_review_security_and_edge_regressions(self) -> None:
         """Regression suite for all P1/P2 findings from independent cross-vendor code review."""
         # P2 #14: slugify_ascii enforces downstream >=2 char slug length

@@ -13,9 +13,11 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -318,8 +320,6 @@ def main() -> int:
         "skipped": skipped,
         "articles": accepted,
     }
-    write_json(out_path, plan_payload)
-
     # Human-readable Markdown + CSV schedule views
     md_lines = [
         f"# Monthly GEO Batch Plan — `{batch_id}` (`{ctx['site_id']}`)",
@@ -335,33 +335,61 @@ def main() -> int:
             f"| {i} | {a['date']} | `{a.get('cluster_role') or '-'}` | `{a.get('dimension') or '-'}` | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
             f"{a['weighted_score']} | {', '.join(a['kb_files']) or '-'} |"
         )
-    out_path.with_suffix(".md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    write_csv_bom(
-        out_path.with_suffix(".csv"),
-        ["date", "cluster_id", "cluster_role", "main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary", "interlink_relationships", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
-        accepted,
-    )
-
     init_result = None
     if args.init_batch:
         init_script = FACTORY_DIR / "scripts" / "init_batch.py"
         if not init_script.is_file():
             print(f"ERROR: init_batch.py not found at {init_script}. Check GEO_FACTORY_SKILL_DIR.", file=sys.stderr)
             return 2
-        proc = run_utf8([
-            sys.executable,
-            str(init_script),
-            "--workspace", str(ws),
-            "--site", ctx["site_id"],
-            "--spec", str(out_path),
-            *( ["--weekly-cluster"] if weekly_cluster else [] ),
-            *( ["--cluster-link-strategy", cluster_link_strategy] if weekly_cluster else [] ),
-            *( ["--force"] if weekly_cluster and args.force else [] ),
-        ])
-        if proc.returncode != 0:
-            print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)
-            return proc.returncode
-        init_result = json.loads(proc.stdout)
+
+        # Keep all three output files untouched until the factory accepts the
+        # staged spec. The staging directory lives beside the destination so
+        # successful os.replace calls remain atomic on the same filesystem.
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(tempfile.mkdtemp(prefix=f".{out_path.stem}.stage-", dir=str(out_path.parent)))
+        stage_json = stage_dir / out_path.name
+        stage_md = stage_dir / out_path.with_suffix(".md").name
+        stage_csv = stage_dir / out_path.with_suffix(".csv").name
+        try:
+            write_json(stage_json, plan_payload)
+            stage_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+            write_csv_bom(
+                stage_csv,
+                ["date", "cluster_id", "cluster_role", "main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary", "interlink_relationships", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
+                accepted,
+            )
+            proc = run_utf8([
+                sys.executable,
+                str(init_script),
+                "--workspace", str(ws),
+                "--site", ctx["site_id"],
+                "--spec", str(stage_json),
+                *( ["--weekly-cluster"] if weekly_cluster else [] ),
+                *( ["--cluster-link-strategy", cluster_link_strategy] if weekly_cluster else [] ),
+                *( ["--force"] if weekly_cluster and args.force else [] ),
+            ])
+            if proc.returncode != 0:
+                print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)
+                return proc.returncode
+            init_result = json.loads(proc.stdout)
+            os.replace(stage_json, out_path)
+            os.replace(stage_md, out_path.with_suffix(".md"))
+            os.replace(stage_csv, out_path.with_suffix(".csv"))
+        finally:
+            for staged in (stage_json, stage_md, stage_csv):
+                staged.unlink(missing_ok=True)
+            try:
+                stage_dir.rmdir()
+            except OSError:
+                pass
+    else:
+        write_json(out_path, plan_payload)
+        out_path.with_suffix(".md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        write_csv_bom(
+            out_path.with_suffix(".csv"),
+            ["date", "cluster_id", "cluster_role", "main_question", "ai_citation_angle", "conversion_intent", "kb_evidence", "exclusion_boundary", "interlink_relationships", "dimension", "dimension_label", "slug", "title", "en_title", "purpose", "kb_files", "weighted_score", "cannibalization_status", "adjacent_slug"],
+            accepted,
+        )
 
     print(json.dumps({
         "status": "ok",
