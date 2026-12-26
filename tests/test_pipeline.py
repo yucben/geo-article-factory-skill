@@ -20,6 +20,18 @@ SAMPLE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300" wi
 """
 
 
+def write_cover_manifest(article: Path, filename: str, **fields: str) -> None:
+    image = {"id": "cover", "role": "cover", "file": filename, **fields}
+    (article / "assets/manifest.json").write_text(json.dumps({"images": [image]}), encoding="utf-8")
+
+
+def write_zh_draft_with_cover(article: Path, title: str, body: str) -> None:
+    write_cover_manifest(article, "cover.webp", caption_zh=f"图 1：{title}流程")
+    (article / "draft.zh.md").write_text(
+        f"# {title}\n\n![工作流程](assets/cover.webp)\n\n{body}\n", encoding="utf-8"
+    )
+
+
 class GeoFactoryPipelineTest(unittest.TestCase):
     def test_example_brand_cn_full_build_and_verify(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +192,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             art = Path(json.loads(a_init.stdout)["article_dir"])
             (art / "assets" / "arch.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            write_cover_manifest(art, "arch.svg")
             (art / "draft.en.md").write_text(
                 "# Tail-Based OpenTelemetry Sampling Guide\n\n"
                 "> [!SUMMARY]\n"
@@ -234,7 +247,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
             art = Path(json.loads(r_init.stdout)["article_dir"])
-            (art / "draft.zh.md").write_text("# 评分测试\n\n正文。\n", encoding="utf-8")
+            write_zh_draft_with_cover(art, "评分测试", "正文。")
 
             p = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "prompt-only"],
@@ -350,10 +363,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             bad_svg_en = SAMPLE_SVG.replace("Workflow Diagram", "FDA approved plant")
             (art / "assets" / "flow-zh.svg").write_text(bad_svg_zh, encoding="utf-8")
             (art / "assets" / "flow-en.svg").write_text(bad_svg_en, encoding="utf-8")
-            (art / "assets" / "manifest.json").write_text(
-                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产实拍图"}]}),
-                encoding="utf-8",
-            )
+            flow = {"id": "flow", "file_en": "flow-en.svg", "caption_en": "Production capacity"}
+            write_cover_manifest(art, "flow-zh.svg", caption_zh="年产实拍图", **flow)
             cluster_file = ws / "cluster-links.json"
             cluster_file.write_text(json.dumps({
                 "required_by_slug": {
@@ -401,10 +412,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             # Fix prose, SVG text, captions, and URLs -> pre_review_lint must pass
             (art / "assets" / "flow-zh.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "工厂年产能 500 万件流程"), encoding="utf-8")
             (art / "assets" / "flow-en.svg").write_text(SAMPLE_SVG.replace("Workflow Diagram", "FDA facility registration"), encoding="utf-8")
-            (art / "assets" / "manifest.json").write_text(
-                json.dumps({"images": [{"id": "flow", "file": "flow-zh.svg", "file_en": "flow-en.svg", "caption_zh": "年产能示意图"}]}),
-                encoding="utf-8",
-            )
+            write_cover_manifest(art, "flow-zh.svg", caption_zh="年产能示意图", **flow)
             (art / "draft.zh.md").write_text(
                 "# 双语门禁测试\n\n工厂年产能 500 万件。见[关于](https://dualtech.example/zh/about/)、[兄弟篇](https://dualtech.example/zh/guides/sibling/)与[合作站](https://partner.example/)。\n\n"
                 "![图](assets/flow-zh.svg)\n",
@@ -690,14 +698,14 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             art1 = ws / "articles" / "day-one"
             art2 = ws / "articles" / "day-two"
             # Day 1 accidentally links to future Day 2 -> pre_review_lint MUST fail
-            (art1 / "draft.zh.md").write_text("# 第一天文章\n\n误链未来[第二天](https://batchco.example/zh/guides/day-two/)。\n", encoding="utf-8")
+            write_zh_draft_with_cover(art1, "第一天文章", "误链未来[第二天](https://batchco.example/zh/guides/day-two/)。")
             l1_bad = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art1), "--skip-defensive-copy"], capture_output=True, text=True)
             self.assertNotEqual(l1_bad.returncode, 0)
+            self.assertIn("Forbidden future-dated sibling URL", l1_bad.stdout)
 
             # Day 2 links back to Day 1 + live site page -> pre_review_lint MUST pass
-            (art2 / "draft.zh.md").write_text(
-                "# 第二天文章\n\n参考[关于页](https://batchco.example/zh/about/)和[第一天](https://batchco.example/zh/guides/day-one/)。\n",
-                encoding="utf-8",
+            write_zh_draft_with_cover(
+                art2, "第二天文章", "参考[关于页](https://batchco.example/zh/about/)和[第一天](https://batchco.example/zh/guides/day-one/)。",
             )
             l2_ok = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art2), "--skip-defensive-copy"], capture_output=True, text=True, check=True)
             self.assertTrue(json.loads(l2_ok.stdout)["all_passed"])
@@ -719,6 +727,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
 
             art_a = ws / "articles" / "mesh-a"
             (art_a / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            write_cover_manifest(art_a, "fig.svg", caption_zh="文章发布流程")
             (art_a / "draft.zh.md").write_text(
                 "# 同日甲\n\n![图](assets/fig.svg)\n\n## 一\n\n见[同日乙](https://batchco.example/zh/guides/mesh-b/)。\n\n## 二\n\n内容。\n\n## 三\n\n内容。\n",
                 encoding="utf-8",
@@ -821,7 +830,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 self.assertEqual(state["cluster_id"], "weekly-2026-12-20")
 
             child = ws / "articles" / "weekly-2"
-            (child / "draft.zh.md").write_text("# 每周主题集群文章 2\n\n尚未回链支柱页。\n", encoding="utf-8")
+            write_zh_draft_with_cover(child, "每周主题集群文章 2", "尚未回链支柱页。")
             lint_bad = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
                 capture_output=True, text=True,
@@ -829,9 +838,8 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertNotEqual(lint_bad.returncode, 0)
             self.assertIn("Missing required cluster sibling link", lint_bad.stdout)
 
-            (child / "draft.zh.md").write_text(
-                "# 每周主题集群文章 2\n\n回到[主题总览](https://weeklyco.example/zh/guides/weekly-1/)。\n",
-                encoding="utf-8",
+            write_zh_draft_with_cover(
+                child, "每周主题集群文章 2", "回到[主题总览](https://weeklyco.example/zh/guides/weekly-1/)。",
             )
             lint_ok = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(child), "--skip-defensive-copy"],
@@ -1197,15 +1205,15 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             self.assertNotEqual(bad_asset.returncode, 0)
 
             # P1-4: relative future sibling link blocked EVEN when allow_any_links=True
-            (art1 / "draft.zh.md").write_text("# 第一天\n\n[误链明天](/zh/guides/d2/)\n", encoding="utf-8")
+            write_zh_draft_with_cover(art1, "第一天", "[误链明天](/zh/guides/d2/)")
             lint_rel = subprocess.run([sys.executable, str(SCRIPTS_DIR / "pre_review_lint.py"), "--article-dir", str(art1), "--skip-defensive-copy"], capture_output=True, text=True)
             self.assertNotEqual(lint_rel.returncode, 0)
             self.assertIn("Forbidden future-dated sibling URL", lint_rel.stdout)
 
             # P1-1: prompt-to-ingest drift rejected
             (art1 / "assets" / "cover.webp").write_bytes(seed_png.read_bytes())
-            clean_md = "# 第一天\n\n![图](assets/cover.webp)\n\n## 一\n\n正文。\n\n## 二\n\n正文。\n\n## 三\n\n正文。\n"
-            (art1 / "draft.zh.md").write_text(clean_md, encoding="utf-8")
+            write_zh_draft_with_cover(art1, "第一天", "## 一\n\n正文。\n\n## 二\n\n正文。\n\n## 三\n\n正文。")
+            clean_md = (art1 / "draft.zh.md").read_text(encoding="utf-8")
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art1), "--lang", "zh", "--round", "1", "--mode", "prompt-only"], check=True, capture_output=True)
             (art1 / "draft.zh.md").write_text(clean_md + "\n偷改一句\n", encoding="utf-8")
             rep_ok = ws / "ok.txt"
@@ -1229,7 +1237,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], check=True, capture_output=True)
 
             # Modify manifest.json caption only -> STALE_MANIFEST_AFTER_REVIEW + export_publish_bundle blocks export!
-            (art1 / "assets" / "manifest.json").write_text(json.dumps({"images": [{"id": "cover", "file": "cover.webp", "caption_zh": "未审新图注"}]}), encoding="utf-8")
+            write_cover_manifest(art1, "cover.webp", caption_zh="未审新图注")
             v_mf = subprocess.run([sys.executable, str(SCRIPTS_DIR / "verify_html.py"), "--article-dir", str(art1)], capture_output=True, text=True)
             self.assertNotEqual(v_mf.returncode, 0)
             self.assertIn("STALE_MANIFEST_AFTER_REVIEW", v_mf.stdout)
@@ -1333,6 +1341,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             art = Path(json.loads(r_init.stdout)["article_dir"])
             (art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            write_cover_manifest(art, "fig.svg", caption_zh="评审流程")
             draft_a = (
                 "# 溯源门禁测试\n\n![图](assets/fig.svg)\n\n"
                 "## 一\n\n参考[素木官网](https://sumu-living.example/)、[产品目录](https://sumu-living.example/products)与[联系咨询](https://sumu-living.example/contact)。\n\n"
@@ -1517,6 +1526,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             art = Path(json.loads(r_init.stdout)["article_dir"])
             (art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            write_cover_manifest(art, "fig.svg", caption_zh="洗发水选购流程")
             (art / "draft.zh.md").write_text(
                 f"# {long_zh_title}\n\n"
                 "![图](assets/fig.svg)\n\n"
@@ -1626,6 +1636,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
             )
             art = Path(json.loads(r_init.stdout)["article_dir"])
             (art / "assets" / "fig.svg").write_text(SAMPLE_SVG, encoding="utf-8")
+            write_cover_manifest(art, "fig.svg")
             (art / "draft.zh.md").write_text(
                 "# 草本头皮洗护选型实操指南\n\n"
                 "> [!SUMMARY]\n"

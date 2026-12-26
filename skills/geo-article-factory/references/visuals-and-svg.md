@@ -14,9 +14,15 @@
 
 ## Cover Image & Slot Rules
 
-1. Every article requires **at least 1 real image**; recommended 3–5 visuals per long-form GEO guide (1 cover photo + 1–2 AI flowcharts + 1–2 real scene/product photos).
+1. Follow the site cover requirement. For illustrated articles, aim for **at least 1 real image**; recommended 3–5 visuals per long-form GEO guide (1 cover photo + 1–2 AI flowcharts + 1–2 real scene/product photos).
 2. **First `<img>` in the article is the list cover** (`role: "cover"` in `manifest.json`). Choose a landscape (16:9 or 3:2) high-clarity photo that represents the core article topic.
 3. Never invent fake certificate scans or unauthorized client logos. If a photo is pending human sourcing, list it clearly in `assets/image-brief.md` and `assets/manifest.json` so Phase 1 preview shows an explicit placeholder card.
+
+## Plan before scoring
+
+Create the manifest and image brief while drafting. For each photo, record the intended subject, what to verify on delivery and the source or pending status in the brief. Keep filenames stable, even if the camera original has a different name or format. Set a unique ID such as `cover` or `scene-1`. Use simple filenames such as `cover-hero.webp` directly under `assets/`.
+
+Each draft can reference the same main filename on its own line between blank lines, for example `![](assets/cover-hero.webp)`. The compiler picks `file_en` for English if present. Keep Alt and captions in the manifest so workbench edits take effect. Inline values override those fields. Use `asset_tool.mjs rasterize-svg --input <diagram.svg>` to inspect each diagram before review.
 
 ## `assets/manifest.json` Schema
 

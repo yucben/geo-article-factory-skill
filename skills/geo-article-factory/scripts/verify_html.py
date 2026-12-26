@@ -334,6 +334,21 @@ def audit_review_gate(
     return errors, warnings, gate_info
 
 
+def review_status(article_dir: Path, lang: str) -> dict:
+    """Read-only status for an editor. This never writes a verification report."""
+    try:
+        errors, warnings, gate = audit_review_gate(article_dir, lang, require_review_gate=True)
+        draft = article_dir / f"draft.{lang}.md"
+        text = draft.read_text(encoding="utf-8") if draft.is_file() else ""
+        slots = resolve_referenced_assets(article_dir, lang, text)
+        missing = [s["rel_path"] for s in slots if not s["full_path"].is_file()]
+        status = "stale" if any(e.startswith("STALE_") for e in errors) else gate["status"]
+        return {"status": status, "round": gate.get("round"), "missing_assets": missing,
+                "errors": errors, "warnings": warnings}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {"status": "error", "errors": [str(exc)], "warnings": [], "missing_assets": []}
+
+
 def audit_build_provenance(
     article_dir: Path,
     html_path: Path,
@@ -773,6 +788,8 @@ def main() -> int:
     parser.add_argument("--cms-python-dir", default="", help="Optional local CMS directory containing content_document.py")
     parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer exporting sanitizeArticleHtml")
     review = parser.add_mutually_exclusive_group()
+    review.add_argument("--review-status", action="store_true",
+                        help="Read current review and missing image status per language, without building or updating files")
     review.add_argument("--require-review-gate", action="store_true", help="Fail if reviews/score-history.json is absent")
     review.add_argument("--skip-review-gate", action="store_true", help="Preview HTML without review. Cannot complete verification.")
     parser.add_argument("--no-update-state", action="store_true", help="Leave state.json unchanged")
@@ -789,6 +806,11 @@ def main() -> int:
     profile = load_profile(pid, workspace=workspace, profile_path=explicit_pp)
     slug = state["slug"]
     langs = state.get("languages") or profile["languages"]
+
+    if args.review_status:
+        statuses = {lang: review_status(article_dir, lang) for lang in langs}
+        print(json.dumps({"slug": slug, "reviews": statuses}, ensure_ascii=False, indent=2))
+        return 0 if statuses and all(s["status"] == "passed" for s in statuses.values()) else 1
 
     local_hooks = resolve_site_local_hooks(workspace, profile["id"])
     py_dir_str = args.cms_python_dir.strip() or local_hooks.get("cms_python_dir", "")

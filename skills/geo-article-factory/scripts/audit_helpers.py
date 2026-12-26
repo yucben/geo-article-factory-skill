@@ -24,6 +24,14 @@ FILE_URL_RE = re.compile(r'file://[^\s<>"\')`]+', re.I)
 LEADING_H1_RE = re.compile(r'^\s*#\s+(.+?)\s*$', re.M)
 CJK_CHAR_RE = re.compile(r'[\u4e00-\u9fff]')
 FORBIDDEN_DOC_EXTS = (".md", ".markdown")
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".jfif"}
+
+
+def is_upload_filename(name: str) -> bool:
+    """True for single image filenames the workbench can fill on every platform."""
+    return (isinstance(name, str) and bool(re.fullmatch(r"[\w-][\w.-]*", name)) and ".." not in name
+            and Path(name).suffix.lower() in ALLOWED_IMAGE_EXTS
+            and not re.match(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\.", name, re.I))
 
 
 def is_forbidden_local_doc_href(href: str) -> bool:
@@ -437,13 +445,15 @@ def load_manifest(article_dir: Path) -> dict:
         return {"images": []}
     try:
         data = json.loads(mp.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {"images": []}
-    except (OSError, json.JSONDecodeError):
+        return data if isinstance(data, dict) and isinstance(data.get("images"), list) else {"images": []}
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {"images": []}
 
 
-def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
+def matching_manifest_entries(manifest: dict, rel_src: str) -> list[dict]:
+    """Match the builder's lookup order, retaining ambiguous matches for lint."""
     base = Path(rel_src).name
+    matches = []
     for item in manifest.get("images") or []:
         if not isinstance(item, dict):
             continue
@@ -456,8 +466,8 @@ def find_manifest_entry(manifest: dict, rel_src: str) -> dict | None:
             or f"assets/{f_main}" == rel_src
             or f"assets/{f_en}" == rel_src
         ):
-            return item
-    return None
+            matches.append(item)
+    return matches
 
 
 @lru_cache(maxsize=16)
@@ -471,16 +481,18 @@ def inspect_markdown(text: str) -> dict:
     return json.loads(proc.stdout)
 
 
-def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> list[dict]:
+def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str, *, manifest: dict | None = None) -> list[dict]:
     """Return ordered list of visual slots referenced by draft.<lang>.md, resolved for lang."""
-    manifest = load_manifest(article_dir)
+    if manifest is None:
+        manifest = load_manifest(article_dir)
     slots: list[dict] = []
     seen_paths: set[str] = set()
 
     images = inspect_markdown(draft_text)["images"] if "![" in draft_text else []
     for image in images:
         md_alt, raw_src, md_caption = image["alt"], image["src"], image["caption"]
-        entry = find_manifest_entry(manifest, raw_src)
+        matches = matching_manifest_entries(manifest, raw_src)
+        entry = matches[0] if matches else None
         rel_path = raw_src
         if entry and lang == "en" and entry.get("file_en"):
             rel_path = f"assets/{entry['file_en']}"
@@ -524,13 +536,19 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str) -> 
     return slots
 
 
-def extract_svg_texts(svg_path: Path) -> list[str]:
+def extract_svg_texts(svg_path: Path, *, strict: bool = False) -> list[str]:
     """Extract readable <text>/<tspan> strings from an SVG file without executing scripts."""
     if not svg_path.is_file():
+        if strict:
+            raise FileNotFoundError(svg_path)
         return []
     try:
-        root = ET.fromstring(svg_path.read_text(encoding="utf-8", errors="replace"))
-    except ET.ParseError:
+        root = ET.fromstring(svg_path.read_text(encoding="utf-8", errors="strict" if strict else "replace"))
+        if strict and root.tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
+            raise ValueError("Expected an SVG document")
+    except (ET.ParseError, UnicodeError) as exc:
+        if strict:
+            raise ValueError("Invalid SVG document") from exc
         return []
     texts: list[str] = []
     for elem in root.iter():

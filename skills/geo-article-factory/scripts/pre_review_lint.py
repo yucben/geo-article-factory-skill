@@ -25,6 +25,9 @@ from audit_helpers import (  # noqa: E402
     extract_leading_h1,
     extract_markdown_urls,
     extract_svg_texts,
+    is_upload_filename,
+    load_manifest,
+    matching_manifest_entries,
     resolve_referenced_assets,
     publish_url_key,
     inspect_markdown,
@@ -94,6 +97,55 @@ def audit_copy(path: Path, workspace: Path) -> tuple[list[str], list[str], dict]
     return errors, warnings, result
 
 
+def audit_visual_plan(draft: str, lang: str, manifest: dict, slots: list[dict], require_cover: bool,
+                      warnings: list[str]) -> list[str]:
+    """Check actual body figures. Review slots can also include unplaced SVGs."""
+    parsed = inspect_markdown(draft) if "![" in draft else {}
+    images = parsed.get("images", [])
+    issues = []
+    if parsed.get("misplacedImages"):
+        issues.append(f"Place each image in its own body paragraph in draft.{lang}.md: {parsed['misplacedImages']}")
+    if require_cover and not images:
+        issues.append(f"Add a standalone cover image to draft.{lang}.md and its slot to assets/manifest.json. "
+                      'Use ![alt](assets/cover.webp "caption") even while the photo is pending.')
+
+    entries = [entry for entry in manifest["images"] if isinstance(entry, dict)]
+    if len(entries) != len(manifest["images"]):
+        issues.append("Use one object per image in assets/manifest.json.")
+    covers = [entry for entry in entries if entry.get("role") == "cover"]
+    for i, (image, slot) in enumerate(zip(images, slots)):
+        src = image["src"]
+        matches = matching_manifest_entries(manifest, src)
+        if len(matches) != 1:
+            issues.append(f"Match '{src}' to exactly one slot in assets/manifest.json (found {len(matches)}).")
+            continue
+        entry = matches[0]
+        if i == 0 and covers and covers != [entry]:
+            issues.append(f"Place the single role=cover slot first in draft.{lang}.md.")
+        slot_id = entry.get("id")
+        if slot_id and sum(item.get("id") == slot_id for item in entries) > 1:
+            issues.append(f"Give '{src}' a unique slot id in assets/manifest.json.")
+        main = entry.get("file")
+        filename = (entry.get("file_en") if lang == "en" else "") or main
+        if (not isinstance(filename, str) or "/" in filename or "\\" in filename or not Path(filename).suffix
+                or slot["rel_path"] != f"assets/{filename}"
+                or src not in (slot_id, main, filename, f"assets/{main}", f"assets/{filename}")):
+            issues.append(f"Use assets/<filename> for '{src}' and set the matching file in assets/manifest.json.")
+        elif any(item is not entry and filename in (item.get("file"), item.get("file_en")) for item in entries):
+            issues.append(f"Assign '{filename}' to one slot in assets/manifest.json.")
+        elif not slot["is_svg"] and not slot["full_path"].is_file():
+            if not is_upload_filename(filename):
+                issues.append(f"Choose an uploadable photo filename for '{src}', e.g. cover.webp.")
+            if not isinstance(slot_id, str) or not slot_id.strip():
+                warnings.append(f"VISUAL_PLAN: Set an id for '{src}' in assets/manifest.json to fill this slot in the workbench.")
+        for field in ("alt", "caption"):
+            # Markdown overrides manifest values, including whitespace. English requires its own alt.
+            value = image[field] or entry.get(f"{field}_{lang}")
+            if not isinstance(value, str) or not value.strip():
+                issues.append(f"Add {field} for '{src}' in draft.{lang}.md or set {field}_{lang} in assets/manifest.json.")
+    return issues
+
+
 def lint_language(
     article_dir: Path,
     profile: dict,
@@ -104,6 +156,7 @@ def lint_language(
     state_title: str = "",
     allow_unverified_first_party: bool = False,
     expected_url: str = "",
+    require_visual_plan: bool = False,
 ) -> dict:
     draft_path = article_dir / f"draft.{lang}.md"
     errors: list[str] = []
@@ -121,7 +174,12 @@ def lint_language(
         }
 
     draft_text = draft_path.read_text(encoding="utf-8")
-    slots = resolve_referenced_assets(article_dir, lang, draft_text)
+    manifest = load_manifest(article_dir)
+    slots = resolve_referenced_assets(article_dir, lang, draft_text, manifest=manifest)
+    cms_cfg = profile.get("cms_constraints") or {}
+    plan_findings = errors if require_visual_plan else warnings
+    for issue in audit_visual_plan(draft_text, lang, manifest, slots, cms_cfg.get("require_cover_image", True), warnings):
+        plan_findings.append(f"VISUAL_PLAN: {issue}")
 
     # Collect all text surfaces to check terminology rules against
     surfaces: list[tuple[str, str]] = [(draft_path.name, draft_text)]
@@ -131,13 +189,20 @@ def lint_language(
             surfaces.append((f"image-alt:{slot['id']}", slot["alt"]))
         if slot["caption"]:
             surfaces.append((f"image-caption:{slot['id']}", slot["caption"]))
+        fp: Path = slot["full_path"]
+        if require_visual_plan and not fp.resolve().is_relative_to(article_dir.resolve()):
+            errors.append(f"VISUAL_PLAN: Keep '{slot['rel_path']}' inside the article directory.")
+            continue
         if slot["is_svg"]:
-            fp: Path = slot["full_path"]
-            if fp.is_file():
-                svg_lines = extract_svg_texts(fp)
-                svg_text_count += len(svg_lines)
-                if svg_lines:
-                    surfaces.append((f"svg:{slot['rel_path']}", "\n".join(svg_lines)))
+            try:
+                svg_lines = extract_svg_texts(fp, strict=True)
+            except (ValueError, OSError):
+                plan_findings.append(f"VISUAL_PLAN: Save a valid UTF-8 SVG at '{slot['rel_path']}' before review.")
+                # Keep legacy terminology checks for any text the original extractor can still read.
+                svg_lines = [] if require_visual_plan else extract_svg_texts(fp)
+            svg_text_count += len(svg_lines)
+            if svg_lines:
+                surfaces.append((f"svg:{slot['rel_path']}", "\n".join(svg_lines)))
 
     # 0. Profile verified_links host hygiene (catch cross-client domain leaks before blind review)
     errors.extend(audit_profile_verified_links_hosts(profile))
@@ -173,7 +238,6 @@ def lint_language(
         )
 
     # 2b. Chinese SEO title length check (SERP display budget including optional CMS site suffix)
-    cms_cfg = profile.get("cms_constraints") or {}
     zh_warn = int(cms_cfg.get("zh_title_warn_chars", 30))
     zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
     title_suffix = str(cms_cfg.get("title_suffix") or "")
@@ -294,6 +358,7 @@ def lint_article(article_dir: Path, state: dict, lang: str = "", *, profile_path
             skip_defensive_copy=skip_defensive_copy,
             state_title=str(state_titles.get(lang) or ""),
             expected_url=(state.get("expected_urls") or {}).get(lang, ""),
+            require_visual_plan="visual_plan_version" in state,
             allow_unverified_first_party=allow_unverified_first_party,
         )
         for lang in langs

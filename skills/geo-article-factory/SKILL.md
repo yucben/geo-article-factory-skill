@@ -81,7 +81,7 @@ This creates a self-contained project folder `profiles/<site-id>/` (`profile.jso
 
 ---
 
-## Phase 1: Auto-Workbench → Sync Sitemap → Draft → Pre-Lint → Blind Score → Preview
+## Phase 1: Auto-Workbench → Sync Sitemap → Draft & Plan Images → Pre-Lint → Blind Score → Preview
 
 Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO object** (`C端`, `B端`, `主B辅C`, or `主C辅B`), **Article title(s)**, **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
 
@@ -131,11 +131,14 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO ob
      - `> [!HERO-CTA]` right after summary: 1–2 verified links rendered as primary solid + secondary outlined pill buttons.
      - Recommended B2B decision-guide spine: Core Definition → Step-by-Step Verification (`Step 1..N`) → Comparison Table → Buyer Question-to-Verify 2-Column Table → Pre-Quote Preparation Checklist → FAQ.
    - **Rich Contextual Internal Linking**: Weave **3–6 contextual internal links** across core H2/H3 arguments using descriptive anchor text. Every URL MUST come verbatim from `profile.verified_links` / `fact-sheet.md` (plus any planned batch sibling URLs) and respect the language's URL prefix (`lang_url_rules`).
-   - Place image references pointing to `assets/<filename>` with grounded `alt` / caption text (first image = overview cover). Author any static `.svg` flowchart(s) into `articles/<slug>/assets/` before blind review so diagram labels are audited together with prose.
+   - **Plan images before the first review.** Write `assets/manifest.json` and `assets/image-brief.md` using the [visual guide](references/visuals-and-svg.md). Give each slot a stable ID and filename. Put each image on its own line between blank lines, e.g. `![](assets/cover.webp)`. Put the cover first when required. Supply grounded Alt and captions for each language in the manifest. Inline Markdown values take precedence.
+   - Finish and inspect referenced SVGs before scoring. Reserve ordinary photo paths now. Photos can arrive later. Use a placeholder in the preview and mark sourcing as pending in the brief. Never invent details about a photo you have not seen.
    - End with a `> [!CTA]` block containing 1–2 concrete next-step conversion links from the active profile's verified link pool.
 2. **Pass 2 (compliance trim)**: Audit against the profile's `compliance_redlines` and the KB's compliance section. Replace overreach with real standards/tests/workflows—state boundaries cleanly once without hedging adverbs or blanket disclaimers.
 
 ### Step 1.3: Deterministic Pre-Review Lint Gate (Mandatory Before Blind Scoring)
+For new articles (`visual_plan_version` in `state.json`), resolve `VISUAL_PLAN` errors before scoring. For existing articles, inspect the warnings and preserve their review history. A site with `cms_constraints.require_cover_image=false` can still publish text-only articles.
+
 Every review entry point (prompt generation, automated review, and manual report ingestion) runs the same checks before proceeding. Inspect warnings, including site-specific SVG wording suggestions. To check a draft separately, run the zero-LLM lint gate across `draft.<lang>.md`, referenced `.svg` `<text>` nodes, and `assets/manifest.json` captions:
 
 ```bash
@@ -171,21 +174,24 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
    - **Never report PASS after editing `draft.<lang>.md` or `.svg` without re-running blind review**: `run_panel_review.py` locks `draft_sha256` and `svg_hashes`, and locks the effective captions and alt text for the reviewed language. Legacy reviews still use the full asset manifest. A photo replacement at the same path requires a fresh build and verification. A changed draft, referenced SVG or review-visible caption also requires a fresh blind review.
 
 ### Step 1.5: Secondary Language Localization (For Bilingual Profiles)
-If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `pre_review_lint.py` + multi-vendor blind review on `draft.en.md`.
+Reuse the planned slots and localize each Alt and caption. Reserve `file_en` only for a separate English image. If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `pre_review_lint.py` + multi-vendor blind review on `draft.en.md`.
 
-### Step 1.6: Visual Processing, Preview Folder & Image Brief (Phase Break)
-1. Process any new/AI-generated photos and self-check SVG diagrams with `asset_tool.mjs` (never write ad-hoc `node -e sharp` scripts):
+### Step 1.6: Fill Photo Slots & Preview (Phase Break)
+
+**Preview at any stage** once a draft exists. Missing photos appear as placeholders. Local preview neither runs nor requires blind reviews.
+
+```bash
+node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
+```
+
+1. Set the phase to `awaiting_human_assets` when waiting for photos. Share `preview/index.html` and `assets/image-brief.md`. Label each image as pending, real (include its source), AI-generated or AI SVG. Pause for the user's assets or approval.
+2. Fill existing slots in the workbench, or use the command below. Add `--lang en` only for a reserved `file_en`. Check the photo against the approved description, source rights, crop and legibility. If the picture contradicts the text, choose another image or correct the text and review the affected language.
    ```bash
-   node <SKILL_DIR>/scripts/asset_tool.mjs ingest \
-     --article-dir articles/<slug> --input <photo> --slot <slot-id> --source <real_photo|ai_generated>
-   node <SKILL_DIR>/scripts/asset_tool.mjs rasterize-svg --input articles/<slug>/assets/<diagram>.svg
+   node <SKILL_DIR>/scripts/asset_tool.mjs ingest --article-dir articles/<slug> --input <photo> --slot <slot-id> --source <real_photo|ai_generated>
+   python3 <SKILL_DIR>/scripts/verify_html.py --article-dir articles/<slug> --review-status
    ```
-2. Write/update `articles/<slug>/assets/image-brief.md` and `articles/<slug>/assets/manifest.json`.
-3. Build local preview HTML:
-   ```bash
-   node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
-   ```
-4. Set `state.json` phase to `awaiting_human_assets`, explicitly label every visual in your handoff as **Real Photo** vs **AI-Generated** vs **AI SVG**, and **STOP** for human review / human-sourced photos.
+3. Check each language separately. `passed` preserves the review even if a planned photo has just arrived. `missing_assets` lists files still needed. For `stale`, inspect the errors and re-review only the affected language. For incomplete panels, resume Step 1.4. Check any in-progress review before starting another. Preserve old records and fingerprints.
+4. Rebuild the preview after replacing images. A local status check reads existing records only. Every changed image still requires a fresh Phase 2 build and verification before export.
 
 ---
 
