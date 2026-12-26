@@ -296,12 +296,15 @@ class WorkbenchServerTest(unittest.TestCase):
         write = workbench.atomic_write_text
 
         def fail_second(path, content):
-            if path == en:
+            # The server resolves the workspace, including Windows short temp paths.
+            if path.samefile(en):
                 raise OSError("draft write failed")
             write(path, content)
 
         with patch.object(workbench, "atomic_write_text", side_effect=fail_second):
-            self.assertEqual(self._req("POST", url, upload)[0], 400)
+            code, response = self._req("POST", url, upload)
+            self.assertEqual(code, 400)
+            self.assertEqual(response["error"], "draft write failed")
         for path, old in expected.items():
             self.assertEqual(path.read_bytes(), old)
         en.write_bytes(b"![Cover][hero]\n\n[hero]: assets/hero.webp\n")
