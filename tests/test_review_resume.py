@@ -37,8 +37,8 @@ class ReviewResumeTest(unittest.TestCase):
             capture_output=True, text=True, check=True,
         )
         self.art = Path(json.loads(init.stdout)["article_dir"])
-        self.draft = self.art / "draft.zh.md"
-        self.draft.write_text("# 盲评重试测试\n\n正文第一版。\n", encoding="utf-8")
+        self.write_cover()
+        self.write_draft("正文第一版。")
 
         self.config_path = self.ws / "stub-config.json"
         self.log_path = self.ws / "stub-calls"
@@ -87,6 +87,16 @@ class ReviewResumeTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def write_cover(self, *, caption_zh: str = "评审表各项得分", caption_en: str = "Review scores") -> None:
+        image = {"id": "cover", "role": "cover", "file": "cover.webp",
+                 "caption_zh": caption_zh, "caption_en": caption_en}
+        (self.art / "assets/manifest.json").write_text(json.dumps({"images": [image]}), encoding="utf-8")
+
+    def write_draft(self, body: str) -> None:
+        (self.art / "draft.zh.md").write_text(
+            f"# 盲评重试测试\n\n![评审表](assets/cover.webp)\n\n{body}\n", encoding="utf-8"
+        )
 
     def set_behaviors(self, config: dict) -> None:
         self.config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -214,13 +224,13 @@ class ReviewResumeTest(unittest.TestCase):
             REVIEWER_A: {"mode": "success", "score": 82, "factual": 24},
             REVIEWER_B: {"mode": "success", "score": 82, "factual": 24},
         })
-        self.draft.write_text("# 盲评重试测试\n\n正文第一版。\n", encoding="utf-8")
+        self.write_draft("正文第一版。")
         out1 = self.run_panel(1)
         self.assertEqual(out1["decision"], "revise_for_next_round")
-        self.draft.write_text("# 盲评重试测试\n\n正文第二版。\n", encoding="utf-8")
+        self.write_draft("正文第二版。")
         out2 = self.run_panel(2)
         self.assertEqual(out2["decision"], "revise_for_next_round")
-        self.draft.write_text("# 盲评重试测试\n\n正文第三版。\n", encoding="utf-8")
+        self.write_draft("正文第三版。")
         out3 = self.run_panel(3)
         self.assertEqual(out3["decision"], "pass_fallback_80")
         self.assertEqual(out3["mean_score"], 82.0)
@@ -245,7 +255,7 @@ class ReviewResumeTest(unittest.TestCase):
             REVIEWER_A: {"mode": "success", "score": 90, "factual": 25},
             REVIEWER_B: {"mode": "success", "score": 87, "factual": 24},
         })
-        self.draft.write_text("# 盲评重试测试\n\n正文已变更。\n", encoding="utf-8")
+        self.write_draft("正文已变更。")
         out2 = self.run_panel(2)
         self.assertEqual(out2["reused_reviewers"], [])
         self.assertEqual(self.calls().count(REVIEWER_A), 2)
@@ -315,7 +325,7 @@ class ReviewResumeTest(unittest.TestCase):
             REVIEWER_A: {"mode": "fail"},
             REVIEWER_B: {"mode": "success", "score": 88, "factual": 24},
         })
-        self.draft.write_text("# 盲评重试测试\n\n身份测试版。\n", encoding="utf-8")
+        self.write_draft("身份测试版。")
         out3 = self.run_panel(1)
         self.assertEqual(out3["decision"], "needs_second_vendor")
         summary_path = self.art / "reviews" / "zh-round-1" / "summary.json"
@@ -334,22 +344,18 @@ class ReviewResumeTest(unittest.TestCase):
         self.assertEqual(self.calls().count(REVIEWER_B), before_b + 1)
 
     def test_english_caption_does_not_cancel_pending_chinese_report(self) -> None:
-        self.draft.write_text("# 盲评测试\n\n![](assets/x.webp)\n", encoding="utf-8")
-        manifest = self.art / "assets" / "manifest.json"
         for rnd in (1, 2):
-            manifest.write_text(json.dumps({"images": [{"id": "x", "file": "x.webp", "caption_en": str(rnd)}]}), encoding="utf-8")
+            self.write_cover(caption_en=f"Review scores, round {rnd}")
             out = self.run_panel(rnd)
         self.assertEqual(out["reused_reviewers"], [REVIEWER_B])
 
     def test_changed_input_fingerprint_prevents_reuse(self) -> None:
-        self.draft.write_text("# 盲评测试\n\n![](assets/x.webp)\n", encoding="utf-8")
         self.run_panel(1)
         self.set_behaviors({
             REVIEWER_A: {"mode": "success", "score": 90, "factual": 25},
             REVIEWER_B: {"mode": "success", "score": 87, "factual": 24},
         })
-        manifest = self.art / "assets" / "manifest.json"
-        manifest.write_text(json.dumps({"images": [{"id": "x", "file": "x.webp", "caption_zh": "变化"}]}, ensure_ascii=False), encoding="utf-8")
+        self.write_cover(caption_zh="评审表最新得分")
         out = self.run_panel(2)
         self.assertEqual(out["reused_reviewers"], [])
         self.assertEqual(self.calls().count(REVIEWER_B), 2)
@@ -381,7 +387,7 @@ class ReviewResumeTest(unittest.TestCase):
             REVIEWER_A: {"mode": "fail"},
             REVIEWER_B: {"mode": "success", "score": 88, "factual": 24},
         })
-        self.draft.write_text("# 盲评重试测试\n\n另一版草稿。\n", encoding="utf-8")
+        self.write_draft("另一版草稿。")
         out_needs = self.run_panel(1)
         self.assertEqual(out_needs["decision"], "needs_second_vendor")
         summary_path = self.art / "reviews" / "zh-round-1" / "summary.json"
@@ -416,7 +422,7 @@ class ReviewResumeTest(unittest.TestCase):
         self.assertEqual(self.calls().count(REVIEWER_B), 2)
 
         # Fresh scenario: report carrying a P0 is valid raw JSON but never reusable.
-        self.draft.write_text("# 盲评重试测试\n\nP0 版本。\n", encoding="utf-8")
+        self.write_draft("P0 版本。")
         self.set_behaviors({
             REVIEWER_A: {"mode": "fail"},
             REVIEWER_B: {"mode": "success", "score": 88, "factual": 24, "p0": ["Unsupported claim"]},

@@ -394,12 +394,15 @@ async function encodeImageToWebp(filePath, tier, maxEdgeCap = 2000) {
   let origWidth = null;
   let origHeight = null;
 
+  const meta = await sharp(rawBuf).metadata();
+  if ((meta.format === 'svg') !== (ext === '.svg')) {
+    throw new Error(`SVG content and file extension disagree: ${path.basename(filePath)}`);
+  }
   if (ext === '.svg') {
     pipeline = sharp(rawBuf, { density: 192 })
       .resize({ width: tier.svgMax, height: tier.svgMax, fit: 'inside', withoutEnlargement: true })
       .webp({ quality: tier.svgQ });
   } else {
-    const meta = await sharp(rawBuf).metadata();
     origWidth = meta.width || null;
     origHeight = meta.height || null;
     const cap = Math.min(tier.maxEdge, maxEdgeCap);
@@ -780,11 +783,17 @@ ${css}
 async function main() {
   if (process.argv[2] === '--inspect-markdown') {
     const raw = stripLeadingH1(fs.readFileSync(0, 'utf8'));
-    const { bodyMd } = extractSpecialBlocks(raw);
+    const { bodyMd, ...special } = extractSpecialBlocks(raw);
     const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
     const hrefs = md.parse(raw, {}).flatMap(token => token.children || [])
       .filter(token => token.type === 'link_open').map(token => token.attrGet('href'));
-    console.log(JSON.stringify({ images: extractImageSlots(md.parse(bodyMd, {})), hrefs }));
+    const body = md.parse(bodyMd, {});
+    const images = extractImageSlots(body);
+    // extractImageSlots consumes standalone figures. Remaining images bypass asset compilation.
+    const misplacedImages = [body, ...Object.values(special).map(block => md.parse(block, {}))]
+      .flat().flatMap(token => token.children || [])
+      .filter(token => token.type === 'image').map(token => token.attrGet('src'));
+    console.log(JSON.stringify({ images, misplacedImages, hrefs }));
     return;
   }
   const args = parseArgs(process.argv);
@@ -795,7 +804,11 @@ async function main() {
   const manifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
   const manifestShaSnapshot = manifestRaw !== null ? sha256Text(manifestRaw) : null;
   const manifest = manifestRaw !== null ? JSON.parse(manifestRaw) : { images: [] };
-  const langs = args.langs || state.languages || profile.languages || ['zh'];
+  const requested = args.langs || state.languages || profile.languages || ['zh'];
+  const langs = args.mode === 'preview' && !args.langs
+    ? requested.filter(lang => fs.existsSync(path.join(articleDir, `draft.${lang}.md`)))
+    : requested;
+  if (!langs.length) throw new Error('Draft markdown missing: create a draft before building.');
 
   const tiers = [
     { name: 'high', maxEdge: 1800, photoQ: 84, svgMax: 1600, svgQ: 86 },

@@ -57,19 +57,20 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 UI_DIR = SCRIPTS_DIR / "workbench_ui"
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import ALLOWED_IMAGE_EXTS, inspect_markdown, is_upload_filename  # noqa: E402
 from copy_check import check_copy  # noqa: E402
 from doctor import install_node_deps, probe_readiness  # noqa: E402
 from export_publish_bundle import _check_verified_and_fresh, export_bundle  # noqa: E402
 from profile_loader import GEO_AUDIENCES, LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env, windows_no_window_kwargs  # noqa: E402
 from version_check import check_for_update  # noqa: E402
+from verify_html import review_status  # noqa: E402
 import workbench_planner as wp  # noqa: E402
 
 configure_utf8_stdio()
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".jfif"}
 ALLOWED_KB_EXTS = {".md", ".markdown", ".txt"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_KB_BYTES = 15 * 1024 * 1024
@@ -171,6 +172,162 @@ def sanitize_filename(name: str) -> str:
     if ext not in ALLOWED_IMAGE_EXTS:
         raise ValueError(f"Unsupported image extension: {ext or '(none)'}")
     return f"{stem[:80]}{ext}"
+
+
+def _prepare_upload(raw: bytes, filename: str, final_name: str) -> bytes:
+    if Path(filename).suffix == ".svg":
+        try:
+            root = ET.fromstring(raw.decode("utf-8-sig"))
+        except (ET.ParseError, LookupError) as exc:
+            raise ValueError("请上传有效的 SVG 图片。") from exc
+        if root.tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
+            raise ValueError("请上传有效的 SVG 图片。")
+        return raw
+
+    with tempfile.TemporaryDirectory(prefix="geo-upload-") as tmp:
+        src = Path(tmp) / ("input" + Path(filename).suffix)
+        dst = Path(tmp) / ("output" + Path(final_name).suffix)
+        src.write_bytes(raw)
+        try:
+            proc = run_utf8(
+                ["node", str(SCRIPTS_DIR / "asset_tool.mjs"), "prepare-upload",
+                 "--input", str(src), "--output", str(dst)], cwd=SCRIPTS_DIR, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("图片处理失败，请检查 Node.js 和 sharp 后重试。") from exc
+        if proc.returncode or not dst.is_file() or not dst.stat().st_size:
+            raise ValueError("图片处理失败，请检查图片内容、扩展名和 sharp 安装。")
+        return dst.read_bytes()
+
+
+def _upload_target(assets: Path, name: str) -> Path:
+    if not is_upload_filename(name):
+        raise ValueError("请检查清单中的图片文件名。")
+    path = assets / name
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("请选择普通图片文件。")
+    return path
+
+
+def _save_asset_upload(d: Path, body: dict, filename: str, raw: bytes) -> tuple[str, int]:
+    """Called under the same article lock as manifest and draft edits."""
+    assets = d / "assets"
+    mp = assets / "manifest.json"
+    archive = assets / "raw"
+    def check_paths():
+        if any(p.is_symlink() or p.resolve() != p for p in (assets, archive, mp)):
+            raise ValueError("Assets directory escapes article sandbox")
+
+    check_paths()
+    original = mp.read_bytes() if mp.exists() else None
+    current_sha = sha256_bytes(original) if original is not None else ""
+    if body.get("base_sha256", current_sha) != current_sha:
+        raise FileExistsError("图片清单已更新，请刷新后重试。")
+    manifest = (json.loads(original, parse_float=_finite_float, parse_constant=_finite_float)
+                if original is not None else {"images": []})
+    images = manifest.get("images") if isinstance(manifest, dict) else None
+    if not isinstance(images, list) or any(not isinstance(item, dict) for item in images):
+        raise ValueError("请检查 assets/manifest.json 的图片清单。")
+
+    slot_id = str(body.get("slot_id") or "").strip()
+    lang = str(body.get("lang_slot") or "zh").strip()
+    if lang not in ("zh", "en"):
+        raise ValueError("Invalid lang_slot")
+    matches = [item for item in images if slot_id and item.get("id") == slot_id]
+    if len(matches) > 1:
+        raise ValueError("图片槽位 ID 重复，请先检查清单。")
+    entry = matches[0] if matches else None
+    field = "file_en" if lang == "en" and entry and entry.get("file_en") else "file"
+    old_name = entry.get(field) if entry else None
+    final_name = filename
+    if old_name:
+        old_path = _upload_target(assets, old_name)
+        # Raster substitutions retain the reviewed path. Switching to/from SVG
+        # changes review-visible content and must remain a distinct draft edit.
+        svg_switch = (old_path.suffix.lower() == ".svg") != filename.endswith(".svg")
+        final_name = old_path.with_suffix(Path(filename).suffix).name if svg_switch else old_name
+    target = _upload_target(assets, final_name)
+    for item in images:
+        for key in ("file", "file_en"):
+            name = item.get(key)
+            if not name:
+                continue
+            if not isinstance(name, str):
+                raise ValueError("请检查清单中的图片文件名。")
+            if name.casefold() != final_name.casefold():
+                continue
+            if item is not entry:
+                raise ValueError("该文件名已分配给其他图片槽位。")
+            if key != field and name != old_name:
+                raise ValueError("该文件名已分配给另一语言的图片。")
+    if entry is None:
+        new_id = slot_id or Path(final_name).stem
+        if any(item.get("id") == new_id for item in images):
+            raise ValueError("该图片 ID 已存在，请选择对应槽位。")
+        entry = {
+            "id": new_id, "role": "cover" if not images else "scene",
+            **{key: body.get(key, "") for key in ("alt_zh", "alt_en", "caption_zh", "caption_en")},
+        }
+        images.append(entry)
+    entry[field] = final_name
+    entry["source"] = "human_upload"
+
+    edits = []
+    if old_name and old_name != final_name:
+        # Changing SVG content is an editorial change. Only rewrite simple,
+        # unambiguous image destinations. Leave reference definitions to the editor.
+        pattern = re.compile(r"(?<=\]\()assets/" + re.escape(old_name) + r"(?=[\s)])")
+        for lg in ("zh", "en"):
+            dp = d / f"draft.{lg}.md"
+            if dp.is_symlink():
+                raise ValueError("请检查草稿路径。")
+            if not dp.is_file():
+                continue
+            before = dp.read_bytes()
+            text = before.decode("utf-8")
+            if "![" not in text:
+                continue
+            srcs = [img["src"] for img in inspect_markdown(text)["images"]]
+            count = srcs.count(f"assets/{old_name}")
+            if not count and old_name not in srcs:
+                continue
+            updated, changed = pattern.subn(f"assets/{final_name}", text)
+            remaining = [img["src"] for img in inspect_markdown(updated)["images"]]
+            if changed != count or old_name in remaining or f"assets/{old_name}" in remaining:
+                raise ValueError(f"请先将 {dp.name} 中的图片改成直接引用 ![](assets/{old_name})，再切换 SVG。")
+            edits.append((dp, before, updated))
+
+    previous = target.read_bytes() if target.is_file() else None
+    data = _prepare_upload(raw, filename, final_name)
+    check_paths()
+    _upload_target(assets, final_name)
+    previous_sha = sha256_bytes(previous) if previous is not None else None
+    if (sha256_file(mp) or "") != current_sha or sha256_file(target) != previous_sha:
+        raise FileExistsError("图片或清单已更新，请刷新后重试。")
+
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(5)
+    entry["raw_archive_en" if field == "file_en" else "raw_archive"] = f"assets/raw/{ts}-{filename}"
+    atomic_write_bytes(archive / f"{ts}-{filename}", raw)
+    if previous is not None:
+        atomic_write_bytes(archive / f"backup-{ts}-{final_name}", previous)
+    atomic_write_bytes(target, data)
+    written = []
+    try:
+        for dp, before, updated in edits:
+            if dp.is_symlink() or dp.read_bytes() != before:
+                raise FileExistsError("草稿已更新，请刷新后重试。")
+            atomic_write_text(dp, updated)
+            written.append((dp, before))
+        atomic_write_text(mp, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    except (OSError, ValueError):
+        for dp, before in reversed(written):
+            atomic_write_bytes(dp, before)
+        if previous is None:
+            target.unlink(missing_ok=True)
+        else:
+            atomic_write_bytes(target, previous)
+        raise
+    return final_name, len(data)
 
 
 def sanitize_kb_filename(name: str) -> str:
@@ -425,6 +582,8 @@ def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
         lines.append(f"英文标题：{en_title}")
     lines.append(f"发布日期：{state.get('publish_date', '')}")
     lines.append(f"文章的核心目的（AI 引用定位 + 转化意图）：{state.get('purpose', '')}")
+    lines.append("盲评前先写 assets/manifest.json 和 assets/image-brief.md。各语言正文用独立段落引用 ![](assets/cover.webp)，在清单里写好对应语言的 Alt 和图注，完成 SVG。照片可稍后按原文件名补齐。")
+    lines.append("可随时生成本地预览。补图后用 verify_html.py --review-status 核对各语言盲评记录，保留有效结果，重新编译并验收。")
     lines.append("内链要求：正文核心论据处自然穿插 3–6 条当前站点白名单内链（用具体描述性锚文本支撑论点，严禁编造 URL），文末 CTA 附 1–2 条转化链接。")
     return "\n".join(lines)
 
@@ -515,6 +674,34 @@ def build_article_summary(
     }
 
 
+def preview_is_current(article_dir: Path, lang: str, manifest: dict | None, state: dict) -> bool:
+    if not (article_dir / "preview" / f"preview-{lang}.html").is_file():
+        return False
+    try:
+        output = next((o for o in (manifest or {}).get("outputs", []) if o.get("lang") == lang), {})
+        inputs = output.get("inputs") or {}
+        if not inputs:
+            return False
+        titles = state.get("titles") or {}
+        if (inputs.get("draft_sha256") != sha256_file(article_dir / f"draft.{lang}.md")
+                or inputs.get("manifest_sha256") != sha256_file(article_dir / "assets/manifest.json")
+                or inputs.get("publish_date") != state.get("publish_date")
+                or inputs.get("title") != (titles.get(lang) or titles.get("zh") or titles.get("en") or state["slug"])
+                or inputs.get("explicit_meta_description") != ((state.get("meta_descriptions") or {}).get(lang) or "").strip()):
+            return False
+        # Only compare files used by this preview, including placeholders filled on disk.
+        for name in output.get("missingFiles", []):
+            if safe_resolve_child(article_dir, name).is_file():
+                return False
+        for field in ("raster_hashes", "svg_hashes"):
+            for name, digest in inputs[field].items():
+                if digest != sha256_file(safe_resolve_child(article_dir, name)):
+                    return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     state_path = article_dir / "state.json"
     state = read_json_if_exists(state_path, None)
@@ -574,7 +761,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     dist_manifest = read_json_if_exists(article_dir / "dist" / "build-manifest.json", None)
     verify_report = current_verification(article_dir, slug, required, state, wp.copy_probe_for_view(workspace))
 
-    preview_ready = {l: (article_dir / "preview" / f"preview-{l}.html").is_file() for l in langs}
+    preview_ready = {l: preview_is_current(article_dir, l, preview_manifest, state) for l in langs}
     dist_ready = {l: (article_dir / "dist" / f"{slug}-{l}.html").is_file() for l in langs}
 
     return {
@@ -592,7 +779,8 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
         "manifest_sha256": sha256_file(manifest_path) or "",
         "slots": slots,
         "asset_files": asset_files,
-        "reviews": {"history": history, "rounds": rounds},
+        "reviews": {"history": history, "rounds": rounds,
+                    "status": {lang: review_status(article_dir, lang) for lang in langs}},
         "preview": {"ready": preview_ready, "manifest": preview_manifest},
         "dist": {"ready": dist_ready, "manifest": dist_manifest, "verify": verify_report},
         "agent_prompt": build_agent_kickoff_prompt(state, article_dir),
@@ -1039,15 +1227,21 @@ def make_handler(
                     if body.get("base_sha256") != current_sha:
                         self._send_json({"error": "Conflict: manifest.json changed externally", "code": "conflict", "server_sha256": current_sha}, HTTPStatus.CONFLICT)
                         return
+                    manifest = read_json_if_exists(mp, {"images": []})
+                    previous = {item.get("id"): item for item in manifest.get("images", []) if isinstance(item, dict)}
                     cleaned = []
                     for item in images:
                         if not isinstance(item, dict):
                             continue
-                        cleaned.append({
+                        original = previous.get(item.get("id"), {})
+                        keep = original if all(original.get(k) == item.get(k) for k in ("file", "file_en")) else {}
+                        fields = {
                             k: v for k, v in item.items()
                             if k in ("id", "file", "file_en", "source", "role", "placement", "alt_zh", "alt_en", "caption_zh", "caption_en", "shooting_brief")
-                        })
-                    atomic_write_text(mp, json.dumps({"images": cleaned}, ensure_ascii=False, indent=2) + "\n")
+                        }
+                        cleaned.append({**keep, **fields})
+                    manifest["images"] = cleaned
+                    atomic_write_text(mp, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
                     new_sha = sha256_file(mp)
                     rev = compute_article_revision(d)
                 self._send_json({"ok": True, "manifest_sha256": new_sha, "revision": rev})
@@ -1250,8 +1444,6 @@ def make_handler(
                     return
                 fname_raw = str(body.get("filename") or "")
                 b64 = str(body.get("content_base64") or "")
-                slot_id = str(body.get("slot_id") or "").strip()
-                lang_slot = str(body.get("lang_slot") or "zh").strip()
                 try:
                     safe_name = sanitize_filename(fname_raw)
                     raw = base64.b64decode(b64, validate=True)
@@ -1263,67 +1455,21 @@ def make_handler(
                     return
 
                 try:
-                    assets_dir = safe_resolve_child(d, "assets")
-                    raw_dir = safe_resolve_child(assets_dir, "raw")
-                except ValueError:
-                    self._send_json({"error": "Assets directory escapes article sandbox"}, HTTPStatus.BAD_REQUEST)
+                    if d.name != m_upload.group(1) or (d / ".article.lock").is_symlink():
+                        raise ValueError("Invalid article path")
+                    with _article_write_lock(d):
+                        final_name, size = _save_asset_upload(d, body, safe_name, raw)
+                except FileExistsError as exc:
+                    self._send_json({"error": str(exc), "code": "conflict"}, HTTPStatus.CONFLICT)
                     return
-                raw_dir.mkdir(parents=True, exist_ok=True)
-                ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-                atomic_write_bytes(raw_dir / f"{ts}-{safe_name}", raw)
-
-                mp = assets_dir / "manifest.json"
-                manifest = read_json_if_exists(mp, {"images": []})
-                images = manifest.get("images") or []
-                target_entry = next((x for x in images if x.get("id") == slot_id), None) if slot_id else None
-
-                if target_entry is not None:
-                    field = "file_en" if (lang_slot == "en" and target_entry.get("file_en")) else "file"
-                    old_name = target_entry.get(field, "")
-                    if old_name:
-                        old_path = safe_resolve_child(assets_dir, old_name)
-                        if old_path.is_file():
-                            atomic_write_bytes(raw_dir / f"backup-{ts}-{old_path.name}", old_path.read_bytes())
-                    new_ext = Path(safe_name).suffix.lower()
-                    new_stem = Path(old_name).stem if old_name else Path(safe_name).stem
-                    final_name = sanitize_filename(f"{new_stem}{new_ext}")
-                    final_path = safe_resolve_child(assets_dir, final_name)
-                    atomic_write_bytes(final_path, raw)
-                    target_entry[field] = final_name
-                    target_entry["source"] = "human_upload"
-                    atomic_write_text(mp, json.dumps({"images": images}, ensure_ascii=False, indent=2) + "\n")
-
-                    if old_name and old_name != final_name:
-                        for lg in ("zh", "en"):
-                            dp = d / f"draft.{lg}.md"
-                            if dp.is_file():
-                                txt = dp.read_text(encoding="utf-8")
-                                updated = txt.replace(f"assets/{old_name}", f"assets/{final_name}")
-                                if updated != txt:
-                                    atomic_write_text(dp, updated)
-                else:
-                    final_name = safe_name
-                    final_path = safe_resolve_child(assets_dir, final_name)
-                    if final_path.is_file():
-                        atomic_write_bytes(raw_dir / f"backup-{ts}-{final_path.name}", final_path.read_bytes())
-                    atomic_write_bytes(final_path, raw)
-                    new_id = slot_id or Path(final_name).stem
-                    images.append({
-                        "id": new_id,
-                        "file": final_name,
-                        "source": "human_upload",
-                        "role": "cover" if not images else "scene",
-                        "alt_zh": body.get("alt_zh", ""),
-                        "alt_en": body.get("alt_en", ""),
-                        "caption_zh": body.get("caption_zh", ""),
-                        "caption_en": body.get("caption_en", ""),
-                    })
-                    atomic_write_text(mp, json.dumps({"images": images}, ensure_ascii=False, indent=2) + "\n")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
 
                 self._send_json({
                     "ok": True,
                     "file": final_name,
-                    "bytes": len(raw),
+                    "bytes": size,
                     "url": f"/api/articles/{m_upload.group(1)}/asset/{final_name}",
                     "detail": build_article_detail(d, workspace),
                 })

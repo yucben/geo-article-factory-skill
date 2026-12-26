@@ -59,7 +59,8 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 *(On native Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
 
 ### Two-Phase Production Flow
-- **Phase 1**: Auto-open workbench (`workbench.py --ensure-running --open`) → refresh `sitemap-links.json` (`sync_sitemap.py`) → initialize single/batch workspace (`init_article.py` / `init_batch.py`) & verbatim `fact-sheet.md` → two-pass draft → deterministic lint (`pre_review_lint.py`) → multi-vendor blind review loop (`≥85.0` target, `≥80.0` round-3 fallback, SHA-256 anti-stale lock) → visual ingest (`asset_tool.mjs`) & local `preview/index.html` breakpoint.
+- **Phase 1**: Auto-open workbench (`workbench.py --ensure-running --open`) → refresh `sitemap-links.json` (`sync_sitemap.py`) → initialize single/batch workspace (`init_article.py` / `init_batch.py`) & verbatim `fact-sheet.md` → draft with image slots, localized Alt and captions, and finished SVGs → deterministic lint (`pre_review_lint.py`) → multi-vendor blind review loop (`≥85.0` target, `≥80.0` round-3 fallback, SHA-256 anti-stale lock) → visual ingest (`asset_tool.mjs`) & local `preview/index.html` breakpoint.
+- **Photo handoff**. Preview the draft at any point. Fill reserved slots in the workbench or with `asset_tool.mjs ingest`. Check each language with `verify_html.py --article-dir articles/<slug> --review-status`. Photos at the same path preserve current reviews. Rebuild and verify after replacing photos. Re-review languages affected by changes to text, Alt, captions, image paths or SVGs.
 - **Phase 2**: Deterministic Base64 WebP HTML build (`build_html.mjs`, 192-DPI SVG rasterization, scoped `--gf-*` CSS, automatic byte-budget guard) → hard contract verification (`verify_html.py --require-review-gate`) → clean bundle export (`export_publish_bundle.py`) → optional CMS publishing via `geo-cms-publisher` and on-demand `audit_site_links.py`.
 
 ---

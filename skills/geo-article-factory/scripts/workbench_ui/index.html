@@ -335,7 +335,7 @@
             <section class="step-panel step-panel-scroll" id="panel-assets" hidden>
               <div class="paper-inner-col paper-inner-wide">
                 <div class="panel-toolbar">
-                  <div class="muted small">支持拖拽或点击替换 <code>.jpg</code> / <code>.png</code> / <code>.webp</code> / <code>.svg</code>，旧图自动备份至 <code>assets/raw/</code>；点击放大图标可查看原图。</div>
+                  <div class="muted small">点击或拖入照片即可补图，系统会沿用原文件名并备份原图。补图后请重新编译验收。修改正文、有效 Alt、图注或 SVG 后，请核对盲评状态。</div>
                   <div class="toolbar-right">
                     <button type="button" class="btn btn-quiet btn-sm" id="btnSaveManifest">保存 Alt 与图注</button>
                     <label class="btn btn-primary btn-sm upload-btn">
@@ -356,7 +356,7 @@
                   <div class="seg-group" id="previewLangToggle"></div>
                   <div class="seg-group" id="previewKindToggle">
                     <button type="button" class="seg-btn active" data-kind="dist">正式成品</button>
-                    <button type="button" class="seg-btn" data-kind="preview">占位预览</button>
+                    <button type="button" class="seg-btn" data-kind="preview">本地预览</button>
                   </div>
                   <div class="seg-group" id="viewportToggle">
                     <button type="button" class="seg-btn active" data-vp="desktop">桌面宽屏</button>
@@ -383,7 +383,7 @@
                   <iframe id="previewFrame" title="文章预览" sandbox="allow-same-origin"></iframe>
                 </div>
                 <div class="preview-empty" id="previewEmpty" hidden>
-                  <p class="muted">当前模式尚未编译 HTML。</p>
+                  <p class="muted">暂无当前版本的 HTML。缺图时可以先看占位预览。</p>
                   <button type="button" class="btn btn-primary btn-sm" id="btnQuickBuildPreview">立即编译预览</button>
                 </div>
               </div>

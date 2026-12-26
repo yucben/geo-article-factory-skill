@@ -103,6 +103,7 @@ def main() -> int:
 
     state = {
         "schema_version": 2,
+        "visual_plan_version": 1,
         "slug": slug,
         "site": profile["id"],
         "profile_id": profile["id"],

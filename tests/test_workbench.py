@@ -26,6 +26,10 @@ if __package__:
 else:
     from test_copy_check import CHECKER, MANIFEST
 
+SAMPLE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1Jr"
+    "AAAAD0lEQVR4nGNgaGAAIQgFAA4OAgFhGn2EAAAAAElFTkSuQmCC"
+)
 SAMPLE_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240">'
     b'<rect width="640" height="240" fill="#F6F5EC"/>'
@@ -170,6 +174,281 @@ class WorkbenchServerTest(unittest.TestCase):
             self.assertFalse(report["check_defensive_copy_available"])
             self.assertTrue(self._req("GET", "/api/health?quick=1")[1]["ok"])
         self.assertTrue(self._req("GET", "/api/health")[1]["installation_complete"])
+
+    def _planned_upload(self):
+        article = self.ws / "articles" / "planned-upload"
+        assets = article / "assets"
+        assets.mkdir(parents=True)
+        (article / "state.json").write_text(json.dumps({
+            "slug": article.name, "site": "example-b2b-bilingual", "languages": ["zh", "en"],
+        }), encoding="utf-8")
+        entry = {
+            "id": "cover", "role": "cover", "file": "hero.webp", "file_en": "hero-EN.jpeg",
+            "alt_zh": "车间", "caption_zh": "车间全景", "alt_en": "Shop", "caption_en": "Shop view",
+        }
+        (assets / "manifest.json").write_text(json.dumps({"images": [entry], "version": 1}), encoding="utf-8")
+        for lang in ("zh", "en"):
+            (article / f"draft.{lang}.md").write_bytes(b"# Title\r\n\r\n![](assets/hero.webp)\r\n")
+        upload = {"filename": "camera.png", "slot_id": "cover", "content_base64": base64.b64encode(SAMPLE_PNG).decode()}
+        return article, f"/api/articles/{article.name}/assets/upload", upload
+
+    def test_raster_upload_keeps_reviewed_slots_and_bilingual_drafts(self) -> None:
+        from audit_helpers import compute_review_fingerprints
+        from verify_html import audit_review_gate
+
+        article, url, upload = self._planned_upload()
+        assets = article / "assets"
+        mp = assets / "manifest.json"
+        planned = json.loads(mp.read_bytes())
+        history = article / "reviews" / "score-history.json"
+        history.parent.mkdir()
+        drafts = [article / f"draft.{lang}.md" for lang in ("zh", "en")]
+        history.write_text(json.dumps([
+            {"lang": lang, "round": 1, "decision": "pass_target_85",
+             **compute_review_fingerprints(article, lang, draft)}
+            for lang, draft in zip(("zh", "en"), drafts)
+        ]), encoding="utf-8")
+        unchanged = {p: p.read_bytes() for p in drafts + [history]}
+        base = workbench.sha256_file(mp)
+        code, result = self._req("POST", url, {**upload, "base_sha256": base, "alt_zh": "ignored"})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["file"], "hero.webp")
+        webp = (assets / "hero.webp").read_bytes()
+        self.assertEqual(webp[:4] + webp[8:12], b"RIFFWEBP")
+        self.assertEqual(self._req("GET", result["url"])[1], webp)
+        self.assertFalse((assets / "hero.png").exists())
+        self.assertEqual(self._req("POST", url, {**upload, "base_sha256": base})[0], 409)
+
+        code, result = self._req("POST", url, {**upload, "lang_slot": "en"})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["file"], "hero-EN.jpeg")
+        jpeg = (assets / result["file"]).read_bytes()
+        self.assertTrue(jpeg.startswith(b"\xff\xd8\xff"))
+        self.assertEqual((assets / "hero.webp").read_bytes(), webp)
+        current = json.loads(mp.read_bytes())
+        self.assertEqual(current["version"], 1)
+        for key, value in planned["images"][0].items():
+            self.assertEqual(current["images"][0][key], value)
+        for key in ("raw_archive", "raw_archive_en"):
+            self.assertEqual((article / current["images"][0][key]).read_bytes(), SAMPLE_PNG)
+        self.assertEqual(len(list((assets / "raw").glob("*-camera.png"))), 2)
+        # JPEG aliases retain the submitted bytes. Replacing the other language
+        # from JPEG converts back to WebP without disturbing the previous backup.
+        photo = {**upload, "filename": "another.jpg", "content_base64": base64.b64encode(jpeg).decode()}
+        self.assertEqual(self._req("POST", url, {**photo, "lang_slot": "en"})[0], 200)
+        self.assertEqual((assets / "hero-EN.jpeg").read_bytes(), jpeg)
+        self.assertEqual(self._req("POST", url, photo)[0], 200)
+        self.assertEqual((assets / "hero.webp").read_bytes()[8:12], b"WEBP")
+        self.assertEqual(next((assets / "raw").glob("backup-*-hero.webp")).read_bytes(), webp)
+        for path, before in unchanged.items():
+            self.assertEqual(path.read_bytes(), before)
+        for lang in ("zh", "en"):
+            self.assertEqual(audit_review_gate(article, lang, require_review_gate=True)[0], [])
+        svg = {"filename": "chart.svg", "content_base64": base64.b64encode(SAMPLE_SVG).decode()}
+        self.assertEqual(self._req("POST", url, {**upload, **svg})[0], 200)
+        self.assertIn("STALE_SVG_AFTER_REVIEW", str(audit_review_gate(article, "zh")[0]))
+        self.assertEqual(history.read_bytes(), unchanged[history])
+
+    def test_upload_rejects_invalid_format_stale_targets_and_unsafe_paths(self) -> None:
+        article, url, upload = self._planned_upload()
+        assets = article / "assets"
+        mp = assets / "manifest.json"
+        before = mp.read_bytes()
+        target = assets / "hero.webp"
+        target.write_bytes(b"previous image")
+        for changes in (
+            {"filename": "fake.jpg"}, {"filename": "fake.svg"},
+            {"content_base64": base64.b64encode(SAMPLE_SVG).decode()},
+            {"content_base64": base64.b64encode(SAMPLE_PNG[:45]).decode()},
+            {"filename": "hero.webp", "slot_id": ""}, {"filename": "HERO.webp", "slot_id": "other"},
+            {"filename": "cover.png", "slot_id": ""}, {"lang_slot": "fr"},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(self._req("POST", url, {**upload, **changes})[0], 400)
+                self.assertEqual(mp.read_bytes(), before)
+                self.assertEqual(target.read_bytes(), b"previous image")
+        with patch.object(workbench, "run_utf8", side_effect=FileNotFoundError):
+            self.assertEqual(self._req("POST", url, upload)[0], 400)
+        self.assertFalse((assets / "raw").exists())
+        for unsafe in ("../escape.png", "manifest.json", "raw/original.png", "NUL.png", 42):
+            mp.write_text(json.dumps({"images": [{"id": "cover", "file": unsafe}]}), encoding="utf-8")
+            self.assertEqual(self._req("POST", url, upload)[0], 400)
+        self.assertFalse((article / "escape.png").exists())
+        self.assertFalse((assets / "raw").exists())
+        mp.write_bytes(before)
+        if os.name != "nt":
+            for link in (assets / "raw", assets / "hero-EN.jpeg"):
+                link.symlink_to(self.ws if link.name == "raw" else target)
+                self.assertEqual(self._req("POST", url, {**upload, "lang_slot": "en"})[0], 400)
+                link.unlink()
+        with patch.object(workbench, "atomic_write_text", side_effect=OSError("write failed")):
+            self.assertEqual(self._req("POST", url, upload)[0], 400)
+        self.assertEqual(mp.read_bytes(), before)
+        self.assertEqual(target.read_bytes(), b"previous image")
+
+    def test_svg_switch_preserves_drafts_on_ambiguous_reference_or_failed_write(self) -> None:
+        article, url, upload = self._planned_upload()
+        upload.update(filename="flow.svg", content_base64=base64.b64encode(SAMPLE_SVG).decode())
+        en = article / "draft.en.md"
+        zh = article / "draft.zh.md"
+        manifest = article / "assets/manifest.json"
+        expected = {p: p.read_bytes() for p in (manifest, zh, en)}
+        write = workbench.atomic_write_text
+
+        def fail_second(path, content):
+            # The server resolves the workspace, including Windows short temp paths.
+            if path.samefile(en):
+                raise OSError("draft write failed")
+            write(path, content)
+
+        with patch.object(workbench, "atomic_write_text", side_effect=fail_second):
+            code, response = self._req("POST", url, upload)
+            self.assertEqual(code, 400)
+            self.assertEqual(response["error"], "draft write failed")
+        for path, old in expected.items():
+            self.assertEqual(path.read_bytes(), old)
+        en.write_bytes(b"![Cover][hero]\n\n[hero]: assets/hero.webp\n")
+        self.assertEqual(self._req("POST", url, upload)[0], 400)
+        self.assertEqual(zh.read_bytes(), expected[zh])
+        self.assertEqual(manifest.read_bytes(), expected[manifest])
+        self.assertFalse((article / "assets/hero.svg").exists())
+
+    def test_upload_serializes_simultaneous_submissions(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        article, url, upload = self._planned_upload()
+        upload["base_sha256"] = workbench.sha256_file(article / "assets" / "manifest.json")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self._req("POST", url, upload)[0], range(2)))
+        self.assertEqual(sorted(results), [200, 409])
+        self.assertEqual(len(list((article / "assets" / "raw").iterdir())), 1)
+
+    def test_asset_tool_ingest_uses_planned_language_paths(self) -> None:
+        from audit_helpers import compute_review_fingerprints
+
+        article, _, _ = self._planned_upload()
+        assets = article / "assets"
+        manifest = assets / "manifest.json"
+        src = self.ws / "camera.png"
+        src.write_bytes(SAMPLE_PNG)
+
+        def ingest(slot, *args):
+            return workbench.run_utf8([
+                "node", str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest", "--article-dir", str(article),
+                "--input", str(src), "--slot", slot, *args,
+            ])
+
+        def fingerprints():
+            return [compute_review_fingerprints(article, lang, article / f"draft.{lang}.md")["review_manifest_sha256"]
+                    for lang in ("zh", "en")]
+
+        planned = fingerprints()
+        zh = ingest("cover")
+        self.assertEqual(zh.returncode, 0, zh.stderr)
+        self.assertEqual(Path(json.loads(zh.stdout)["file"]), assets / "hero.webp")
+        self.assertFalse((assets / "cover.webp").exists())
+        main = (assets / "hero.webp").read_bytes()
+        self.assertEqual(main[8:12], b"WEBP")
+        en = ingest("cover", "--lang", "en")
+        self.assertEqual(en.returncode, 0, en.stderr)
+        photo = (assets / "hero-EN.jpeg").read_bytes()
+        self.assertTrue(photo.startswith(b"\xff\xd8\xff"))
+        self.assertEqual((assets / "hero.webp").read_bytes(), main)
+        self.assertEqual(fingerprints(), planned)
+        entry = json.loads(manifest.read_bytes())["images"][0]
+        self.assertEqual((entry["file"], entry["file_en"]), ("hero.webp", "hero-EN.jpeg"))
+        self.assertNotEqual(entry["raw_archive"], entry["raw_archive_en"])
+        for key in ("raw_archive", "raw_archive_en"):
+            self.assertEqual((article / entry[key]).read_bytes(), SAMPLE_PNG)
+
+        other = ingest("lab")
+        self.assertEqual(other.returncode, 0, other.stderr)
+        lab = (assets / "lab.webp").read_bytes()
+        before = manifest.read_bytes()
+        for args in (("lab", "--lang", "en"), ("cover", "--lang", "fr"),
+                     ("cover", "--lang", "en", "--out-name", "hero.webp"),
+                     ("cover", "--lang", "en", "--out-name", "lab.webp"),
+                     ("other", "--out-name", "hero-EN.jpeg"), ("cover", "--lang=")):
+            with self.subTest(args=args):
+                self.assertNotEqual(ingest(*args).returncode, 0)
+                self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual((assets / "lab.webp").read_bytes(), lab)
+        self.assertEqual((assets / "hero.webp").read_bytes(), main)
+        self.assertEqual((assets / "hero-EN.jpeg").read_bytes(), photo)
+        override = ingest("cover", "--lang=en", "--out-name", "replacement.png")
+        self.assertNotEqual(override.returncode, 0)
+        self.assertIn("reserved file_en", override.stderr)
+        self.assertNotEqual(ingest("cover", "--out-name", "other.webp").returncode, 0)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertFalse((assets / "replacement.png").exists())
+        self.assertFalse((assets / "other.webp").exists())
+        keep = ingest("cover", "--lang=en", "--out-name", "hero-EN.jpeg")
+        self.assertEqual(keep.returncode, 0, keep.stderr)
+
+        for unsafe in ("../escape.png", "hero.webp", "raw/original.png", "missing.svg"):
+            entry["file_en"] = unsafe
+            manifest.write_text(json.dumps({"images": [entry]}), encoding="utf-8")
+            self.assertNotEqual(ingest("cover", "--lang", "en").returncode, 0)
+        self.assertFalse((article / "escape.png").exists())
+        self.assertEqual((assets / "hero.webp").read_bytes(), main)
+        manifest.write_bytes(before)
+        src.write_bytes(SAMPLE_SVG)
+        self.assertNotEqual(ingest("cover").returncode, 0)
+        self.assertEqual((assets / "hero.webp").read_bytes(), main)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_asset_tool_ingest_rolls_back_image_on_manifest_failure(self) -> None:
+        article, _, _ = self._planned_upload()
+        assets = article / "assets"
+        manifest = assets / "manifest.json"
+        before = manifest.read_bytes()
+        src = self.ws / "camera.png"
+        src.write_bytes(SAMPLE_PNG)
+        target = assets / "hero.webp"
+        target.write_bytes(b"previous image")
+        fail = self.ws / "manifest-failure.cjs"
+        fail.write_text("""
+const fs = require('node:fs');
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (to.endsWith('manifest.json')) throw new Error('manifest rename failed');
+  return rename(from, to);
+};
+""", encoding="utf-8")
+        cmd = [str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest", "--article-dir", str(article),
+               "--input", str(src), "--slot", "cover"]
+        for lang in ("zh", "en"):
+            proc = workbench.run_utf8(["node", "--require", str(fail), *cmd, "--lang", lang])
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("manifest rename failed", proc.stderr)
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertEqual(target.read_bytes(), b"previous image")
+            self.assertFalse((assets / "hero-EN.jpeg").exists())
+            self.assertFalse(list(assets.glob("*.tmp")))
+        if os.name != "nt" and os.geteuid() != 0:
+            manifest.chmod(0o444)
+            try:
+                self.assertNotEqual(workbench.run_utf8(["node", *cmd]).returncode, 0)
+                self.assertEqual(target.read_bytes(), b"previous image")
+                self.assertEqual(manifest.read_bytes(), before)
+            finally:
+                manifest.chmod(0o644)
+        proc = workbench.run_utf8(["node", *cmd])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(next((assets / "raw").glob("backup-*-hero.webp")).read_bytes(), b"previous image")
+        self.assertEqual(target.read_bytes()[8:12], b"WEBP")
+
+    def test_asset_tool_ingest_encodes_explicit_format(self) -> None:
+        article, _, _ = self._planned_upload()
+        src = self.ws / "source.png"
+        src.write_bytes(SAMPLE_PNG)
+        for name, signature in (("lab.png", b"\x89PNG"), ("lab.jpg", b"\xff\xd8\xff")):
+            proc = workbench.run_utf8([
+                "node", str(SCRIPTS_DIR / "asset_tool.mjs"), "ingest", "--article-dir", str(article),
+                "--input", str(src), "--slot", "lab-" + name.split(".")[1], "--out-name", name,
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue((article / "assets" / name).read_bytes().startswith(signature))
 
     def test_full_lifecycle_optimistic_lock_upload_build_and_download(self) -> None:
         # 1. Health & cold-start empty list

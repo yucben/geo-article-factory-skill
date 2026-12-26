@@ -58,13 +58,13 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 
 *(Windows 若无 `python3`，将命令中的 `python3` 替换为 `python` 或 `py -3`。)*
 
-### Phase 1：自动开工作台 → Sitemap 同步 → 事实锁定 → 确定性预检 → 跨厂商盲评 → 预览断点
+### Phase 1：自动开工作台 → Sitemap 同步 → 事实锁定 → 起草与配图规划 → 确定性预检 → 跨厂商盲评 → 预览断点
 
 1. **自动唤起工作台 & 同步线上内链**：`workbench.py --workspace . --ensure-running --open` 幂等复用或启动本地工作台；`sync_sitemap.py` 将线上有效 URL 独立写入 `profiles/<site-id>/sitemap-links.json`（运行时自动与 `profile.json` 合并）。
 2. **单篇或批量初始化 (`init_article.py` / `init_batch.py`) + 原文引用事实表 (`fact-sheet.md`)**：多篇批次自动按日期选择 `same_day_mesh`（同日全互链）或 `staggered_dag`（严禁链向未来未上线文章）。
-3. **两段式起草 + 确定性预检门禁 (`pre_review_lint.py`)**：在调大模型盲评前，先 0 成本扫清术语规则违规（含正文、`.svg` `<text>` 与图注）、未核验 URL、双语路由串链及 `check-defensive-copy` 错误。
+3. **起草、配图规划与预检**。先把配图位置写进正文，在 `assets/manifest.json` 填好各语言的 Alt 和图注，完成 SVG。新稿的 `pre_review_lint.py` 会在盲评前检查配图计划、术语、链接和文案。照片可后补，旧稿保留原评审记录。
 4. **多厂商盲评循环（≥85 分 / 第 3 轮 ≥80 分兜底）**：`run_panel_review.py` 自动注入站点红线、术语锁、已核验内链、图注与 SVG 文字，并锁定 `draft_sha256` 与 `svg_hashes`，杜绝评审通过后暗改草稿。
-5. **人机接力断点**：用 `asset_tool.mjs` 处理配图与 192 DPI SVG 自检，生成本地 `preview/index.html` 与 `image-brief.md`，暂停等待人工确认或替换实拍图。
+5. **看预览与补图**。有草稿就能生成本地预览。按原图位补照片，工作台和 `asset_tool.mjs ingest` 会沿用预留路径。用 `verify_html.py --article-dir articles/<slug> --review-status` 分语言核对盲评。补图后重新编译验收。正文、有效图注、Alt、图位路径或 SVG 改动时，重评受影响的语言。
 
 ### Phase 2：Base64 WebP 编译 → 强门禁契约验收 → 打包导出发稿
 

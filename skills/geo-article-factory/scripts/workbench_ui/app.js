@@ -750,9 +750,12 @@ function renderArticleList() {
     return;
   }
   list.innerHTML = filtered.map((a) => {
+    const selected = state.detail?.slug === a.slug ? articleProgress(state.detail) : null;
     const primaryLang = (a.languages || ['zh'])[0];
     const score = a.latest_scores?.[primaryLang]?.mean_score ?? a.latest_scores?.zh?.mean_score;
-    const scoreBadge = typeof score === 'number'
+    const scoreBadge = selected && !selected.passed && typeof score === 'number'
+      ? '<span class="score-pill warn">历史分</span>'
+      : typeof score === 'number'
       ? `<span class="score-pill ${score >= 85 ? '' : 'warn'}">${score}</span>`
       : `<span class="score-pill muted">未评</span>`;
     const title = a.titles?.zh || a.titles?.en || a.slug;
@@ -762,7 +765,7 @@ function renderArticleList() {
       <button type="button" class="article-item ${a.slug === state.activeSlug && state.activeMode === 'articles' ? 'active' : ''}" data-slug="${esc(a.slug)}">
         <div class="article-item-title">${esc(title)}</div>
         <div class="article-item-meta">
-          <span>${esc(siteTag)} · ${esc(phaseLabel(a.phase))}${pubTag}</span>
+          <span>${esc(siteTag)} · ${esc(selected?.label || phaseLabel(a.phase))}${pubTag}</span>
           ${scoreBadge}
         </div>
       </button>`;
@@ -786,11 +789,11 @@ async function selectArticle(slug) {
   clearDraftDirty();
   $('#syncBanner').hidden = true;
   state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
+  state.previewKind = state.detail.dist?.verify?.completed ? 'dist' : 'preview';
   const langs = state.detail.state.languages || ['zh'];
   if (!langs.includes(state.draftLang)) state.draftLang = langs[0];
   if (!langs.includes(state.reviewLang)) state.reviewLang = langs[0];
   if (!langs.includes(state.previewLang)) state.previewLang = langs[0];
-  renderArticleList();
   renderWorkspace();
 }
 
@@ -805,6 +808,28 @@ function renderLangSegs(containerSel, currentLang, onChange) {
   el.querySelectorAll('.seg-btn').forEach((b) => {
     b.addEventListener('click', () => onChange(b.dataset.lang));
   });
+}
+
+function articleProgress(d) {
+  const langs = d.state.languages || ['zh'];
+  const byLang = d.reviews?.status || {};
+  const passed = langs.every(l => byLang[l]?.status === 'passed');
+  const missing = new Set(langs.flatMap(l => byLang[l]?.missing_assets || []));
+  let label = '待盲评';
+  for (const [status, text] of [['error', '评审记录待核对'], ['stale', '需重新盲评'], ['failed', '盲评未通过']]) {
+    const affected = langs.filter(l => byLang[l]?.status === status);
+    if (affected.length) {
+      label = affected.map(l => l === 'en' ? '英文' : '中文').join('、') + text;
+      break;
+    }
+  }
+  if (passed) {
+    label = d.dist?.verify?.completed ? '已验收，可导出'
+      : missing.size ? `盲评已通过，待补 ${missing.size} 张图` : '盲评已通过，待编译验收';
+  } else if (label === '待盲评' && langs.some(l => !d.drafts?.[l]?.exists)) {
+    label = '待完成草稿';
+  }
+  return { label, passed, missing };
 }
 
 function renderWorkspace() {
@@ -824,12 +849,11 @@ function renderWorkspace() {
   $('#hdrDate').textContent = st.publish_date || '';
   $('#hdrTitle').textContent = st.titles?.zh || st.titles?.en || d.slug;
 
-  const primaryLang = (st.languages || ['zh'])[0];
-  $('#dotStep1').className = `step-dot ${d.drafts?.[primaryLang]?.exists ? 'ok' : ''}`;
-  const lastScore = d.reviews?.history?.filter((r) => r.lang === primaryLang).slice(-1)[0];
-  $('#dotStep2').className = `step-dot ${lastScore && lastScore.mean_score >= 80 ? 'ok' : lastScore ? 'warn' : ''}`;
-  const missingSlots = (d.slots || []).filter((s) => !s.exists).length;
-  $('#dotStep3').className = `step-dot ${d.slots?.length && missingSlots === 0 ? 'ok' : 'warn'}`;
+  renderArticleList();
+  const progress = articleProgress(d);
+  $('#dotStep1').className = `step-dot ${st.languages.every(l => d.drafts?.[l]?.exists) ? 'ok' : ''}`;
+  $('#dotStep2').className = `step-dot ${progress.passed ? 'ok' : d.reviews?.history?.length ? 'warn' : ''}`;
+  $('#dotStep3').className = `step-dot ${progress.missing.size ? 'warn' : d.slots?.length ? 'ok' : ''}`;
 
   renderDraftStep();
   renderReviewStep();
@@ -949,6 +973,13 @@ function renderDraftStep() {
   renderInternalLinksBar();
 }
 
+async function refreshSavedArticle(previous) {
+  const updated = await api(`/api/articles/${encodeURIComponent(previous.slug)}`);
+  if (state.detail !== previous) return;
+  state.detail = updated;
+  renderWorkspace();
+}
+
 async function saveDraft() {
   const d = state.detail;
   if (!d) return;
@@ -962,11 +993,11 @@ async function saveDraft() {
       method: 'PUT',
       body: JSON.stringify({ lang, content, base_sha256 }),
     });
+    if (state.detail !== d || state.draftLang !== lang) return;
     d.drafts[lang].sha256 = res.sha256;
-    d.drafts[lang].content = content;
-    d.drafts[lang].exists = true;
-    d.revision = res.revision;
-    clearDraftDirty();
+    if ($('#draftTextarea').value === content) clearDraftDirty();
+    else state.dirtyDraftBaseSha = res.sha256;
+    await refreshSavedArticle(d);
     toast(`已保存 draft.${lang}.md`);
   } catch (e) {
     if (e.status === 409) {
@@ -1041,6 +1072,7 @@ function renderReviewStep() {
     state.reviewLang = lang;
     renderReviewStep();
   });
+  const gate = d.reviews?.status?.[state.reviewLang];
   const rounds = (d.reviews?.rounds || [])
     .filter((r) => r.lang === state.reviewLang)
     .sort((a, b) => (b.round || 0) - (a.round || 0));
@@ -1060,7 +1092,9 @@ function renderReviewStep() {
 
   container.innerHTML = rounds.map((r) => {
     const dec = r.decision || '';
-    const decBadge = dec.startsWith('pass')
+    const decBadge = dec.startsWith('pass') && (gate?.status !== 'passed' || gate.round !== r.round)
+      ? '<span class="badge warn">历史成绩</span>'
+      : dec.startsWith('pass')
       ? `<span class="badge ok">${dec === 'pass_fallback_80' ? '第 3 轮 ≥80 达标' : '≥85 达标通过'}</span>`
       : `<span class="badge warn">${esc(dec)}</span>`;
     const modeTag = r.review_mode === 'single_vendor_fallback' ? '<span class="badge warn">单厂商兜底</span>' : '';
@@ -1110,48 +1144,58 @@ function renderReviewStep() {
 }
 
 /* Step 3: Assets Station */
+function slotImage(slot, lang, label) {
+  const separate = lang === 'en' && slot.file_en;
+  const file = separate ? slot.file_en : slot.file;
+  const url = separate ? slot.url_en : slot.url;
+  const bytes = separate ? slot.bytes_en : slot.bytes;
+  const alt = slot[`alt_${lang}`] || '';
+  const src = url ? `${esc(url)}?t=${Date.now()}` : '';
+  const attrs = `data-slot-id="${esc(slot.id || '')}" data-lang="${lang}"`;
+  return `
+    <div class="slot-visual-wrap">
+      ${url ? `<button type="button" class="slot-zoom-btn" data-zoom-url="${src}" data-zoom-cap="${esc(file + ' · ' + alt)}">查看大图 ↗</button>` : ''}
+      <label class="slot-dropzone" ${attrs}>
+        <input type="file" class="slot-file-input" ${attrs} accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" ${slot.id ? '' : 'disabled'} hidden>
+        ${url ? `<img src="${src}" alt="${esc(alt)}"><span class="slot-overlay-hint">点击或拖入图片替换</span>`
+          : `<div class="slot-empty-msg"><strong>待补图 · ${esc(file || slot.id)}</strong><br><span class="small">${esc(slot.shooting_brief || '点击或拖入图片')}</span></div>`}
+      </label>
+    </div>
+    <div class="slot-body">
+      <div class="slot-header-row">
+        <div>${label} <code style="font-size:12px">${esc(file || '')}</code></div>
+        <span class="mono-meta">${url ? fmtBytes(bytes) : '待补图'}</span>
+      </div>
+      ${slot.id ? '' : '<span class="muted small">请先在 manifest.json 为这张图填写唯一的 id。</span>'}
+    </div>`;
+}
+
 function renderAssetsStep() {
   const d = state.detail;
   const slots = d.slots || [];
   const grid = $('#assetSlotsGrid');
   if (!slots.length) {
-    grid.innerHTML = `<div class="round-card"><p class="muted">manifest.json 中暂无配图槽位。可点击右上角「+ 新增配图」直接上传首图或场景图。</p></div>`;
+    grid.innerHTML = '<div class="round-card"><p class="muted">盲评前，请先在 assets/manifest.json 写好配图计划，并在正文中引用对应文件。照片可以稍后上传。</p></div>';
     return;
   }
-  const cacheBust = `?t=${Date.now()}`;
+  const langs = (d.state.languages || ['zh']).filter(l => l === 'zh' || l === 'en');
   grid.innerHTML = slots.map((s, idx) => {
-    const roleBadge = s.role === 'cover' ? '<span class="badge accent">首图 / 封面</span>' : s.source === 'ai_svg' ? '<span class="badge ok">AI SVG 流程图</span>' : '<span class="badge">正文配图</span>';
-    const previewHtml = s.exists
-      ? `<img src="${esc(s.url)}${cacheBust}" alt="${esc(s.alt_zh || '')}"><span class="slot-overlay-hint">拖拽或点击替换图片</span>`
-      : `<div class="slot-empty-msg"><strong>待补充：${esc(s.file || s.id)}</strong><br><span class="small">${esc(s.shooting_brief || '拖拽图片到此上传')}</span></div>`;
-    const isEn = (d.state.languages || []).includes('en');
+    const role = s.role === 'cover' ? '封面' : s.role === 'diagram' ? '示意图' : '正文配图';
+    const separate = langs.includes('en') && s.file_en && s.file_en !== s.file;
+    const images = separate ? langs : [langs[0]];
     return `
       <article class="slot-card" data-slot-index="${idx}" data-slot-id="${esc(s.id || '')}">
-        <div class="slot-visual-wrap">
-          ${s.exists ? `<button type="button" class="slot-zoom-btn" data-zoom-url="${esc(s.url)}${cacheBust}" data-zoom-cap="${esc((s.file || s.id || '') + (s.alt_zh ? ' · ' + s.alt_zh : ''))}">查看大图 ↗</button>` : ''}
-          <label class="slot-dropzone" data-slot-id="${esc(s.id || '')}">
-            <input type="file" class="slot-file-input" data-slot-id="${esc(s.id || '')}" accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" hidden>
-            ${previewHtml}
-          </label>
-        </div>
+        ${images.map(l => slotImage(s, l, `<span class="badge">${separate ? l === 'en' ? '英文' : '中文' : ''}${role}</span>`)).join('')}
         <div class="slot-body">
-          <div class="slot-header-row">
-            <div>${roleBadge} <code style="font-size:12px">${esc(s.file || '')}</code></div>
-            <span class="mono-meta">${s.exists ? fmtBytes(s.bytes) : '缺失'}</span>
-          </div>
-          <label class="field-stack">
-            <span>中文 Alt</span>
-            <input type="text" class="inp-alt-zh" value="${esc(s.alt_zh || '')}">
-          </label>
-          <label class="field-stack">
-            <span>中文图注</span>
-            <input type="text" class="inp-cap-zh" value="${esc(s.caption_zh || '')}">
-          </label>
-          ${isEn ? `
-          <label class="field-stack">
-            <span>English Alt</span>
-            <input type="text" class="inp-alt-en" value="${esc(s.alt_en || '')}">
-          </label>` : ''}
+          ${langs.map(l => `
+            <label class="field-stack">
+              <span>${l === 'en' ? '英文' : '中文'} Alt</span>
+              <input type="text" class="inp-alt-${l}" value="${esc(s['alt_' + l] || '')}">
+            </label>
+            <label class="field-stack">
+              <span>${l === 'en' ? '英文' : '中文'}图注</span>
+              <input type="text" class="inp-cap-${l}" value="${esc(s['caption_' + l] || '')}">
+            </label>`).join('')}
         </div>
       </article>`;
   }).join('');
@@ -1166,7 +1210,7 @@ function renderAssetsStep() {
 
   $$('.slot-file-input').forEach((inp) => {
     inp.addEventListener('change', async () => {
-      if (inp.files?.[0]) await uploadAssetToSlot(inp.files[0], inp.dataset.slotId);
+      if (inp.files?.[0]) await uploadAssetToSlot(inp.files[0], inp.dataset.slotId, inp.dataset.lang);
     });
   });
 
@@ -1177,21 +1221,25 @@ function renderAssetsStep() {
       e.preventDefault();
       zone.classList.remove('drag-over');
       const f = e.dataTransfer?.files?.[0];
-      if (f) await uploadAssetToSlot(f, zone.dataset.slotId);
+      if (f && zone.dataset.slotId) await uploadAssetToSlot(f, zone.dataset.slotId, zone.dataset.lang);
     });
   });
 }
 
-async function uploadAssetToSlot(file, slotId = '') {
+async function uploadAssetToSlot(file, slotId = '', langSlot = 'zh') {
   const d = state.detail;
   if (!d) return;
+  if ($$('#assetSlotsGrid input[type="text"]').some(input => input.value !== input.defaultValue)) {
+    return toast('请先保存改过的 Alt 和图注。', true);
+  }
   toast(`正在上传 ${file.name}…`);
   try {
     const content_base64 = await readFileAsBase64(file);
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/assets/upload`, {
       method: 'POST',
-      body: JSON.stringify({ filename: file.name, content_base64, slot_id: slotId }),
+      body: JSON.stringify({ filename: file.name, content_base64, slot_id: slotId, lang_slot: langSlot, base_sha256: d.manifest_sha256 }),
     });
+    if (state.detail !== d) return;
     state.detail = res.detail;
     renderWorkspace();
     toast(`已归档并绑定：${res.file} (${fmtBytes(res.bytes)})`);
@@ -1217,16 +1265,15 @@ async function saveManifest() {
       alt_zh: card?.querySelector('.inp-alt-zh')?.value.trim() ?? orig.alt_zh ?? '',
       caption_zh: card?.querySelector('.inp-cap-zh')?.value.trim() ?? orig.caption_zh ?? '',
       alt_en: card?.querySelector('.inp-alt-en')?.value.trim() ?? orig.alt_en ?? '',
-      caption_en: orig.caption_en ?? '',
+      caption_en: card?.querySelector('.inp-cap-en')?.value.trim() ?? orig.caption_en ?? '',
     };
   });
   try {
-    const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/manifest`, {
+    await api(`/api/articles/${encodeURIComponent(d.slug)}/manifest`, {
       method: 'PUT',
       body: JSON.stringify({ base_sha256: d.manifest_sha256, images }),
     });
-    d.manifest_sha256 = res.manifest_sha256;
-    d.revision = res.revision;
+    await refreshSavedArticle(d);
     toast('已保存配图 Alt 与图注');
   } catch (e) {
     toast(e.message, true);
@@ -1238,9 +1285,9 @@ function renderPreviewStep() {
   const d = state.detail;
   const pBadge = $('#hdrPhaseBadge');
   if (pBadge) {
-    const dotCls = d.state.phase === 'completed' ? 'dot-ok' : 'dot-warn';
+    const dotCls = d.dist?.verify?.completed ? 'dot-ok' : 'dot-warn';
     pBadge.className = 'status-text';
-    pBadge.innerHTML = `<span class="status-dot ${dotCls}"></span>${esc(phaseLabel(d.state.phase))}`;
+    pBadge.innerHTML = `<span class="status-dot ${dotCls}"></span>${esc(articleProgress(d).label)}`;
   }
   $('#dotStep4').className = `step-dot ${d.dist?.verify?.completed ? 'ok' : ''}`;
   renderLangSegs('#previewLangToggle', state.previewLang, (lang) => {
@@ -1275,7 +1322,13 @@ function renderPreviewStep() {
     ? verify.reports.find((r) => typeof r?.file === 'string' && r.file.endsWith(`-${state.previewLang}.html`))
     : null;
   const summaryEl = $('#verifySummary');
-  if (rep) {
+  const gate = d.reviews?.status?.[state.previewLang];
+  if (gate?.status !== 'passed' || gate.missing_assets.length) {
+    summaryEl.textContent = gate?.status === 'stale'
+      ? '本语言的盲评依据已变。请重新盲评，仍可先看本地预览。'
+      : gate?.status === 'passed' ? `请补齐 ${gate.missing_assets.join('、')}，然后编译验收。`
+      : '可以先看本地预览。导出前请完成盲评和正式验收。';
+  } else if (rep) {
     const cap = rep.max_bytes || 2 * 1024 * 1024;
     const capMib = (cap / (1024 * 1024)).toFixed(2);
     const pct = Math.min(100, Math.round((rep.bytes / cap) * 100));
@@ -1294,7 +1347,7 @@ function renderPreviewStep() {
     summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含 Base64 静态文件。';
   }
 
-  const distReady = Boolean(d.dist?.ready?.[state.previewLang] && verify?.completed && rep?.passed);
+  const distReady = Boolean(articleProgress(d).passed && d.dist?.ready?.[state.previewLang] && verify?.completed && rep?.passed);
   $('#btnCopyHtml').disabled = !distReady;
   const dl = $('#btnDownloadHtml');
   dl.classList.toggle('disabled', !distReady);
@@ -1310,7 +1363,7 @@ function renderPreviewStep() {
 async function runBuild(mode) {
   const d = state.detail;
   if (!d) return;
-  toast(mode === 'dist' ? '正在编译并执行 CMS 验收…' : '正在编译占位预览…');
+  toast(mode === 'dist' ? '正在编译并执行 CMS 验收…' : '正在编译本地预览…');
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/build`, {
       method: 'POST',

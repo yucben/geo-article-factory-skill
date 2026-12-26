@@ -31,10 +31,13 @@ class ReleaseSyncTest(unittest.TestCase):
         self.svg = self.article / "assets/cover.svg"
         self.svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300">'
                             '<text x="10" y="50">Checklist</text></svg>', encoding="utf-8")
+        image = {"id": "cover", "role": "cover", "file": "cover.svg",
+                 "caption_zh": "发布前检查表", "caption_en": "Pre-publication checklist"}
+        (self.article / "assets/manifest.json").write_text(json.dumps({"images": [image]}), encoding="utf-8")
         for lang, title in [("zh", "检查表"), ("en", "Checklist")]:
             prefix = "zh/" if lang == "zh" else ""
             (self.article / f"draft.{lang}.md").write_text(
-                f"# {title}\n\n![Cover](assets/cover.svg)\n\n## A\n\nText.\n\n## B\n\nText.\n\n## C\n\n"
+                f"# {title}\n\n![{title}](assets/cover.svg)\n\n## A\n\nText.\n\n## B\n\nText.\n\n## C\n\n"
                 f"[Guide](https://huaxia-cosmetic.com/{prefix}guides/private-label-oem-odm-cooperation-guide/)",
                 encoding="utf-8")
         self.panel = ["run_panel_review.py", "--article-dir", self.article, "--round", "1"]
