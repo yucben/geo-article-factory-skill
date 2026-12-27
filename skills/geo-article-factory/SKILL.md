@@ -1,8 +1,8 @@
 ---
 name: geo-article-factory
 description: >-
-  Generic, plug-and-play two-phase GEO article production workflow, local
-  workbench, and standalone Markdown + Images to Base64 static HTML converter
+  Generic, plug-and-play two-phase GEO article production workflow and standalone
+  Markdown + Images to Base64 static HTML converter
   for any brand or B2B/B2C website. Use when onboarding a new site profile,
   drafting from knowledge base markdown files, anti-defensive gating,
   pre-review linting, multi-vendor blind scoring, illustrating, or directly
@@ -23,9 +23,9 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 
 ## Context Pointers (Read Only What Applies)
 
-- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and stage-batched setup questions. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
+- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and stage-batched setup questions. Follow the [installation guide](references/installation-and-hosts.md) to install the four required GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
 - **Before drafting**. Read the installed `anti-defensive-copy/SKILL.md` and apply its writing and editing passes. The checker runs again before review, final acceptance and export. Report warnings. Resolve any missing checker or error before proceeding. Only `completed=true` in the verification report indicates formal acceptance.
-- **Safe upgrades & update checks**: `doctor.py` and the local workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, check for customizations first. Update only installed skills and preserve workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
+- **Safe upgrades & update checks**: `doctor.py` and the optional workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, check for customizations first. Update only installed skills and preserve workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
 - **Site editorial voice**: read `<workspace>/profiles/<site-id>/editorial-guide.md` (if present) before drafting.
 - **Blind scoring & revision**: read [references/geo-rubric.md](references/geo-rubric.md) before running or revising blind reviews.
@@ -82,19 +82,19 @@ This creates a self-contained project folder `profiles/<site-id>/` (`profile.jso
 
 ---
 
-## Phase 1: Auto-Workbench → Sync Sitemap → Draft & Plan Images → Pre-Lint → Blind Score → Preview
+## Phase 1: Sync Sitemap → Draft & Plan Images → Pre-Lint → Blind Score → Preview
 
 Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO object** (`C端`, `B端`, `主B辅C`, or `主C辅B`), **Article title(s)**, **Core GEO purpose**, and **confirmed Publish date (`YYYY-MM-DD`, ask if missing)**.
 
-### Step 1.0: Auto-Open Workbench & Sync Live Sitemap (Before Every Run)
-1. Automatically ensure the local workbench is running and open it in the browser (reuses an existing instance cleanly):
-   ```bash
-   python3 <SKILL_DIR>/scripts/workbench.py --workspace . --ensure-running --open
-   ```
-2. Refresh live site URLs into `profiles/<site-id>/sitemap-links.json` (kept separate from `profile.json`; auto-merged at runtime; also lists `published_slugs` to avoid duplicate topics):
-   ```bash
-   python3 <SKILL_DIR>/scripts/sync_sitemap.py --workspace . --site <site-id>
-   ```
+### Step 1.0: Sync the Live Sitemap
+
+First refresh `profiles/<site-id>/sitemap-links.json`. The factory merges these URLs with `profile.json` at runtime. Check `published_slugs` to avoid duplicate topics.
+
+```bash
+python3 <SKILL_DIR>/scripts/sync_sitemap.py --workspace . --site <site-id>
+```
+
+Open the optional `geo-workbench` companion only when the user wants a browser preview or photo upload.
 
 ### Step 1.1: Initialize Workspace (Single or Batch) & Lock Verbatim `fact-sheet.md`
 1. **Single article**:
@@ -133,6 +133,7 @@ Required inputs: **Site Profile ID**, **Knowledge base `.md` file(s)**, **GEO ob
      - Recommended B2B decision-guide spine: Core Definition → Step-by-Step Verification (`Step 1..N`) → Comparison Table → Buyer Question-to-Verify 2-Column Table → Pre-Quote Preparation Checklist → FAQ.
    - **Rich Contextual Internal Linking**: Weave **3–6 contextual internal links** across core H2/H3 arguments using descriptive anchor text. Every URL MUST come verbatim from `profile.verified_links` / `fact-sheet.md` (plus any planned batch sibling URLs) and respect the language's URL prefix (`lang_url_rules`).
    - **Plan images before the first review.** Write `assets/manifest.json` and `assets/image-brief.md` using the [visual guide](references/visuals-and-svg.md). Give each slot a stable ID and filename. Put each image on its own line between blank lines, e.g. `![](assets/cover.webp)`. Put the cover first when required. Supply grounded Alt and captions for each language in the manifest. Inline Markdown values take precedence.
+   - For every photo slot in `assets/manifest.json`, write a `shooting_brief` of **15–30 Chinese characters** naming the exact subject, framing and scene. Record its article location in `placement`. Keep both fields when replacing photos.
    - Finish and inspect referenced SVGs before scoring. Reserve ordinary photo paths now. Photos can arrive later. Use a placeholder in the preview and mark sourcing as pending in the brief. Never invent details about a photo you have not seen.
    - End with a `> [!CTA]` block containing 1–2 concrete next-step conversion links from the active profile's verified link pool.
 2. **Pass 2 (compliance trim)**: Audit against the profile's `compliance_redlines` and the KB's compliance section. Replace overreach with real standards/tests/workflows—state boundaries cleanly once without hedging adverbs or blanket disclaimers.
@@ -147,7 +148,7 @@ python3 <SKILL_DIR>/scripts/pre_review_lint.py \
   --article-dir articles/<slug> --lang <lang> [--cluster-links <cluster-links.json>]
 ```
 
-Fix every error (terminology rule violations in prose/SVG/captions, unverified URLs, bilingual cross-language routing leaks, missing sibling links, and `check-defensive-copy` errors) until exit code `0` **before** calling cross-vendor reviewers.
+Fix every error (terminology rule violations in prose/SVG/captions, unverified URLs, bilingual cross-language routing leaks, missing sibling links, and copy checker errors) until exit code `0` **before** calling cross-vendor reviewers.
 
 If the profile requires verified links, include a clickable link to a verified site or cluster page in the body or CTA. A URL inside a code sample does not count.
 
@@ -195,7 +196,7 @@ node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode pre
 If using the workbench, open it in viewing mode by default. Make edits and rebuild previews for the user. Tell them which site, article and language to inspect. Point out the sync prompt when an open view needs refreshing. Use the CLI below to fill slots unless the user has switched to editing.
 
 1. Set the phase to `awaiting_human_assets` when waiting for photos. Share `preview/index.html` and `assets/image-brief.md`. Label each image as pending, real (include its source), AI-generated or AI SVG. Pause for the user's assets or approval.
-2. Fill existing slots in the workbench, or use the command below. Add `--lang en` only for a reserved `file_en`. Check the photo against the approved description, source rights, crop and legibility. If the picture contradicts the text, choose another image or correct the text and review the affected language.
+2. Fill existing slots with the command below or the optional `geo-workbench`. Add `--lang en` only for a reserved `file_en`. Check the photo against the approved description, source rights, crop and legibility. If the picture contradicts the text, choose another image or correct the text and review the affected language.
    ```bash
    node <SKILL_DIR>/scripts/asset_tool.mjs ingest --article-dir articles/<slug> --input <photo> --slot <slot-id> --source <real_photo|ai_generated>
    python3 <SKILL_DIR>/scripts/verify_html.py --article-dir articles/<slug> --review-status
@@ -229,7 +230,7 @@ Use a new `--out-dir` when the selection changes. If an existing folder contains
 
 Each explicitly selected slug must have every declared language. The manifest retains one `articles` row per HTML file with its SHA-256 digest and adds `publish_groups` in publication order. Actual same-language links determine dependencies. Include unpublished siblings in the selection, or confirm the exact live URLs in the workbench. Resolve date conflicts and circular links before export. Rebuild and re-review any affected content.
 
-Only after explicit user authorization, give the companion `geo-cms-publisher` the manifest, workspace and site guide. It checks the export before upload and runs `scripts/sync_publish.py` after each confirmed group to update the local workbench. This tool only reads local files and records confirmed releases. See the [publisher procedure](../geo-cms-publisher/SKILL.md) for the receipt format.
+Only after explicit user authorization, give the companion `geo-cms-publisher` the manifest, workspace and site guide. It checks the export before upload and runs `scripts/sync_publish.py` after each confirmed group to record the release in the article’s local `state.json`. This tool only reads local files and records confirmed releases. See the [publisher procedure](../geo-cms-publisher/SKILL.md) for the receipt format.
 
 ### On-Demand Post-Deploy Live Audit (Run After Server Deploy Settles)
 ```bash
@@ -241,10 +242,8 @@ Checks first-party HTTP 200 pages/links/images, `#anchors`, and bilingual routin
 
 ## Companion Local Workbench UI
 
-```bash
-python3 <SKILL_DIR>/scripts/workbench.py --workspace . --ensure-running --open
-# Or foreground mode:
-npm run workbench
-```
+The optional [geo-workbench skill](../geo-workbench/SKILL.md) provides bilingual browser previews, photo upload and replacement, verification results and export. See `skills/geo-workbench/SKILL.md` for split installations. From the repository root, run
 
-Auto-loads per-site CMS hooks and export directories from `<workspace>/.geo-factory-local.json`, displays the active site's bound KB filename and last-modified time, auto-syncs the sidebar every 4 seconds, and exports `.html` + `publish-manifest.json` folders in one click.
+```bash
+python3 skills/geo-workbench/scripts/workbench.py --workspace "<workspace>" --ensure-running --open
+```

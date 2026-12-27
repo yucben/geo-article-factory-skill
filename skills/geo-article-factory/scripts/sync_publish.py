@@ -12,8 +12,9 @@ from urllib.parse import urlsplit
 
 from audit_helpers import publish_url_key, sha256_file
 from export_publish_bundle import build_publish_manifest_entries, publish_groups
-from workbench import SLUG_RE, _article_write_lock, safe_resolve_child
-from workbench_planner import _validate_http_url, update_article_publish_state
+from publish_state import (
+    SLUG_RE, _article_write_lock, _validate_http_url, safe_resolve_child, update_article_publish_state,
+)
 
 
 def check_plan(workspace: Path, path: Path) -> dict:
@@ -122,7 +123,7 @@ def main() -> int:
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--receipt", type=Path, help="One CMS-confirmed group in JSON")
-    parser.add_argument("--apply", action="store_true", help="Write the checked receipt to the local workbench")
+    parser.add_argument("--apply", action="store_true", help="Record the checked receipt in the local article state")
     args = parser.parse_args()
     if args.apply and not args.receipt:
         parser.error("--apply requires --receipt")

@@ -22,6 +22,8 @@
 
 Create the manifest and image brief while drafting. For each photo, record the intended subject, what to verify on delivery and the source or pending status in the brief. Keep filenames stable, even if the camera original has a different name or format. Set a unique ID such as `cover` or `scene-1`. Use simple filenames such as `cover-hero.webp` directly under `assets/`.
 
+For **every photo slot** in `assets/manifest.json`, write a `shooting_brief` of **15–30 Chinese characters**. Name the exact subject, framing and scene so the operator can choose the right photo for the first upload and later replacements. Put the article location in `placement`. The optional workbench shows both fields above the image.
+
 Each draft can reference the same main filename on its own line between blank lines, for example `![](assets/cover-hero.webp)`. The compiler picks `file_en` for English if present. Keep Alt and captions in the manifest so workbench edits take effect. Inline values override those fields. Use `asset_tool.mjs rasterize-svg --input <diagram.svg>` to inspect each diagram before review.
 
 ## `assets/manifest.json` Schema
@@ -34,12 +36,12 @@ Each draft can reference the same main filename on its own line between blank li
       "file": "cover-hero.webp",
       "source": "human",
       "role": "cover",
-      "placement": "Directly below intro paragraph",
-      "alt_zh": "文章核心主题实景首图",
-      "alt_en": "Primary topic hero photograph",
-      "caption_zh": "图 1：核心业务场景实景",
-      "caption_en": "Figure 1: Real-world operational environment",
-      "shooting_brief": "横版 16:9，真实相机实拍感，画面明亮无水印"
+      "placement": "导语下方",
+      "alt_zh": "技术员在实验台前查看样品瓶",
+      "alt_en": "Technician examining a sample bottle at a lab bench",
+      "caption_zh": "图 1：实验台上的样品瓶",
+      "caption_en": "Figure 1: Sample bottles on the lab bench",
+      "shooting_brief": "横版近景拍摄技术员在实验台前查看样品瓶"
     },
     {
       "id": "fig-workflow",

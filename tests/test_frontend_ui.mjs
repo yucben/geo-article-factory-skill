@@ -4,11 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { initPublishModule, showExportWarnings } from '../skills/geo-article-factory/scripts/workbench_ui/publish.js';
-import { initPlannerModule } from '../skills/geo-article-factory/scripts/workbench_ui/planner.js';
+import { renderSlotCards } from '../skills/geo-workbench/scripts/workbench_ui/app.js';
+import { initPublishModule, showExportWarnings } from '../skills/geo-workbench/scripts/workbench_ui/publish.js';
+import { initPlannerModule } from '../skills/geo-workbench/scripts/workbench_ui/planner.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UI_DIR = path.resolve(__dirname, '../skills/geo-article-factory/scripts/workbench_ui');
+const UI_DIR = path.resolve(__dirname, '../skills/geo-workbench/scripts/workbench_ui');
 
 function esc(s) {
   return String(s ?? '')
@@ -159,6 +160,51 @@ test('planner.js initializes cleanly with stub context', () => {
     onArticlesCreated: async () => {},
   });
   assert.equal(typeof mod.loadOverview, 'function');
+});
+
+test('empty and filled cards show one escaped brief and placement outside upload and metadata controls', () => {
+  const brief = '横版近景拍摄工人在车间检查<样品> & "包装"';
+  const placement = '第二节 <工序> & "质检"';
+  const slot = {
+    id: 'scene', file: 'scene.webp', shooting_brief: '  ' + brief + '  ', placement,
+    alt_zh: '样品', caption_zh: '质检', alt_en: 'Sample', caption_en: 'Inspection',
+  };
+  for (const url of [null, '/asset/scene.webp']) {
+    const card = renderSlotCards([{ ...slot, url }], ['zh', 'en']);
+    assert.match(card, url ? /点击或拖入图片替换/ : /待补图 · scene\.webp.*点击或拖入图片上传/);
+    const box = card.match(/<div class="slot-brief-box">([\s\S]*?)<\/div>/)[1];
+    assert.match(box, /配图说明/);
+    assert.ok(box.includes('class="slot-brief-text">' + esc(brief) + '</span>'));
+    assert.ok(box.includes('位置：' + esc(placement)));
+    assert.doesNotMatch(box, /<input|<textarea|contenteditable/);
+    assert.doesNotMatch(card, /<样品>|<工序>/);
+    assert.equal(card.split(esc(brief)).length, 2);
+    assert.ok(card.indexOf(box) < card.indexOf('class="slot-dropzone"'));
+    const details = card.match(/<details class="slot-meta-details">([\s\S]*?)<\/details>/)[1];
+    assert.ok(card.indexOf(box) < card.indexOf(details));
+    assert.match(details, /<summary>编辑 Alt 与图注.*盲评<\/summary>/);
+    for (const lang of ['zh', 'en']) {
+      assert.ok(details.includes('class="inp-alt-' + lang + '"'));
+      assert.ok(details.includes('class="inp-cap-' + lang + '"'));
+    }
+  }
+});
+
+test('legacy slots fall back in language order and expand incomplete metadata', () => {
+  const slot = {
+    file: 'scene.webp', file_en: 'en.webp', url_en: '/asset/en.webp',
+    alt_zh: '中文<图>', caption_zh: '中文&图注', alt_en: '"Alt"', caption_en: '<Caption>',
+  };
+  for (const field of ['alt_zh', 'caption_zh', 'alt_en', 'caption_en']) {
+    const card = renderSlotCards([slot], ['zh', 'en']);
+    assert.ok(card.includes('class="slot-brief-text">' + esc(slot[field]) + '</span>'));
+    assert.equal(card.match(/class="slot-brief-box"/g).length, 1);
+    assert.doesNotMatch(card, /slot-placement-tag/);
+    if (field !== 'alt_zh') assert.match(card, /<details class="slot-meta-details" open>/);
+    slot.shooting_brief = '  ';
+    slot[field] = '  ';
+  }
+  assert.match(renderSlotCards([slot], ['zh']), /class="slot-brief-text">待补充</);
 });
 
 test('app.js escapes review scores/phases and preserves dirty draft buffer + base_sha256 across workspace re-renders', () => {

@@ -22,6 +22,7 @@ SKILLS_ROOT = REPO_ROOT / "skills"
 GEO_SKILL = SKILLS_ROOT / "geo-article-factory"
 SETUP_SKILL = SKILLS_ROOT / "setup-geo-factory-skill"
 SCRIPTS = GEO_SKILL / "scripts"
+WORKBENCH_SCRIPTS = SKILLS_ROOT / "geo-workbench" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import runtime_env  # noqa: E402
@@ -96,6 +97,7 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
             GEO_SKILL / "references" / "geo-rubric.md",
             GEO_SKILL / "references" / "visuals-and-svg.md",
             SKILLS_ROOT / "geo-cms-publisher" / "SKILL.md",
+            SKILLS_ROOT / "geo-workbench" / "SKILL.md",
             SKILLS_ROOT / "geo-topic-planner" / "SKILL.md",
             SKILLS_ROOT / "geo-topic-planner" / "references" / "seven-dimensions.md",
             SKILLS_ROOT / "geo-topic-planner" / "references" / "scoring-rubrics.md",
@@ -171,10 +173,10 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         self.assertIn("100 个 GEO 标题和 `AI 引用定位 + 转化意图`", setup_text)
         self.assertIn("最终给用户 20 条结果", setup_text)
 
-        workbench_html = (GEO_SKILL / "scripts" / "workbench_ui" / "index.html").read_text(encoding="utf-8")
-        workbench_js = (GEO_SKILL / "scripts" / "workbench_ui" / "app.js").read_text(encoding="utf-8")
-        planner_js = (GEO_SKILL / "scripts" / "workbench_ui" / "planner.js").read_text(encoding="utf-8")
-        planner_py = (GEO_SKILL / "scripts" / "workbench_planner.py").read_text(encoding="utf-8")
+        workbench_html = (WORKBENCH_SCRIPTS / "workbench_ui" / "index.html").read_text(encoding="utf-8")
+        workbench_js = (WORKBENCH_SCRIPTS / "workbench_ui" / "app.js").read_text(encoding="utf-8")
+        planner_js = (WORKBENCH_SCRIPTS / "workbench_ui" / "planner.js").read_text(encoding="utf-8")
+        planner_py = (WORKBENCH_SCRIPTS / "workbench_planner.py").read_text(encoding="utf-8")
         self.assertIn('id="profGeoAudience" required', workbench_html)
         for audience in ("c", "b", "b_primary_c_secondary", "c_primary_b_secondary"):
             self.assertIn(f'value="{audience}"', workbench_html)
@@ -402,13 +404,26 @@ class RepoHygieneAndCompatTests(unittest.TestCase):
         run_py = (REPO_ROOT / "scripts" / "run_py.mjs").read_text(encoding="utf-8")
         self.assertGreaterEqual(run_py.count("windowsHide: process.platform === 'win32'"), 2)
 
+    def test_factory_does_not_import_workbench(self) -> None:
+        for path in SCRIPTS.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                names = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    names.append(node.module)
+                for name in names:
+                    self.assertTrue({"workbench", "workbench_planner"}.isdisjoint(name.split(".")),
+                                    f"{path}:{node.lineno} imports {name}")
+
     def test_production_subprocess_calls_have_console_guards(self) -> None:
         guarded_files = [
             GEO_SKILL / "scripts" / "runtime_env.py",
             GEO_SKILL / "scripts" / "audit_helpers.py",
             GEO_SKILL / "scripts" / "copy_check.py",
-            GEO_SKILL / "scripts" / "workbench.py",
-            GEO_SKILL / "scripts" / "workbench_planner.py",
+            WORKBENCH_SCRIPTS / "workbench.py",
+            WORKBENCH_SCRIPTS / "workbench_planner.py",
             SKILLS_ROOT / "geo-topic-planner" / "scripts" / "planner_common.py",
         ]
         calls = []

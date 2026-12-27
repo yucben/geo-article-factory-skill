@@ -18,13 +18,13 @@
 
 ## 核心特性
 
-新手引导衔接三个生产技能，分别负责选题、写作和发稿。
+新手引导衔接选题、写作和发稿三个生产技能。需要浏览器预览和配图管理时，可加装 [geo-workbench](skills/geo-workbench/SKILL.md)。
 
 1. **`skills/geo-topic-planner`**（上游 GEO 选题规划、核心词库与市场路由评审团）：
    - **多源种子归集（`collect_seeds.py`）**：合并站点 `knowledge-base/`、业务询盘原话、GSC/5118/Ahrefs CSV 与免费百度/Google 下拉联想，自动前置双通道中英文防撞题检测与知识库证据核验。
    - **四步漏斗 + 三角色对抗否决（`score_candidates.py`）**：对 ~100 个自然语言 GEO 短问和 ~100 个候选标题执行分批锚点 100 分评审 + 三角色一票否决（买单决策者 / AI 搜索架构师 / 合规证据官）+ MMR 语义去重；按市场路由目标引擎主裁判（国内主评豆包、海外主评 GPT），原生支持本地 OpenAI 兼容反代网关（同时兼容 `/chat/completions` 与 `/responses`）与零 API `prompt-only`/`ingest` 兜底。
    - **长期资产沉淀 + 一键进产线（`manage_topic_bank.py` / `export_batch_plan.py`）**：沉淀 `core-questions.{json,md,csv}` 与带 `T0 / T+30d` 引用率复测位的 `monthly-samples/YYYY-MM.{json,md,csv}`，并一键导出锁 slug、零撞题的 `batch-plan.json` 直接喂给 `init_batch.py`。
-2. **`skills/geo-article-factory`**（核心生产 + 独立转换 + 本地工作台）：
+2. **`skills/geo-article-factory`**（核心生产 + 独立转换）：
    - **独立项目文件夹架构（零软链）**：每个网站在 `<workspace>/profiles/<site-id>/` 下自成一体，包含 `profile.json`、`editorial-guide.md`、`publish-guide.md`、`sitemap-links.json`、`knowledge-base/`、`assets/asset-library.json` 与 `batches/`；机器私有的 CMS 校验路径放在 `<workspace>/.geo-factory-local.json`。
    - **Fast-Path 直转模式（零初始化）**：已有写好的 `.md` + 本地图片，直接运行 `convert_md_to_html.py` 一键生成 Base64 WebP 静态 HTML 并过契约验收，无需建 `state.json` 或站点配置。
    - **两阶段 GEO 生产 + 零 404 批量互链**：支持 `sync_sitemap.py` 自动同步线上内链、`init_batch.py` 自动区分同日互链（`same_day_mesh`）与错日防 404（`staggered_dag`）、`pre_review_lint.py` 盲评前确定性预检、跨厂商盲评 + SHA-256 防改稿过时门禁，以及 `asset_tool.mjs` 统一图片与 SVG 处理。
@@ -58,9 +58,9 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 
 *(Windows 若无 `python3`，将命令中的 `python3` 替换为 `python` 或 `py -3`。)*
 
-### Phase 1：自动开工作台 → Sitemap 同步 → 事实锁定 → 起草与配图规划 → 确定性预检 → 跨厂商盲评 → 预览断点
+### Phase 1：Sitemap 同步 → 事实锁定 → 起草与配图规划 → 确定性预检 → 跨厂商盲评 → 预览断点
 
-1. **自动唤起工作台 & 同步线上内链**：`workbench.py --workspace . --ensure-running --open` 幂等复用或启动本地工作台；`sync_sitemap.py` 将线上有效 URL 独立写入 `profiles/<site-id>/sitemap-links.json`（运行时自动与 `profile.json` 合并）。
+1. **同步线上内链**。先用 `sync_sitemap.py` 将线上有效 URL 独立写入 `profiles/<site-id>/sitemap-links.json`（运行时自动与 `profile.json` 合并）。
 2. **单篇或批量初始化 (`init_article.py` / `init_batch.py`) + 原文引用事实表 (`fact-sheet.md`)**：多篇批次自动按日期选择 `same_day_mesh`（同日全互链）或 `staggered_dag`（严禁链向未来未上线文章）。
 3. **起草、配图规划与预检**。先把配图位置写进正文，在 `assets/manifest.json` 填好各语言的 Alt 和图注，完成 SVG。新稿的 `pre_review_lint.py` 会在盲评前检查配图计划、术语、链接和文案。照片可后补，旧稿保留原评审记录。
 4. **多厂商盲评循环（≥85 分 / 第 3 轮 ≥80 分兜底）**：`run_panel_review.py` 自动注入站点红线、术语锁、已核验内链、图注与 SVG 文字，并锁定 `draft_sha256` 与 `svg_hashes`，杜绝评审通过后暗改草稿。
@@ -92,7 +92,7 @@ npx skills add yucben/anti-defensive-copy-skill
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-完整安装需要主仓库的四个技能和独立的 [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill)。使用插件市场时请另装这个文案检查技能。让 Agent 启动[新手引导](skills/setup-geo-factory-skill/SKILL.md)，检查五个技能并实测检查器。
+完整安装需要主仓库的四个必装技能和独立的 [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill)。使用插件市场时请另装这个文案检查技能。让 Agent 启动[新手引导](skills/setup-geo-factory-skill/SKILL.md)，检查五个技能并实测检查器。工作台 `geo-workbench` 按需安装。
 
 ### 方式三：复制安装提示词发给任意 Agent（适合 WorkBuddy / Cindy / 非命令行用户）
 
@@ -148,18 +148,20 @@ python3 skills/geo-article-factory/scripts/init_profile.py \
 
 ---
 
-## 本地伴生小工作台（零额外依赖 · 跨平台 1 秒启动）
+## 可选本地工作台 geo-workbench
 
-纯 Python 3 标准库后端 + 零构建原生前端，严格绑定 `127.0.0.1`（Host/Origin/CSRF 校验 + `SHA-256` 乐观锁）：
+[geo-workbench](skills/geo-workbench/SKILL.md) 提供双语预览、补图换图、验收结果和导出。每个照片图位在 `assets/manifest.json` 的 `shooting_brief` 中用 15–30 个汉字写清主体、景别和场景。上传和换图时，卡片都显示这段说明及清单中的位置。
+
+工作台仅监听 `127.0.0.1`。默认与 `geo-article-factory` 同级安装。分开安装时，在宿主中将 `GEO_FACTORY_SKILL_DIR` 设为核心技能目录的绝对路径。
 
 ```bash
 # 幂等启动并打开浏览器（支持 Linux / macOS / WSL / Windows）
-python3 skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-running --open
+python3 skills/geo-workbench/scripts/workbench.py --workspace . --ensure-running --open
 # 或在克隆仓库根目录：
 npm run workbench
 ```
 
-- 支持三段闭环视图切换（**1 选题规划**：七大维度 D1–D7 核心词库、词库导入、市场路由评审团探活与非阻塞后台打分、一键转排期建篇；**2 文章生产**：站点筛选、知识库管理、Markdown 微调与 `check-defensive-copy`、拖拽配图、桌面/375px 手机预览；**3 发布复测**：锁定 slug 上线链接登记、导出含 `publish-manifest.json` 的纯净发布包与月度 `T0 / T+30d` AI 引用复测回填）。
+- 支持三段闭环视图切换（**1 选题规划**：七大维度 D1–D7 核心词库、词库导入、市场路由评审团探活与非阻塞后台打分、一键转排期建篇；**2 文章生产**：站点筛选、知识库管理、Markdown 编辑与文案检查、拖拽配图、桌面/375px 手机预览；**3 发布复测**：锁定 slug 上线链接登记、导出含 `publish-manifest.json` 的纯净发布包与月度 `T0 / T+30d` AI 引用复测回填）。
 
 **打开后直接查看。** Agent 负责改稿、配图、编译和验收。选择站点和文章后，优先展示已有的成品或预览。还没生成页面时，可以先读正文。切到「选题规划」看选题，切到「发布复测」看待发布数量和引用复测结果。Agent 更新了文件时，点「同步最新状态」载入新稿。
 
@@ -199,8 +201,11 @@ geo-article-factory-skill/
 │   │       ├── verify_html.py              # 离线契约验收 + 本地 CMS 校验钩子
 │   │       ├── export_publish_bundle.py    # 导出纯净 HTML + publish-manifest.json
 │   │       ├── audit_site_links.py         # 上线后按需全站/单批验活
-│   │       ├── workbench.py & workbench_planner.py & workbench_ui/  # 三段闭环本地伴生工作台
+│   │       ├── publish_state.py / sync_publish.py  # 本地发布状态与回执同步
 │   │       └── audit_helpers.py / net_safety.py
+│   ├── geo-workbench/                      # 可选本地工作台
+│   │   ├── SKILL.md
+│   │   └── scripts/                        # workbench.py、workbench_planner.py、workbench_ui/
 │   └── geo-cms-publisher/
 │       └── SKILL.md                        # 宿主无关的伴生浏览器 CMS 发稿 Skill
 ├── scripts/run_py.mjs                      # 跨 Windows/macOS/Linux 的 npm Python 启动器

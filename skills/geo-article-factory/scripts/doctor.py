@@ -217,9 +217,7 @@ def _factory_files() -> tuple[bool, bool]:
     )
     production = (
         "doctor.py", "version_check.py", "init_article.py", "init_batch.py", "asset_tool.mjs",
-        "run_panel_review.py", "export_publish_bundle.py", "workbench.py", "workbench_planner.py",
-        "workbench_ui/index.html", "workbench_ui/styles.css", "workbench_ui/app.js",
-        "workbench_ui/planner.js", "workbench_ui/publish.js",
+        "run_panel_review.py", "export_publish_bundle.py", "publish_state.py",
         "sync_publish.py", "sync_sitemap.py", "net_safety.py", "audit_site_links.py",
     )
     can_preview = _skill_present(SKILL_DIR, _FACTORY, ("package.json", *(f"scripts/{s}" for s in preview)))
