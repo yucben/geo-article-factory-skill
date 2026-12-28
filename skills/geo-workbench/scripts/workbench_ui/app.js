@@ -305,7 +305,7 @@ function renderSkillUpdateModal() {
     highlights.length
       ? `<div><div class="eyebrow" style="margin-bottom:6px">本次更新要点</div><ul class="update-highlights">${highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>`
       : '',
-    `<p class="muted small">升级前先核对本地修改。保留项目资料和私人配置，安装四个 GEO 技能和文案检查技能后重新自检。</p>`,
+    `<p class="muted small">升级前先核对本地修改。保留项目资料和私人配置，更新四个必装 GEO 技能、文案检查技能与同级 geo-workbench 后重新自检。</p>`,
     `<div class="update-cmd-card">
       <div class="update-cmd-head">
         <strong>用命令行依次更新两个仓库</strong>
@@ -1167,6 +1167,7 @@ async function saveDraft() {
     await refreshSavedArticle(d);
     toast(`已保存 draft.${lang}.md`);
   } catch (e) {
+    if (state.detail !== d) return;
     if (e.status === 409) {
       toast('磁盘上的稿件已有更新。请先复制本地修改，再刷新核对。', true);
       $('#syncBanner').hidden = false;
@@ -1201,6 +1202,7 @@ async function saveMeta() {
     await refreshSavedArticle(d);
     toast('已更新标题与发布日期');
   } catch (e) {
+    if (state.detail !== d) return;
     if (e.status === 409) {
       toast('磁盘上的文章信息已有更新。请先复制本地修改，再刷新核对。', true);
       $('#syncBanner').hidden = false;
@@ -1323,6 +1325,14 @@ function renderReviewStep() {
 }
 
 /* Step 3: Assets Station */
+function slotShortDescription(slot) {
+  for (const field of ['shooting_brief', 'alt_zh', 'caption_zh', 'alt_en', 'caption_en']) {
+    const text = String(slot[field] ?? '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
 function slotImage(slot, lang, label) {
   const separate = lang === 'en' && slot.file_en;
   const file = separate ? slot.file_en : slot.file;
@@ -1337,7 +1347,7 @@ function slotImage(slot, lang, label) {
       <label class="slot-dropzone" ${attrs}>
         <input type="file" class="slot-file-input" ${attrs} accept=".jpg,.jpeg,.png,.webp,.jfif,.gif,.svg" ${slot.id ? '' : 'disabled'} hidden>
         ${url ? `<img src="${src}" alt="${esc(alt)}"><span class="slot-overlay-hint">点击或拖入图片替换</span>`
-          : `<div class="slot-empty-msg"><strong>待补图 · ${esc(file || slot.id)}</strong><br><span class="small">${esc(slot.shooting_brief || '点击或拖入图片')}</span></div>`}
+          : `<div class="slot-empty-msg"><strong>待补图 · ${esc(file || slot.id)}</strong><br><span class="small" data-edit-only>点击或拖入图片上传</span></div>`}
       </label>
     </div>
     <div class="slot-body">
@@ -1349,23 +1359,23 @@ function slotImage(slot, lang, label) {
     </div>`;
 }
 
-function renderAssetsStep() {
-  const d = state.detail;
-  const slots = d.slots || [];
-  const grid = $('#assetSlotsGrid');
-  if (!slots.length) {
-    grid.innerHTML = '<div class="round-card"><p class="muted">盲评前，请先在 assets/manifest.json 写好配图计划，并在正文中引用对应文件。照片可以稍后上传。</p></div>';
-    return;
-  }
-  const langs = (d.state.languages || ['zh']).filter(l => l === 'zh' || l === 'en');
-  grid.innerHTML = slots.map((s, idx) => {
+export function renderSlotCards(slots, langs) {
+  return slots.map((s, idx) => {
     const role = s.role === 'cover' ? '封面' : s.role === 'diagram' ? '示意图' : '正文配图';
     const separate = langs.includes('en') && s.file_en && s.file_en !== s.file;
     const images = separate ? langs : [langs[0]];
+    const placement = String(s.placement ?? '').trim();
+    const hasEmptyMeta = langs.some(l => !String(s['alt_' + l] ?? '').trim() || !String(s['caption_' + l] ?? '').trim());
     return `
       <article class="slot-card" data-slot-index="${idx}" data-slot-id="${esc(s.id || '')}">
+        <div class="slot-brief-box">
+          <span class="slot-brief-label">配图说明</span>
+          <span class="slot-brief-text">${esc(slotShortDescription(s) || '待补充')}</span>
+          ${placement ? `<span class="slot-placement-tag">位置：${esc(placement)}</span>` : ''}
+        </div>
         ${images.map(l => slotImage(s, l, `<span class="badge">${separate ? l === 'en' ? '英文' : '中文' : ''}${role}</span>`)).join('')}
-        <div class="slot-body">
+        <details class="slot-meta-details"${hasEmptyMeta ? ' open' : ''}>
+          <summary>编辑 Alt 与图注 · 修改后需重跑盲评</summary>
           ${langs.map(l => `
             <label class="field-stack">
               <span>${l === 'en' ? '英文' : '中文'} Alt</span>
@@ -1375,15 +1385,21 @@ function renderAssetsStep() {
               <span>${l === 'en' ? '英文' : '中文'}图注</span>
               <input type="text" class="inp-cap-${l}" value="${esc(s['caption_' + l] || '')}">
             </label>`).join('')}
-        </div>
+        </details>
       </article>`;
   }).join('');
+}
 
-  // Keep the photographer's brief visible, but hide upload instructions while reading.
-  grid.querySelectorAll('.slot-empty-msg .small').forEach(note => {
-    const index = note.closest('.slot-card').dataset.slotIndex;
-    if (note.textContent !== slots[index]?.shooting_brief) note.setAttribute('data-edit-only', '');
-  });
+function renderAssetsStep() {
+  const d = state.detail;
+  const slots = d.slots || [];
+  const grid = $('#assetSlotsGrid');
+  if (!slots.length) {
+    grid.innerHTML = '<div class="round-card"><p class="muted">盲评前，请先在 assets/manifest.json 写好配图计划，并在正文中引用对应文件。照片可以稍后上传。</p></div>';
+    return;
+  }
+  const langs = (d.state.languages || ['zh']).filter(l => l === 'zh' || l === 'en');
+  grid.innerHTML = renderSlotCards(slots, langs);
   syncViewerFields();
   grid.querySelectorAll('.slot-zoom-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -1439,6 +1455,7 @@ async function uploadAssetToSlot(file, slotId = '', langSlot = 'zh') {
     await refreshSavedArticle(d, res.detail);
     toast(`已归档并绑定：${res.file} (${fmtBytes(res.bytes)})`);
   } catch (e) {
+    if (state.detail !== d) return;
     if (e.status === 409) {
       toast('磁盘上的配图清单已有更新。请先刷新核对后再上传。', true);
       $('#syncBanner').hidden = false;
@@ -1483,6 +1500,7 @@ async function saveManifest() {
     await refreshSavedArticle(d);
     toast('已保存配图 Alt 与图注');
   } catch (e) {
+    if (state.detail !== d) return;
     if (e.status === 409) {
       toast('磁盘上的配图清单已有更新。请先复制本地修改，再刷新核对。', true);
       $('#syncBanner').hidden = false;

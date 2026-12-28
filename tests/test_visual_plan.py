@@ -10,9 +10,10 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/geo-article-factory/scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS.parents[1] / "geo-workbench/scripts"))
+from workbench import build_article_detail  # noqa: E402
 from pre_review_lint import lint_article  # noqa: E402
 from audit_helpers import compute_review_fingerprints  # noqa: E402
-from workbench import build_article_detail  # noqa: E402
 
 
 class VisualPlanTest(unittest.TestCase):

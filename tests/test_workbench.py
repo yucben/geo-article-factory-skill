@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import threading
 import unittest
 from unittest.mock import patch
@@ -17,7 +19,8 @@ import urllib.request
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "skills" / "geo-article-factory" / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
+WORKBENCH = REPO_ROOT / "skills" / "geo-workbench"
+sys.path.insert(0, str(WORKBENCH / "scripts"))
 
 import workbench  # type: ignore  # noqa: E402
 
@@ -36,6 +39,86 @@ SAMPLE_SVG = (
     b'<text x="320" y="130" text-anchor="middle" font-size="22" fill="#2A2C21">Workbench Test</text>'
     b"</svg>"
 )
+
+
+class WorkbenchInstallTest(unittest.TestCase):
+    def test_sibling_and_split_factory_resolution(self) -> None:
+        probe = dedent("""
+            from pathlib import Path
+            import runpy, sys
+            script, core = map(Path, sys.argv[1:])
+            wb = runpy.run_path(str(script))
+            import publish_state
+            assert wb["UI_DIR"] == script.parent / "workbench_ui"
+            assert (wb["UI_DIR"] / "app.js").is_file()
+            assert wb["SCRIPTS_DIR"] == core / "scripts"
+            assert Path(publish_state.__file__).parent == core / "scripts"
+            assert wb["atomic_write_text"] is publish_state.atomic_write_text
+            if script.name == "workbench.py":
+                assert wb["_article_write_lock"] is publish_state._article_write_lock
+                assert wb["wp"].update_article_publish_state is publish_state.update_article_publish_state
+        """)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            separate = root / "separate skills" / "geo-workbench"
+            core = root / "core"
+            ignore = shutil.ignore_patterns("__pycache__")
+            shutil.copytree(WORKBENCH, separate, ignore=ignore)
+            shutil.copytree(SCRIPTS_DIR, core / "scripts", ignore=ignore)
+            (core / "scripts/workbench_planner.py").write_text(
+                'raise AssertionError("Loaded the pre-upgrade planner")', encoding="utf-8")
+            for skill, override in ((WORKBENCH, ""), (WORKBENCH, "relative"), (separate, str(core))):
+                expected = core if skill == separate else SCRIPTS_DIR.parent
+                for script in ("workbench.py", "workbench_planner.py"):
+                    with self.subTest(skill=skill, override=override, script=script):
+                        proc = subprocess.run(
+                            [sys.executable, "-I", "-B", "-c", probe, skill / "scripts" / script, expected],
+                            cwd=root, env={**os.environ, "GEO_FACTORY_SKILL_DIR": override},
+                            capture_output=True, timeout=15,
+                        )
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_probe_rejects_legacy_or_mismatched_workbench_instance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            (ws / ".geo-workbench.json").write_text(
+                json.dumps({"pid": 1234, "instance_id": "inst-1", "port": 8788, "workspace": str(ws)}),
+                encoding="utf-8",
+            )
+
+            def fake_open(payload: dict):
+                class _Resp:
+                    def __enter__(self_r):
+                        return self_r
+                    def __exit__(self_r, *exc):
+                        return False
+                    def read(self_r):
+                        return json.dumps(payload).encode("utf-8")
+
+                class _Opener:
+                    def open(self_o, req, timeout=2.0):
+                        return _Resp()
+
+                return _Opener()
+
+            base = {"ok": True, "workspace": str(ws), "pid": 1234, "instance_id": "inst-1"}
+            for label, payload in (
+                ("legacy_missing_dirs", base),
+                ("stale_ui_dir", {**base, "workbench_ui_dir": str(SCRIPTS_DIR / "workbench_ui"), "factory_skill_dir": str(workbench.SKILL_DIR)}),
+                ("different_factory_dir", {**base, "workbench_ui_dir": str(workbench.UI_DIR), "factory_skill_dir": str(ws / "other-factory")}),
+            ):
+                with self.subTest(case=label), patch.object(urllib.request, "build_opener", return_value=fake_open(payload)):
+                    self.assertIsNone(workbench._probe_running_workbench(ws))
+
+            matching = {
+                **base,
+                "workbench_ui_dir": str(workbench.UI_DIR.resolve()),
+                "factory_skill_dir": str(workbench.SKILL_DIR.resolve()),
+            }
+            with patch.object(urllib.request, "build_opener", return_value=fake_open(matching)):
+                probed = workbench._probe_running_workbench(ws)
+                self.assertIsNotNone(probed)
+                self.assertEqual(probed["port"], 8788)
 
 
 class WorkbenchServerTest(unittest.TestCase):
@@ -206,6 +289,7 @@ class WorkbenchServerTest(unittest.TestCase):
         }), encoding="utf-8")
         entry = {
             "id": "cover", "role": "cover", "file": "hero.webp", "file_en": "hero-EN.jpeg",
+            "shooting_brief": "横版全景拍摄车间内并排摆放的生产设备", "placement": "导语下方",
             "alt_zh": "车间", "caption_zh": "车间全景", "alt_en": "Shop", "caption_en": "Shop view",
         }
         (assets / "manifest.json").write_text(json.dumps({"images": [entry], "version": 1}), encoding="utf-8")

@@ -28,7 +28,7 @@ class ReadinessTests(unittest.TestCase):
         (self.ws / "profiles" / "中文站点").mkdir(parents=True)
         self.skills = self.root / "trusted"
         shutil.copytree(SKILLS, self.skills, ignore=shutil.ignore_patterns(
-            "node_modules", "__pycache__", COPY))
+            "node_modules", "__pycache__", "geo-workbench", COPY))
         self.factory = self.skills / FACTORY.name
         self.copy = self.skills / COPY
         self.checker = self.copy / "scripts/check_defensive_copy.py"
@@ -80,9 +80,11 @@ class ReadinessTests(unittest.TestCase):
         for report in (doc, inventory):
             self.assertTrue(any(COPY in action for action in report["next_actions"]))
 
-    def test_complete_and_missing_skills(self):
+    def test_complete_and_missing_skills_without_workbench(self):
         self.install_copy()
+        self.assertFalse((self.skills / "geo-workbench").exists())
         doc, _ = self.reports(0)
+        self.assertTrue(doc["installation_complete"])
         self.assertTrue(doc["check_defensive_copy"])
         self.assertEqual(doc["missing_skills"], [])
         self.assertEqual(set(doc["skills"]), {FACTORY.name, SETUP.name, "geo-topic-planner",
@@ -109,7 +111,7 @@ class ReadinessTests(unittest.TestCase):
     def test_missing_companion_files_preserves_generic_preview(self):
         self.install_copy()
         for skill, file in (
-            (FACTORY.name, "scripts/workbench_ui/styles.css"),
+            (FACTORY.name, "scripts/publish_state.py"),
             ("geo-topic-planner", "scripts/configure_judges.py"),
             (SETUP.name, "assets/example.en.md"),
             (SETUP.name, "assets/example.zh.md"),

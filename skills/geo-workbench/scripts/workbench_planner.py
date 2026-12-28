@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 from contextlib import contextmanager
 import csv
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import cache
 import hashlib
 import io
@@ -36,15 +36,25 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
-from audit_helpers import is_first_party_url, publish_url_key, sha256_file
+WORKBENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
+WORKBENCH_SKILL_DIR = WORKBENCH_SCRIPTS_DIR.parent
+UI_DIR = WORKBENCH_SCRIPTS_DIR / "workbench_ui"
+SKILL_DIR = Path(os.environ.get("GEO_FACTORY_SKILL_DIR", ""))
+if not SKILL_DIR.is_absolute():
+    SKILL_DIR = WORKBENCH_SKILL_DIR.parent / "geo-article-factory"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+sys.path[:0] = [str(WORKBENCH_SCRIPTS_DIR), str(SCRIPTS_DIR)]
+
+from audit_helpers import sha256_file
 from copy_check import check_copy, probe_copy
 from doctor import find_companion
-from export_publish_bundle import _check_verified_and_fresh, article_profile_path, resolve_expected_url
+from export_publish_bundle import _check_verified_and_fresh, article_profile_path
 from profile_loader import list_profiles, load_profile
+from publish_state import (
+    _validate_http_url, atomic_write_text, now_iso, read_json_if_exists, safe_resolve_child,
+    update_article_publish_state,
+)
 from runtime_env import run_utf8, utf8_env, windows_no_window_kwargs
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-SKILL_DIR = SCRIPTS_DIR.parent
 
 SITE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
@@ -85,10 +95,6 @@ DIM_NAME_ALIASES = {
 
 _BANK_THREAD_LOCKS_GUARD = threading.Lock()
 _BANK_THREAD_LOCKS: dict[str, threading.Lock] = {}
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def sanitize_sensitive_text(text: str, workspace: Path | None = None) -> str:
@@ -147,14 +153,6 @@ def safe_host_from_url(url: str) -> str:
         return ""
 
 
-def safe_resolve_child(base_dir: Path, *parts: str) -> Path:
-    base = base_dir.resolve()
-    target = base.joinpath(*parts).resolve()
-    if target != base and base not in target.parents:
-        raise ValueError(f"Path escapes sandbox: {target.name}")
-    return target
-
-
 def assert_profile_sandboxed(workspace: Path, site_id: str) -> Path:
     """Ensure profiles/<site_id> and any existing profile/topic-bank files do not escape via symlinks."""
     sid = validate_site_id(site_id)
@@ -208,29 +206,6 @@ def site_bank_lock(workspace: Path, site_id: str):
             except OSError:
                 pass
             fh.close()
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-
-
-def read_json_if_exists(path: Path, default):
-    if not path.is_file():
-        return default
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return default
 
 
 def parse_bounded_int(val, default: int, min_val: int, max_val: int, field: str) -> int:
@@ -1051,91 +1026,6 @@ def record_probe_entry(
             "result": res,
             "monthly_sheet": read_json_if_exists(bdir / "monthly-samples" / f"{m}.json", None),
         }
-
-
-def _validate_http_url(url: str) -> str:
-    u = str(url or "").strip()
-    if not u:
-        return ""
-    parsed = urllib.parse.urlparse(u)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Invalid live URL (expected http/https): {u!r}")
-    return u
-
-
-def update_article_publish_state(article_dir: Path, payload: dict, *, confirmation: dict | None = None) -> dict:
-    """Safely record publishing status, locked live URLs, and notes in state.json['publish']."""
-    state_path = article_dir / "state.json"
-    state = read_json_if_exists(state_path, None)
-    if not isinstance(state, dict):
-        raise FileNotFoundError("state.json not found")
-
-    status = str(payload.get("status") or "unpublished").strip()
-    if status not in ("unpublished", "scheduled", "published", "needs_refresh"):
-        raise ValueError("status must be unpublished, scheduled, published, or needs_refresh")
-
-    live_urls_in = payload.get("live_urls")
-    live_urls: dict[str, str] = {}
-    if isinstance(live_urls_in, dict):
-        for lang, raw_u in live_urls_in.items():
-            lk = str(lang or "").strip()
-            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,16}", lk):
-                continue
-            cleaned = _validate_http_url(raw_u)
-            if cleaned:
-                live_urls[lk] = cleaned
-
-    existing = state.get("publish") if isinstance(state.get("publish"), dict) else {}
-    # Preserve existing published_at when editing notes/URLs on an already-published article
-    explicit_pub_at = str(payload.get("published_at") or "").strip()
-    if explicit_pub_at:
-        pub_at = explicit_pub_at
-    elif existing.get("published_at"):
-        pub_at = str(existing["published_at"])
-    elif status == "published":
-        pub_at = now_iso()
-    else:
-        pub_at = ""
-
-    slug = str(state.get("slug") or article_dir.name).strip().lower()
-    profile = {}
-    if status == "published":
-        profile = load_profile(state.get("site") or state.get("profile_id"), workspace=article_dir.parent.parent,
-                               profile_path=article_profile_path(state))
-    langs = state.get("languages", profile.get("languages", list(live_urls)))
-    url_keys = {publish_url_key(url) for url in live_urls.values()}
-    computed_slug_verified = bool(slug and langs and set(live_urls) == set(langs)
-                                  and "" not in url_keys and len(url_keys) == len(langs))
-    if computed_slug_verified:
-        for lang, url in live_urls.items():
-            parsed = urllib.parse.urlsplit(url)
-            expected = resolve_expected_url(state, profile, slug, lang)
-            if (not parsed.hostname or parsed.username is not None
-                    or (not expected and slug not in parsed.path.strip("/").lower().split("/"))
-                    or (expected and expected != url)
-                    or (not expected and profile.get("site_url") and not is_first_party_url(url, profile["site_url"]))):
-                computed_slug_verified = False
-                break
-    if status == "published" and not computed_slug_verified:
-        raise ValueError("Check the live URL for every article language and the locked slug.")
-
-    # A manual change to the recorded release invalidates any prior CMS confirmation.
-    if status != existing.get("status") or live_urls != existing.get("live_urls") or pub_at != existing.get("published_at"):
-        existing.pop("confirmation", None)
-    if confirmation is not None:
-        existing["confirmation"] = confirmation
-
-    state["publish"] = {
-        **existing,
-        "status": status,
-        "live_urls": live_urls,
-        "published_at": pub_at,
-        "slug_verified": computed_slug_verified,
-        "notes": str(payload.get("notes") or "").strip()[:1000],
-        "updated_at": now_iso(),
-    }
-    atomic_write_text(state_path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-    return state["publish"]
 
 
 def article_view_profile(

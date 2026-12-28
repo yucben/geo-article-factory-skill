@@ -34,7 +34,6 @@ import socketserver
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -53,23 +52,29 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-SKILL_DIR = SCRIPTS_DIR.parent
-UI_DIR = SCRIPTS_DIR / "workbench_ui"
-sys.path.insert(0, str(SCRIPTS_DIR))
+WORKBENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
+WORKBENCH_SKILL_DIR = WORKBENCH_SCRIPTS_DIR.parent
+UI_DIR = WORKBENCH_SCRIPTS_DIR / "workbench_ui"
+SKILL_DIR = Path(os.environ.get("GEO_FACTORY_SKILL_DIR", ""))
+if not SKILL_DIR.is_absolute():
+    SKILL_DIR = WORKBENCH_SKILL_DIR.parent / "geo-article-factory"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+sys.path[:0] = [str(WORKBENCH_SCRIPTS_DIR), str(SCRIPTS_DIR)]
+
+# Core imports prepend their own directory, which may still contain an older planner.
+import workbench_planner as wp  # noqa: E402
 from audit_helpers import ALLOWED_IMAGE_EXTS, inspect_markdown, is_upload_filename  # noqa: E402
 from copy_check import check_copy  # noqa: E402
 from doctor import install_node_deps, probe_readiness  # noqa: E402
 from export_publish_bundle import _check_verified_and_fresh, export_bundle  # noqa: E402
 from profile_loader import GEO_AUDIENCES, LAYOUTS, PROFILE_ID_RE, list_profiles, list_profiles_with_errors, load_profile, resolve_site_local_hooks  # noqa: E402
+from publish_state import SLUG_RE, _article_write_lock, atomic_write_bytes, atomic_write_text, safe_resolve_child  # noqa: E402
 from runtime_env import configure_utf8_stdio, detached_popen_kwargs, run_utf8, utf8_env, windows_no_window_kwargs  # noqa: E402
 from version_check import check_for_update  # noqa: E402
 from verify_html import review_status  # noqa: E402
-import workbench_planner as wp  # noqa: E402
 
 configure_utf8_stdio()
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,95}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ALLOWED_KB_EXTS = {".md", ".markdown", ".txt"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -78,9 +83,6 @@ MAX_JSON_BODY = 35 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
 # Bump when a viewer requires different behavior from a running Python process.
 WORKBENCH_API_VERSION = 2
-
-_ARTICLE_LOCKS_GUARD = threading.Lock()
-_ARTICLE_LOCKS: dict[str, threading.Lock] = {}
 
 WORKBENCH_HTML_CSP = (
     "default-src 'self'; "
@@ -95,37 +97,6 @@ WORKBENCH_HTML_CSP = (
 SVG_SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 
 
-@contextmanager
-def _article_write_lock(article_dir: Path):
-    """Serialize per-article optimistic-lock check + atomic write across threads and processes."""
-    key = str(article_dir.resolve())
-    with _ARTICLE_LOCKS_GUARD:
-        tlock = _ARTICLE_LOCKS.setdefault(key, threading.Lock())
-    lock_path = article_dir / ".article.lock"
-    with tlock:
-        fh = lock_path.open("a+b")
-        try:
-            if os.name == "nt" and msvcrt is not None:
-                fh.seek(0)
-                if fh.tell() == 0:
-                    fh.write(b"0")
-                    fh.flush()
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-            elif fcntl is not None:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            yield
-        finally:
-            try:
-                if os.name == "nt" and msvcrt is not None:
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                elif fcntl is not None:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                fh.close()
-
-
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -134,35 +105,6 @@ def sha256_file(path: Path) -> str | None:
     if not path.is_file():
         return None
     return sha256_bytes(path.read_bytes())
-
-
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    atomic_write_bytes(path, text.encode("utf-8"))
-
-
-def safe_resolve_child(base_dir: Path, *parts: str) -> Path:
-    base = base_dir.resolve()
-    target = (base.joinpath(*parts)).resolve()
-    if target != base and not target.is_relative_to(base):
-        raise ValueError("Path escapes allowed workspace sandbox")
-    return target
 
 
 def sanitize_filename(name: str) -> str:
@@ -585,6 +527,7 @@ def build_agent_kickoff_prompt(state: dict, article_dir: Path) -> str:
     lines.append(f"发布日期：{state.get('publish_date', '')}")
     lines.append(f"文章的核心目的（AI 引用定位 + 转化意图）：{state.get('purpose', '')}")
     lines.append("盲评前先写 assets/manifest.json 和 assets/image-brief.md。各语言正文用独立段落引用 ![](assets/cover.webp)，在清单里写好对应语言的 Alt 和图注，完成 SVG。照片可稍后按原文件名补齐。")
+    lines.append("每个照片图位都在清单的 shooting_brief 中用 15–30 个汉字写清主体、景别和场景，在 placement 中标明正文位置。")
     lines.append("可随时生成本地预览。补图后用 verify_html.py --review-status 核对各语言盲评记录，保留有效结果，重新编译并验收。")
     lines.append("内链要求：正文核心论据处自然穿插 3–6 条当前站点白名单内链（用具体描述性锚文本支撑论点，严禁编造 URL），文末 CTA 附 1–2 条转化链接。")
     return "\n".join(lines)
@@ -970,6 +913,8 @@ def make_handler(
                         "workspace": str(workspace),
                         "pid": os.getpid(),
                         "instance_id": instance_id,
+                        "workbench_ui_dir": str(UI_DIR.resolve()),
+                        "factory_skill_dir": str(SKILL_DIR.resolve()),
                     })
                     return
                 readiness = workbench_readiness(workspace)
@@ -986,6 +931,8 @@ def make_handler(
                     "pid": os.getpid(),
                     "instance_id": instance_id,
                     "skill_dir": str(SKILL_DIR),
+                    "workbench_ui_dir": str(UI_DIR.resolve()),
+                    "factory_skill_dir": str(SKILL_DIR.resolve()),
                     "articles_count": count,
                     "profiles_count": len(profiles),
                     "invalid_profiles": invalid_profiles,
@@ -1888,6 +1835,12 @@ def open_browser_url(url: str) -> bool:
         return False
 
 
+def _same_resolved_path(raw: object, expected: Path) -> bool:
+    if not isinstance(raw, str) or not raw:
+        return False
+    return os.path.normcase(str(Path(raw).resolve())) == os.path.normcase(str(expected.resolve()))
+
+
 def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") -> dict | None:
     lock_path = workspace / ".geo-workbench.json"
     if not lock_path.is_file():
@@ -1903,7 +1856,11 @@ def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") ->
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("ok"):
             return None
-        if Path(str(data.get("workspace") or "")).resolve() != workspace.resolve():
+        if not _same_resolved_path(data.get("workspace"), workspace):
+            return None
+        if not _same_resolved_path(data.get("workbench_ui_dir"), UI_DIR):
+            return None
+        if not _same_resolved_path(data.get("factory_skill_dir"), SKILL_DIR):
             return None
         recorded_inst = str(info.get("instance_id") or "")
         live_inst = str(data.get("instance_id") or "")

@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "geo-article-factory" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from workbench_planner import get_publish_overview, update_article_publish_state
+sys.path.insert(0, str(SCRIPTS.parents[1] / "geo-workbench/scripts"))
+from workbench_planner import get_publish_overview
+from publish_state import update_article_publish_state
 
 
 class ReleaseSyncTest(unittest.TestCase):

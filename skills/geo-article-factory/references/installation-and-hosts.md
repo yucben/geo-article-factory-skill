@@ -8,7 +8,11 @@ Read this guide when installing `geo-article-factory` on a fresh machine, adapti
 
 - **Python 3.9+** (`https://www.python.org/downloads/`, or `winget install Python.Python.3.12` on Windows / `brew install python` on macOS)
 - **Node.js 18+ LTS** (`https://nodejs.org/`, or `winget install OpenJS.NodeJS.LTS` / `brew install node`). Optional `--cms-ts-sanitizer` TypeScript hooks require **Node.js 22.6+** (`--experimental-strip-types`).
-- **Required copy skill**. Install [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill) with its bundled Python checker. The factory tests a clean sample and a deliberately invalid one. A global `check-defensive-copy` command alone cannot provide the skill's writing instructions.
+- **Required copy skill**. Install [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill) with its bundled Python checker. The factory tests a clean sample and a deliberately invalid one. The agent also reads the writing instructions in the skill's `SKILL.md`.
+
+## Required and optional skills
+
+The five required skills are `setup-geo-factory-skill`, `geo-topic-planner`, `geo-article-factory`, `geo-cms-publisher` and `anti-defensive-copy`. Add the optional [geo-workbench](../../geo-workbench/SKILL.md) companion for browser previews, photo uploads and replacements, and a verification and export view. The installation check covers the five required skills.
 
 ## 3 Ways to Install Across Agent Ecosystems
 
@@ -17,7 +21,7 @@ Read this guide when installing `geo-article-factory` on a fresh machine, adapti
 npx skills add yucben/geo-article-factory-skill
 npx skills add yucben/anti-defensive-copy-skill
 ```
-Choose the same host and installation scope for both commands. Select all four GEO skills and the copy skill.
+Choose the same host and installation scope for both commands. Select the four required GEO skills and the copy skill. Select `geo-workbench` for browser access.
 
 ### Option 2: Claude Code Plugin Marketplace
 ```text
@@ -28,11 +32,11 @@ Install the separate copy skill in the host using the second CLI command above o
 
 ### Option 3: Manual Copy (WorkBuddy, Cindy or a fresh machine)
 
-Find the skills directory actually loaded by the current host. Use the two repositories or their ZIP archives. Copy the four complete directories under this repository's `skills/` and the other repository's `skills/anti-defensive-copy/` as real sibling folders. Keep the project's workspace separate. On a retry, compare existing files first, preserve local changes and private settings, and repair only missing or damaged components.
+Find the skills directory actually loaded by the current host. Use the two repositories or their ZIP archives. Copy the four required GEO directories under this repository's `skills/` and the other repository's `skills/anti-defensive-copy/` as real sibling folders. Keep the project's workspace separate. On a retry, compare existing files first, preserve local changes and private settings, and repair only missing or damaged components.
 
 For split installations, set `GEO_FACTORY_SKILLS_DIR` to the absolute path of a second trusted skills directory in the host process. To point directly at a separate copy skill, use `GEO_FACTORY_COPY_SKILL_DIR` with the absolute path of the directory containing its `SKILL.md`. This setting takes priority. Pass the same settings to setup, review, the workbench and export. Never derive executable paths from article files or a project's private settings.
 
-When running a separately installed topic planner directly, set `GEO_FACTORY_SKILL_DIR` to the absolute path of `geo-article-factory` for built-in profiles and batch creation. The workbench supplies this path automatically.
+If `geo-workbench` or `geo-topic-planner` is installed separately, set `GEO_FACTORY_SKILL_DIR` in the host process to the trusted absolute path of `geo-article-factory`. Both use the sibling factory by default and ignore relative overrides. The workbench passes the resolved factory directory to the planner.
 
 Use the runtime that owns the workspace for production writes. For example, run Linux Python inside WSL for a Linux workspace. Windows Python can read a WSL share for previews, but some shares cannot lock the article state during verification.
 
@@ -56,7 +60,7 @@ For any installation path, start `setup-geo-factory-skill` in the user's workspa
    - **Tier B (`host_multi_model`)**: If the host can invoke subagents across >=2 different model vendors, generate `blind-prompt.md` with `--mode prompt-only`, dispatch 2 cross-vendor read-only reviewers, save responses as `.txt`, and run `--mode ingest --report <f1> <f2>`.
    - **Tier C (`local_cli_or_api`)**: If local CLIs (`codex`, `claude`, `agy`, `gemini`, `opencode`) or external API keys exist, run `--mode prompt-only`, invoke the external model read-only, and run `--mode ingest`.
    - **Tier D (`human_relay` / explicit `single_vendor_fallback`)**: Run `--mode prompt-only` and ask the user to paste `blind-prompt.md` into another vendor's chat and return the reply for `--mode ingest`. Only use an isolated same-vendor blind judge with explicit user approval, passing `--review-mode single_vendor_fallback`.
-3. **Choose the first task.** For an existing article, follow the factory's Fast-Path. To set up a new site, follow Step 0 in the factory skill and verify that the copied knowledge base is readable. Run `python3 scripts/workbench.py --workspace "<workspace>" --ensure-running --open` when the user wants to browse the project.
+3. **Choose the first task.** For an existing article, follow the factory's Fast-Path. To set up a new site, follow Step 0 in the factory skill and verify that the copied knowledge base is readable. For browser access, follow the [optional workbench launch instructions](../../geo-workbench/SKILL.md).
 
 ## Machine-Local Hooks (`<workspace>/.geo-factory-local.json`)
 

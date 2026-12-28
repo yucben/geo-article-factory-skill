@@ -10,7 +10,7 @@ for path in sorted(glob.glob("skills/**/*.py", recursive=True) + glob.glob("test
     py_compile.compile(path, doraise=True)
 PY
 
-for js in skills/geo-article-factory/scripts/*.mjs skills/geo-article-factory/scripts/workbench_ui/*.js; do
+for js in skills/geo-article-factory/scripts/*.mjs skills/geo-workbench/scripts/workbench_ui/*.js; do
     [ -f "$js" ] && node --check "$js"
 done
 

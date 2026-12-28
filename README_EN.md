@@ -1,6 +1,6 @@
 # GEO Article Factory Skill
 
-**A generic, plug-and-play two-phase GEO article production workflow, standalone Markdown + Images to Base64 HTML converter, local workbench, and host-agnostic CMS publisher skill—cross-platform (Linux / macOS / WSL / Windows) and compatible with Claude Code, Codex, Cursor, Antigravity, WorkBuddy, OpenClaw, and any Agent Skills host.**
+**A generic, plug-and-play two-phase GEO article production workflow, standalone Markdown + Images to Base64 HTML converter, optional local workbench, and host-agnostic CMS publisher skill—cross-platform (Linux / macOS / WSL / Windows) and compatible with Claude Code, Codex, Cursor, Antigravity, WorkBuddy, OpenClaw, and any Agent Skills host.**
 
 [中文说明](README.md) · [Topic Planner SKILL.md](skills/geo-topic-planner/SKILL.md) · [Core Factory SKILL.md](skills/geo-article-factory/SKILL.md) · [CMS Publisher SKILL.md](skills/geo-cms-publisher/SKILL.md) · [Install & Host Adaptation](skills/geo-article-factory/references/installation-and-hosts.md) · [Site Profiles Guide](skills/geo-article-factory/references/site-profiles.md) · [GEO Rubric](skills/geo-article-factory/references/geo-rubric.md)
 
@@ -59,7 +59,7 @@ python3 skills/geo-article-factory/scripts/convert_md_to_html.py \
 *(On native Windows where `python3` is unavailable, substitute `python` or `py -3`.)*
 
 ### Two-Phase Production Flow
-- **Phase 1**: Auto-open workbench (`workbench.py --ensure-running --open`) → refresh `sitemap-links.json` (`sync_sitemap.py`) → initialize single/batch workspace (`init_article.py` / `init_batch.py`) & verbatim `fact-sheet.md` → draft with image slots, localized Alt and captions, and finished SVGs → deterministic lint (`pre_review_lint.py`) → multi-vendor blind review loop (`≥85.0` target, `≥80.0` round-3 fallback, SHA-256 anti-stale lock) → visual ingest (`asset_tool.mjs`) & local `preview/index.html` breakpoint.
+- **Phase 1**: Refresh `sitemap-links.json` (`sync_sitemap.py`) → initialize single/batch workspace (`init_article.py` / `init_batch.py`) & verbatim `fact-sheet.md` → draft with image slots, localized Alt and captions, and finished SVGs → deterministic lint (`pre_review_lint.py`) → multi-vendor blind review loop (`≥85.0` target, `≥80.0` round-3 fallback, SHA-256 anti-stale lock) → visual ingest (`asset_tool.mjs`) & local `preview/index.html` breakpoint.
 - **Photo handoff**. Preview the draft at any point. Fill reserved slots in the workbench or with `asset_tool.mjs ingest`. Check each language with `verify_html.py --article-dir articles/<slug> --review-status`. Photos at the same path preserve current reviews. Rebuild and verify after replacing photos. Re-review languages affected by changes to text, Alt, captions, image paths or SVGs.
 - **Phase 2**: Deterministic Base64 WebP HTML build (`build_html.mjs`, 192-DPI SVG rasterization, scoped `--gf-*` CSS, automatic byte-budget guard) → hard contract verification (`verify_html.py --require-review-gate`) → clean bundle export (`export_publish_bundle.py`) → optional CMS publishing via `geo-cms-publisher` and on-demand `audit_site_links.py`.
 
@@ -83,7 +83,7 @@ npx skills add yucben/anti-defensive-copy-skill
 /plugin install geo-article-factory@geo-article-factory-marketplace
 ```
 
-Select all four GEO skills and install [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill) separately, including for marketplace installs. Start [guided setup](skills/setup-geo-factory-skill/SKILL.md) to verify all five skills and test the checker.
+Select the four required GEO skills and install [anti-defensive-copy](https://github.com/yucben/anti-defensive-copy-skill) separately, including for marketplace installs. Start [guided setup](skills/setup-geo-factory-skill/SKILL.md) to verify all five skills and test the checker. Add [geo-workbench](skills/geo-workbench/SKILL.md) for browser access.
 
 ### Option 3: Copy-Paste Prompt (WorkBuddy / Cindy / Fresh Machine)
 
@@ -108,7 +108,7 @@ Follow skills/geo-article-factory/references/installation-and-hosts.md.
 
 ---
 
-## Onboard a Project & Launch Workbench
+## Onboard a Project
 
 ```bash
 python3 skills/geo-article-factory/scripts/init_profile.py \
@@ -120,8 +120,16 @@ python3 skills/geo-article-factory/scripts/init_profile.py \
   --geo-audience b \
   --theme-preset modern-slate \
   --kb path/to/my-brand-kb.md
+```
 
-python3 skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-running --open
+## Optional local workbench
+
+[geo-workbench](skills/geo-workbench/SKILL.md) provides bilingual previews, photo uploads and replacements, verification results and export. In `assets/manifest.json`, give each photo a `shooting_brief` of 15–30 Chinese characters describing the subject, framing and scene. The card shows the brief and placement before and after upload.
+
+Install the companion next to `geo-article-factory`. For a split installation, set `GEO_FACTORY_SKILL_DIR` to the absolute path of the trusted factory directory.
+
+```bash
+python3 skills/geo-workbench/scripts/workbench.py --workspace . --ensure-running --open
 # Or from a cloned repo root:
 npm run workbench
 ```
