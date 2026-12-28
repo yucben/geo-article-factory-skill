@@ -244,7 +244,11 @@ python3 <PLANNER_DIR>/scripts/export_batch_plan.py \
 Weekly exports refuse to replace an existing `batch-plan.json` or
 `cluster-links.json` contract. Use `--force` only when intentionally replacing
 both the plan and, with `--init-batch`, the factory contract. A weekly `--ids`
-list must contain five distinct candidate IDs.
+list must contain five distinct candidate IDs. For any explicit selection,
+resolve each ID exactly once and correct unknown or duplicate IDs before retrying.
+With `--init-batch`, forced weekly refreshes also check the original article
+files. If drafts, changes or missing baselines prevent a safe refresh, keep
+the existing articles and export the revised plan separately for comparison.
 
 The resulting contract requires the pillar to link to all four children and
 each child to link back to the pillar. Child-to-child links remain optional

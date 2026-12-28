@@ -11,6 +11,7 @@ Enforces final pre-production safety checks:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import date, datetime, timedelta
 import json
 import os
@@ -82,17 +83,19 @@ def main() -> int:
     parser.add_argument("--start-date", required=True, help="First publish date YYYY-MM-DD")
     parser.add_argument("--cadence", default="weekdays", choices=["weekdays", "daily", "every-2-days", "same-day"])
     parser.add_argument("--batch-id", default="", help="Batch ID (default: plan-YYYY-MM, or weekly-YYYY-MM-DD for --weekly-cluster)")
-    parser.add_argument("--ids", default="", help="Optional comma-separated explicit candidate IDs approved by human")
+    parser.add_argument("--ids", help="Comma-separated approved candidate IDs, each present exactly once")
     parser.add_argument("--allow-refresh", action="store_true", help="Allow already-covered topics into the batch (for refresh)")
     parser.add_argument("--require-kb", action="store_true", help="Skip/fail items with no matched KB file")
     parser.add_argument("--block-threshold", type=float, default=DEFAULT_CANNIBAL_BLOCK)
     parser.add_argument("--warn-threshold", type=float, default=DEFAULT_CANNIBAL_WARN)
     parser.add_argument("--out", default="", help="Output batch-plan.json path")
     parser.add_argument("--init-batch", action="store_true", help="Immediately invoke geo-article-factory/scripts/init_batch.py")
-    parser.add_argument("--force", action="store_true", help="For weekly clusters, explicitly replace an existing plan or batch contract")
+    parser.add_argument("--force", action="store_true", help="Replace a weekly plan or contract. With --init-batch, only unchanged articles may be reinitialized.")
     parser.add_argument("--weekly-cluster", action="store_true", help="Require a fixed 5-article weekly cluster with one pillar and four children published on the same date")
     parser.add_argument("--cluster-link-strategy", choices=["hub_and_spoke", "dense_mesh"], default="", help="Weekly cluster link contract")
     args = parser.parse_args()
+    if args.count < 1:
+        parser.error("--count must be at least 1")
 
     ws = Path(args.workspace).expanduser().resolve()
     ctx = load_site_context(ws, args.site)
@@ -107,7 +110,8 @@ def main() -> int:
         print(f"ERROR: Unknown weekly cluster link strategy '{cluster_link_strategy}'.", file=sys.stderr)
         return 2
     if isinstance(raw, dict) and "ranking" in raw:
-        source_items = list(raw["ranking"].get("all_ranked") if args.ids else (raw["ranking"].get("selected_top_k") or []))
+        ranking = raw["ranking"]
+        source_items = list((ranking.get("all_ranked") if args.ids else None) or ranking.get("selected_top_k") or [])
         market = str(raw.get("market") or "cn")
     elif isinstance(raw, dict) and isinstance(raw.get("articles"), list):
         source_items = list(raw["articles"])
@@ -123,13 +127,30 @@ def main() -> int:
         print("ERROR: --weekly-cluster requires --cadence same-day so all five articles share one publish date.", file=sys.stderr)
         return 2
 
-    if args.ids:
-        wanted = [x.strip() for x in args.ids.split(",") if x.strip()]
-        if weekly_cluster and len(wanted) != len(set(wanted)):
-            print("ERROR: --weekly-cluster --ids cannot contain duplicate candidate IDs.", file=sys.stderr)
+    if args.ids is not None:
+        wanted = [x.strip() for x in args.ids.split(",")]
+        if "" in wanted:
+            print("ERROR: --ids contains an empty candidate ID. Check commas and missing IDs.", file=sys.stderr)
             return 2
-        by_id = {str(it.get("id") or ""): it for it in source_items}
-        source_items = [by_id[w] for w in wanted if w in by_id]
+        requested = Counter(wanted)
+        duplicates = [key for key, count in requested.items() if count > 1]
+        if duplicates:
+            print(f"ERROR: --ids contains duplicate candidate IDs: {', '.join(duplicates)}. Keep each ID once.", file=sys.stderr)
+            return 2
+        by_id = {}
+        for item in source_items:
+            key = str(item.get("id") or "").strip()
+            if key not in requested:
+                continue
+            if key in by_id:
+                print(f"ERROR: Candidate ID {key} appears more than once in --input. Assign unique IDs.", file=sys.stderr)
+                return 2
+            by_id[key] = dict(item, id=key)
+        missing = [key for key in wanted if key not in by_id]
+        if missing:
+            print(f"ERROR: --ids contains unknown candidate IDs: {', '.join(missing)}. Check --input.", file=sys.stderr)
+            return 2
+        source_items = [by_id[key] for key in wanted]
         if weekly_cluster and len(source_items) != 5:
             print(f"ERROR: --weekly-cluster with --ids requires exactly 5 selected IDs, got {len(source_items)}.", file=sys.stderr)
             return 2
@@ -162,7 +183,7 @@ def main() -> int:
             print(
                 "ERROR: Weekly export would replace an existing "
                 + " and ".join(conflicts)
-                + ". Pass --force to replace it explicitly.",
+                + ". Pass --force to replace it explicitly. With --init-batch, edited or unverified articles are protected.",
                 file=sys.stderr,
             )
             return 1
@@ -279,6 +300,10 @@ def main() -> int:
             "adjacent_slug": cann["matched_slug"] if cann["status"] == "adjacent" else "",
         })
         if len(accepted) >= target_count:
+            # Only explicit selections need an accounting for every requested ID.
+            # idx is one-based and includes any candidates filtered before this one.
+            if args.ids is not None:
+                skipped.extend({"id": rest["id"], "reason": "count_limit"} for rest in source_items[idx:])
             break
 
     if not accepted:
@@ -335,6 +360,11 @@ def main() -> int:
             f"| {i} | {a['date']} | `{a.get('cluster_role') or '-'}` | `{a.get('dimension') or '-'}` | `{a['slug']}` | {a['title']} | {a['en_title'] or '-'} | "
             f"{a['weighted_score']} | {', '.join(a['kb_files']) or '-'} |"
         )
+    if skipped and args.ids is not None:
+        md_lines.extend(["", "## Skipped candidate IDs", ""])
+        for item in skipped:
+            reason = f"reached --count {target_count}" if item["reason"] == "count_limit" else item["reason"]
+            md_lines.append(f"- {item['id']} ({reason})")
     init_result = None
     if args.init_batch:
         init_script = FACTORY_DIR / "scripts" / "init_batch.py"
@@ -369,7 +399,7 @@ def main() -> int:
                 *( ["--force"] if weekly_cluster and args.force else [] ),
             ])
             if proc.returncode != 0:
-                print(f"ERROR invoking init_batch.py: {proc.stderr or proc.stdout}", file=sys.stderr)
+                print(proc.stderr.strip() or proc.stdout.strip() or "ERROR: init_batch.py failed.", file=sys.stderr)
                 return proc.returncode
             init_result = json.loads(proc.stdout)
             os.replace(stage_json, out_path)
@@ -397,6 +427,7 @@ def main() -> int:
         "site_id": ctx["site_id"],
         "scheduled_count": len(accepted),
         "skipped_count": len(skipped),
+        "skipped": skipped,
         "out_json": str(out_path),
         "out_md": str(out_path.with_suffix(".md")),
         "out_csv": str(out_path.with_suffix(".csv")),

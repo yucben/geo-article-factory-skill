@@ -40,10 +40,14 @@ configure_utf8_stdio()
 
 # Common keyword column names across 5118, Aizhan, Ahrefs, Semrush, GSC, and custom sheets
 KEYWORD_COL_CANDIDATES = (
-    "keyword", "keywords", "query", "top queries", "search term", "term", "question",
-    "关键词", "长尾词", "搜索词", "提问", "短问题", "问题", "主题", "标题", "title",
+    "keyword", "keywords", "keyword text", "query", "queries", "top queries", "search query", "search queries",
+    "search term", "search terms", "term", "phrase", "search phrase", "question", "title",
+    "关键词", "关键字", "长尾词", "长尾关键词", "搜索词", "查询", "热门查询", "搜索查询", "提问", "短问题", "问题", "主题", "标题",
 )
-VOLUME_COL_CANDIDATES = ("volume", "search volume", "impressions", "搜索量", "月搜索量", "曝光", "指数", "日均检索量")
+VOLUME_COL_CANDIDATES = (
+    "volume", "search volume", "monthly search volume", "avg. monthly searches",
+    "impressions", "搜索量", "月搜索量", "月均搜索量", "曝光", "曝光次数", "展示次数", "展现次数", "指数", "日均检索量",
+)
 
 SOURCE_WEIGHTS = {
     "inquiry_log": 1.0,
@@ -55,6 +59,21 @@ SOURCE_WEIGHTS = {
 }
 
 
+def _find_column(headers: list[str], names: tuple[str, ...], *, metric: bool = False) -> str:
+    # Only metric labels may include trailing region or date qualifiers.
+    # Query columns must match in full, so "Keyword (Difficulty)" cannot win.
+    qualified = ""
+    for header in headers:
+        label = re.sub(r"[\s_-]+", " ", header.strip().lower())
+        if label in names:
+            return header
+        if metric and not qualified:
+            base = re.sub(r"(?:\s*(?:\([^()]+\)|（[^（）]+）))+$", "", label)
+            if base in names:
+                qualified = header
+    return qualified
+
+
 def _parse_csv_or_txt(path: Path, source_type: str) -> list[dict]:
     text = read_text_auto(path)
     lines = [ln for ln in text.splitlines() if ln.strip()]
@@ -64,18 +83,10 @@ def _parse_csv_or_txt(path: Path, source_type: str) -> list[dict]:
     rows_out: list[dict] = []
     if path.suffix.lower() in {".csv", ".tsv"}:
         delim = "\t" if path.suffix.lower() == ".tsv" else ","
-        reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+        reader = csv.DictReader(io.StringIO(text.lstrip("\r\n")), delimiter=delim)
         raw_headers = [h for h in (reader.fieldnames or []) if h is not None]
-        kw_col = ""
-        vol_col = ""
-        for h in raw_headers:
-            hl = h.strip().lower()
-            if not hl:
-                continue
-            if not kw_col and any(hl == c or c in hl for c in KEYWORD_COL_CANDIDATES):
-                kw_col = h
-            if not vol_col and any(hl == c or c in hl for c in VOLUME_COL_CANDIDATES):
-                vol_col = h
+        kw_col = _find_column(raw_headers, KEYWORD_COL_CANDIDATES)
+        vol_col = _find_column(raw_headers, VOLUME_COL_CANDIDATES, metric=True)
         if kw_col:
             for r in reader:
                 kw = str(r.get(kw_col) or "").strip()
@@ -91,6 +102,10 @@ def _parse_csv_or_txt(path: Path, source_type: str) -> list[dict]:
                     "volume": vol,
                 })
             return rows_out
+        # A multi-column export is never a line-oriented list of questions.
+        # DictReader stores any extra columns under None for a short first row.
+        if len(raw_headers) > 1 or any(None in row for row in reader):
+            raise SystemExit(f"ERROR: {path.name} 未识别到查询列，请将该列表头改为“关键词”或“Top queries”后重试。")
 
     # Plain line-based text / inquiry log
     for ln in lines:
@@ -269,7 +284,7 @@ def main() -> int:
                 "text": x["text"],
                 "source": x["source"],
                 "source_weight": x["source_weight"],
-                "volume": x["volume"] or "",
+                "volume": x["volume"],
                 "status": x["cannibalization"]["status"],
                 "max_sim": x["cannibalization"]["max_sim"],
                 "matched_slug": x["cannibalization"]["matched_slug"],

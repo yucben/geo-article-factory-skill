@@ -23,7 +23,7 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 
 ## Context Pointers (Read Only What Applies)
 
-- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and one question at a time. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
+- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and stage-batched setup questions. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
 - **Before drafting**. Read the installed `anti-defensive-copy/SKILL.md` and apply its writing and editing passes. The checker runs again before review, final acceptance and export. Report warnings. Resolve any missing checker or error before proceeding. Only `completed=true` in the verification report indicates formal acceptance.
 - **Safe upgrades & update checks**: `doctor.py` and the local workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, check for customizations first. Update only installed skills and preserve workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
@@ -57,7 +57,8 @@ Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` 
 
 ## Step 0: Onboard Any New Project (One-Time Per Website, ~3 Minutes)
 
-If `<workspace>/profiles/<site-id>/profile.json` does not exist yet, **always ask the user for 4 inputs first**:
+If `<workspace>/profiles/<site-id>/profile.json` is missing, check for existing project files before retrying and preserve previously imported material. Reuse details the user already supplied and **ask for the remaining missing inputs together in one numbered batch**:
+
 1. **Site name, primary URL, languages** (`zh`, `en`, or `zh,en`), and GEO object (`c`, `b`, `b_primary_c_secondary`, or `c_primary_b_secondary`) plus article URL template (e.g., `https://example.com/guides/{slug}/`),
 2. **Knowledge base `.md` file location**,
 3. **Vetted real photo / asset library directory** (optional, copied into `profiles/<site-id>/assets/` with zero symlinks),
@@ -148,7 +149,12 @@ python3 <SKILL_DIR>/scripts/pre_review_lint.py \
 
 Fix every error (terminology rule violations in prose/SVG/captions, unverified URLs, bilingual cross-language routing leaks, missing sibling links, and `check-defensive-copy` errors) until exit code `0` **before** calling cross-vendor reviewers.
 
+If the profile requires verified links, include a clickable link to a verified site or cluster page in the body or CTA. A URL inside a code sample does not count.
+
 ### Step 1.4: Multi-Vendor Blind Scoring Loop (Target ≥85, Max 3 Rounds, Fallback ≥80)
+
+When resuming work, use `verify_html.py --article-dir articles/<slug> --review-status` to check each language. Re-review a changed title in that language and a changed shared fact sheet in every language. Changing only the release date requires a rebuild and verification. Older reviews can still be checked against a matching original or archived prompt. If the review evidence is missing, preserve the old reports and request a fresh review before delivery.
+
 1. Run blind review (prompt automatically injects active profile redlines, locked terminology, verified links, referenced figure captions, and extracted `.svg` text while hiding author model and prior scores):
    - **Universal mode (Tier B/C/D)**: Record the writing model in `state.json` as `author_model` for workbench reviews or supply it at ingestion. Without this information, only reviewer-to-reviewer independence can be checked.
      ```bash
@@ -176,6 +182,8 @@ Fix every error (terminology rule violations in prose/SVG/captions, unverified U
 ### Step 1.5: Secondary Language Localization (For Bilingual Profiles)
 Reuse the planned slots and localize each Alt and caption. Reserve `file_en` only for a separate English image. If `profile.languages` contains a second language (e.g., `["zh", "en"]`), localize `draft.en.md` from the finalized primary draft + shared `fact-sheet.md` for target-market search intent, then run `pre_review_lint.py` + multi-vendor blind review on `draft.en.md`.
 
+Keep each draft's first heading consistent with its approved title. If `--en-title` was omitted, start `draft.en.md` with `# English title`. The review, preview, compiled article and publish manifest use that heading when `titles.en` is empty.
+
 ### Step 1.6: Fill Photo Slots & Preview (Phase Break)
 
 **Preview at any stage** once a draft exists. Missing photos appear as placeholders. Local preview neither runs nor requires blind reviews.
@@ -183,6 +191,8 @@ Reuse the planned slots and localize each Alt and caption. Reserve `file_en` onl
 ```bash
 node <SKILL_DIR>/scripts/build_html.mjs --article-dir articles/<slug> --mode preview
 ```
+
+If using the workbench, open it in viewing mode by default. Make edits and rebuild previews for the user. Tell them which site, article and language to inspect. Point out the sync prompt when an open view needs refreshing. Use the CLI below to fill slots unless the user has switched to editing.
 
 1. Set the phase to `awaiting_human_assets` when waiting for photos. Share `preview/index.html` and `assets/image-brief.md`. Label each image as pending, real (include its source), AI-generated or AI SVG. Pause for the user's assets or approval.
 2. Fill existing slots in the workbench, or use the command below. Add `--lang en` only for a reserved `file_en`. Check the photo against the approved description, source rights, crop and legibility. If the picture contradicts the text, choose another image or correct the text and review the affected language.
@@ -214,6 +224,8 @@ Verifies blind review pass + SHA-256 anti-stale lock, scoped container class, si
 python3 <SKILL_DIR>/scripts/export_publish_bundle.py --workspace . --site <site-id> [--slugs <s1> <s2>]
 ```
 Before the first CMS release, configure `article_url_template` for each language in `profiles/<site>/profile.json` using the site's actual route and `{slug}`. For a new profile, use `init_profile.py --article-url-zh ... --article-url-en ...` or send `article_url_zh` and `article_url_en` to the workbench profile API. Workbench sites created without templates need these values before publication. Existing per-article `expected_urls` take precedence.
+
+Use a new `--out-dir` when the selection changes. If an existing folder contains an unrelated bundle or other HTML, keep it intact and export to a fresh folder.
 
 Each explicitly selected slug must have every declared language. The manifest retains one `articles` row per HTML file with its SHA-256 digest and adds `publish_groups` in publication order. Actual same-language links determine dependencies. Include unpublished siblings in the selection, or confirm the exact live URLs in the workbench. Resolve date conflicts and circular links before export. Rebuild and re-review any affected content.
 

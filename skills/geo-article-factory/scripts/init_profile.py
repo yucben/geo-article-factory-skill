@@ -132,8 +132,7 @@ def theme_preset(theme: str, layout: str = "") -> dict:
     return preset
 
 
-def extract_links_from_kb(kb_path: Path, site_url: str) -> list[str]:
-    text = kb_path.read_text(encoding="utf-8", errors="replace")
+def extract_links_from_kb(text: str, site_url: str) -> list[str]:
     raw_urls = sorted(set(re.findall(r'https?://[^\s<>"\')`]+', text)))
     primary_host = urlparse(site_url).hostname.lower() if site_url and urlparse(site_url).hostname else ""
     out: list[str] = []
@@ -153,7 +152,7 @@ def extract_links_from_kb(kb_path: Path, site_url: str) -> list[str]:
 
 
 def extract_links_from_sitemap(sitemap_path: Path) -> list[str]:
-    root = ET.fromstring(sitemap_path.read_text(encoding="utf-8", errors="replace"))
+    root = ET.fromstring(sitemap_path.read_text(encoding="utf-8-sig"))
     out: list[str] = []
     for elem in root.iter():
         if elem.tag.endswith("loc") and elem.text:
@@ -162,6 +161,52 @@ def extract_links_from_sitemap(sitemap_path: Path) -> list[str]:
                 if u not in out:
                     out.append(u)
     return out
+
+
+def read_kb(value: str) -> tuple[Path, bytes, str]:
+    """Validate exactly the bytes that will be copied, including UTF-8 past the first chunk."""
+    try:
+        source = Path(value).expanduser().resolve()
+        if not source.is_file():
+            raise ValueError(f"--kb file not found: {value!r}. Correct the path or omit --kb to save only the site.")
+        raw = source.read_bytes()
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("--kb must be a UTF-8 text file. Save it as UTF-8 and try again.") from exc
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Cannot read --kb {value!r}. Check the path and permissions.") from exc
+    if not text.strip():
+        raise ValueError("--kb is empty. Provide a non-empty UTF-8 file or omit --kb to save only the site.")
+    return source, raw, text
+
+
+def check_destination(path: Path, *, overwrite: bool) -> None:
+    """An unfinished project can have edited files even when profile.json is missing."""
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"Refusing to write through a linked path: {path}")
+    if path.exists() and (not overwrite or not path.is_file()):
+        raise ValueError(f"Existing project file: {path}. Check the unfinished project and preserve local edits.")
+
+
+def check_local_hooks(workspace: Path, site_id: str) -> None:
+    """The normal read-only config loader treats invalid data as missing. Never save over it."""
+    path = workspace / ".geo-factory-local.json"
+    check_destination(path, overwrite=True)
+    if not path.exists():
+        return
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError(f"Cannot read {path.name}. Repair the file before saving CMS settings.") from exc
+    sites = config.get("sites", {}) if isinstance(config, dict) else None
+    if not isinstance(sites, dict) or not isinstance(sites.get(site_id, {}), dict):
+        raise ValueError(f"Invalid site settings in {path.name}. Check the existing config before updating it.")
+
+
+def write_text(path: Path, text: str, *, overwrite: bool) -> None:
+    # Exclusive creation also protects files created after the preflight checks.
+    with path.open("w" if overwrite else "x", encoding="utf-8") as out:
+        out.write(text)
 
 
 def main() -> int:
@@ -180,21 +225,28 @@ def main() -> int:
     parser.add_argument("--output-format", default="self_contained_html", choices=["self_contained_html"])
     parser.add_argument("--theme-preset", default="emerald-clean", choices=list(THEME_PRESETS.keys()))
     parser.add_argument("--layout", default="", choices=("", *LAYOUTS), help="Optional layout override")
-    parser.add_argument("--kb", default="", help="Optional knowledge base .md path (copied into profiles/<id>/knowledge-base/ & auto-extracts links)")
+    parser.add_argument("--kb", help="Non-empty UTF-8 knowledge base .md path. Omit to save only the site.")
     parser.add_argument("--keep-external-kb", action="store_true", help="Reference external --kb path directly instead of copying into project folder")
-    parser.add_argument("--assets-dir", default="", help="Optional directory of vetted real photos to copy into profiles/<id>/assets/")
+    parser.add_argument("--assets-dir", help="Optional directory of vetted real photos to copy into profiles/<id>/assets/")
     parser.add_argument("--cms-python-dir", default="", help="Optional local Python CMS dir to persist in .geo-factory-local.json")
     parser.add_argument("--cms-ts-sanitizer", default="", help="Optional local TS sanitizer file to persist in .geo-factory-local.json")
     parser.add_argument("--article-url-zh", default="", help="Optional Chinese article URL template (e.g. https://example.com/zh/guides/{slug}/)")
     parser.add_argument("--article-url-en", default="", help="Optional English article URL template (e.g. https://example.com/guides/{slug}/)")
-    parser.add_argument("--sitemap", default="", help="Optional local sitemap.xml path (auto-extracts links)")
+    parser.add_argument("--sitemap", help="Optional local sitemap.xml path (auto-extracts links)")
     parser.add_argument("--link", action="append", default=[], help="Extra verified URL (repeatable)")
     parser.add_argument("--allow-any-links", action="store_true", help="Skip strict internal link allowlist check")
     parser.add_argument("--redline", action="append", default=[], help="Project compliance redline (repeatable)")
     parser.add_argument("--term", action="append", default=[], help="Locked terminology phrase (repeatable)")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    try:
+        return create_profile(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
+
+def create_profile(args: argparse.Namespace) -> int:
     pid = args.id.strip().lower()
     if not PROFILE_ID_RE.fullmatch(pid):
         print(f"ERROR: Invalid profile id '{pid}'", file=sys.stderr)
@@ -204,15 +256,25 @@ def main() -> int:
     profile_dir = ws / "profiles" / pid
     pf = profile_dir / "profile.json"
     if pf.exists() and not args.force:
-        print(f"ERROR: Profile already exists: {pf} (pass --force to overwrite)", file=sys.stderr)
+        print(f"ERROR: Profile already exists: {pf}. Inspect the saved profile before resuming.", file=sys.stderr)
         return 1
 
-    # Self-contained project folder structure (no symlinks)
+    # Plan and validate all inputs before creating directories or copying any files.
     kb_dir = profile_dir / "knowledge-base"
     assets_dir = profile_dir / "assets"
     batches_dir = profile_dir / "batches"
-    for d in (profile_dir, kb_dir, assets_dir, batches_dir):
-        d.mkdir(parents=True, exist_ok=True)
+    for directory in (profile_dir, kb_dir, assets_dir, batches_dir):
+        if directory.resolve() != directory or (directory.exists() and not directory.is_dir()):
+            raise ValueError(f"Expected an unlinked project directory: {directory}")
+    guide_path = profile_dir / "editorial-guide.md"
+    publish_guide_path = profile_dir / "publish-guide.md"
+    check_destination(pf, overwrite=args.force)
+    for guide in (guide_path, publish_guide_path):
+        if args.force or not guide.exists():
+            check_destination(guide, overwrite=args.force)
+    save_hooks = bool(args.cms_python_dir.strip() or args.cms_ts_sanitizer.strip())
+    if save_hooks:
+        check_local_hooks(ws, pid)
 
     links: list[str] = []
     if args.site_url.strip():
@@ -220,34 +282,42 @@ def main() -> int:
 
     resolved_kb = ""
     stored_kb = ""
-    if args.kb and Path(args.kb).expanduser().is_file():
-        src_kb = Path(args.kb).expanduser().resolve()
-        links.extend(extract_links_from_kb(src_kb, args.site_url))
+    kb_copy = None
+    if args.kb is not None:
+        src_kb, raw_kb, text = read_kb(args.kb)
+        links.extend(extract_links_from_kb(text, args.site_url))
         if args.keep_external_kb:
             resolved_kb = str(src_kb)
             stored_kb = resolved_kb
         else:
             dst_kb = kb_dir / src_kb.name
-            if dst_kb.resolve() != src_kb:
-                shutil.copy2(src_kb, dst_kb)
-            resolved_kb = str(dst_kb.resolve())
+            if dst_kb != src_kb:
+                check_destination(dst_kb, overwrite=args.force)
+                kb_copy = dst_kb, raw_kb
+            resolved_kb = str(dst_kb)
             stored_kb = f"knowledge-base/{src_kb.name}"
 
-    if args.sitemap and Path(args.sitemap).expanduser().is_file():
-        links.extend(extract_links_from_sitemap(Path(args.sitemap).expanduser()))
+    if args.sitemap is not None:
+        try:
+            links.extend(extract_links_from_sitemap(Path(args.sitemap).expanduser()))
+        except (ET.ParseError, OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"Cannot read --sitemap {args.sitemap!r}. Provide a valid UTF-8 XML file.") from exc
     links.extend(args.link)
     dedup_links = list(dict.fromkeys(u.strip() for u in links if u.strip()))
 
-    # Copy vetted photos into project's self-contained assets/ folder & initialize asset-library.json
     lib_path = assets_dir / "asset-library.json"
     lib_items: list[dict] = []
-    if args.assets_dir and Path(args.assets_dir).expanduser().is_dir():
+    photos = []
+    if args.assets_dir is not None:
+        if not args.assets_dir.strip() or not Path(args.assets_dir).expanduser().is_dir():
+            raise ValueError(f"--assets-dir must be an existing directory: {args.assets_dir!r}")
         src_assets = Path(args.assets_dir).expanduser().resolve()
         for f in sorted(src_assets.iterdir()):
             if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
                 dst_img = assets_dir / f.name
-                if dst_img.resolve() != f.resolve():
-                    shutil.copy2(f, dst_img)
+                if dst_img != f.resolve():
+                    check_destination(dst_img, overwrite=args.force)
+                    photos.append((f, dst_img))
                 lib_items.append({
                     "file": f.name,
                     "source": "real_photo",
@@ -255,22 +325,9 @@ def main() -> int:
                     "notes": "",
                     "added_at": datetime.now().isoformat(timespec="seconds"),
                 })
-    if not lib_path.exists() or args.force or lib_items:
-        existing_blocked: list[str] = []
-        if lib_path.is_file() and not args.force:
-            try:
-                old = json.loads(lib_path.read_text(encoding="utf-8"))
-                existing_blocked = list(old.get("blocked_files") or [])
-            except (OSError, json.JSONDecodeError):
-                pass
-        lib_path.write_text(
-            json.dumps({
-                "site_id": pid,
-                "blocked_files": existing_blocked,
-                "items": lib_items,
-            }, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    write_library = not lib_path.exists() or args.force or bool(lib_items)
+    if write_library:
+        check_destination(lib_path, overwrite=args.force)
 
     article_url_tpl: dict[str, str] = {}
     if args.article_url_zh.strip():
@@ -306,21 +363,24 @@ def main() -> int:
         },
     })
 
-    pf.write_text(json.dumps(profile_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    for directory in (kb_dir, assets_dir, batches_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+    if kb_copy is not None:
+        destination, data = kb_copy
+        with destination.open("wb" if args.force else "xb") as out:
+            out.write(data)
+    for source, destination in photos:
+        with source.open("rb") as src, destination.open("wb" if args.force else "xb") as out:
+            shutil.copyfileobj(src, out)
+    if write_library:
+        library = {"site_id": pid, "blocked_files": [], "items": lib_items}
+        write_text(lib_path, json.dumps(library, ensure_ascii=False, indent=2) + "\n", overwrite=args.force)
 
-    if args.cms_python_dir.strip() or args.cms_ts_sanitizer.strip():
-        save_site_local_hooks(
-            ws,
-            pid,
-            cms_python_dir=args.cms_python_dir,
-            cms_ts_sanitizer=args.cms_ts_sanitizer,
-        )
-
-    guide_path = profile_dir / "editorial-guide.md"
     if not guide_path.exists() or args.force:
         redlines_md = "\n".join(f"- {r}" for r in args.redline) or "- Never fabricate unverified metrics, certifications, pricing, or client names."
         terms_md = "\n".join(f"- {t}" for t in args.term) or "- Keep brand, product, and compliance names consistent with the knowledge base."
-        guide_path.write_text(
+        write_text(
+            guide_path,
             f"# Editorial Guide: {args.name.strip()} (`{pid}`)\n\n"
             "## Voice & Protagonist\n\n"
             f"- Protagonist: **{args.name.strip()}**\n"
@@ -332,12 +392,12 @@ def main() -> int:
             f"{redlines_md}\n\n"
             "## Locked Terminology\n\n"
             f"{terms_md}\n",
-            encoding="utf-8",
+            overwrite=args.force,
         )
 
-    publish_guide_path = profile_dir / "publish-guide.md"
     if not publish_guide_path.exists() or args.force:
-        publish_guide_path.write_text(
+        write_text(
+            publish_guide_path,
             f"# CMS Publishing Guide: {args.name.strip()} (`{pid}`)\n\n"
             "> Machine-local private guide for `geo-cms-publisher`. Never store passwords, cookies, or API tokens here.\n\n"
             "## CMS Entry\n\n"
@@ -363,8 +423,18 @@ def main() -> int:
             "- **Success Banner / Toast**: `(selector or expected success message)`\n"
             "- **Post-Submit Redirect / URL Pattern**: `(e.g., /admin/articles/<id> or list view containing item.slug)`\n"
             "- **Reload Verification Fields**: `slug` + critical updated fields (e.g., title, meta_description, linked products/tags)\n",
-            encoding="utf-8",
+            overwrite=args.force,
         )
+
+    if save_hooks:
+        save_site_local_hooks(
+            ws,
+            pid,
+            cms_python_dir=args.cms_python_dir,
+            cms_ts_sanitizer=args.cms_ts_sanitizer,
+        )
+    # Only a fully initialized site should claim the id in a subsequent run.
+    write_text(pf, json.dumps(profile_data, ensure_ascii=False, indent=2) + "\n", overwrite=args.force)
 
     init_warnings: list[str] = []
     if not dedup_links and not args.allow_any_links:

@@ -82,6 +82,28 @@ class WorkbenchServerTest(unittest.TestCase):
             except Exception:
                 return code, raw
 
+    def test_workbench_opens_in_viewing_mode(self) -> None:
+        code, page = self._req("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"data-viewing", page)
+        self.assertIn(b'id="btnToggleViewer"', page)
+        code, module = self._req("GET", "/app.js")
+        self.assertEqual(code, 200)
+        self.assertTrue(module)
+
+    def test_upgrade_does_not_open_a_legacy_server_with_new_viewer_files(self) -> None:
+        # The static files can change on disk while an old Python process still
+        # serves the original review and preview contract for this workspace.
+        legacy = {"url": self.base, "port": self.port, "workspace": str(self.ws)}
+        with patch.object(workbench, "_probe_running_workbench", side_effect=[legacy, {"url": "new"}]), \
+                patch.object(workbench.subprocess, "Popen") as launch, \
+                patch.object(workbench, "open_browser_url") as opened:
+            launch.return_value.poll.return_value = None
+            result = workbench.ensure_running_workbench(self.ws, port=0, open_browser=True)
+        self.assertEqual(result["status"], "started")
+        launch.assert_called_once()
+        opened.assert_called_once_with("new")
+
     def test_security_guards(self) -> None:
         # Missing CSRF token -> 403
         code, _ = self._req("POST", "/api/articles", {"site": "example-brand-cn"}, headers={"X-Workbench-Token": ""})
@@ -193,7 +215,7 @@ class WorkbenchServerTest(unittest.TestCase):
         return article, f"/api/articles/{article.name}/assets/upload", upload
 
     def test_raster_upload_keeps_reviewed_slots_and_bilingual_drafts(self) -> None:
-        from audit_helpers import compute_review_fingerprints
+        from audit_helpers import compute_review_fingerprints, reviewed_context, review_title
         from verify_html import audit_review_gate
 
         article, url, upload = self._planned_upload()
@@ -202,9 +224,12 @@ class WorkbenchServerTest(unittest.TestCase):
         planned = json.loads(mp.read_bytes())
         history = article / "reviews" / "score-history.json"
         history.parent.mkdir()
+        state = json.loads((article / "state.json").read_bytes())
+        (article / "fact-sheet.md").write_text("# Facts", encoding="utf-8")
         drafts = [article / f"draft.{lang}.md" for lang in ("zh", "en")]
         history.write_text(json.dumps([
             {"lang": lang, "round": 1, "decision": "pass_target_85",
+             "reviewed_context": reviewed_context(review_title(state, lang, draft.read_text(encoding="utf-8")), "# Facts"),
              **compute_review_fingerprints(article, lang, draft)}
             for lang, draft in zip(("zh", "en"), drafts)
         ]), encoding="utf-8")

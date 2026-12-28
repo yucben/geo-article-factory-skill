@@ -95,7 +95,8 @@ class ReviewResumeTest(unittest.TestCase):
 
     def write_draft(self, body: str) -> None:
         (self.art / "draft.zh.md").write_text(
-            f"# 盲评重试测试\n\n![评审表](assets/cover.webp)\n\n{body}\n", encoding="utf-8"
+            f"# 盲评重试测试\n\n![评审表](assets/cover.webp)\n\n{body}\n\n[产品](https://sumu-living.example/products)\n",
+            encoding="utf-8"
         )
 
     def set_behaviors(self, config: dict) -> None:
@@ -286,6 +287,16 @@ class ReviewResumeTest(unittest.TestCase):
         out = self.run_panel(2)
         self.assertEqual(out["reused_reviewers"], [])
         self.assertEqual(self.calls().count(REVIEWER_B), 2)
+
+    def test_reschedule_with_equivalent_score_spelling_keeps_pending_report(self) -> None:
+        self.run_panel(1)
+        state_path = self.art / "state.json"
+        state = json.loads(state_path.read_bytes())
+        state["publish_date"] = "2026-12-27"
+        state["scoring_policy"].update(target_score=85, factual_fidelity_floor=22, max_rounds=3.0)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.run_panel(2)["reused_reviewers"], [REVIEWER_B])
+        self.assertEqual(self.calls().count(REVIEWER_B), 1)
 
     def test_changed_prompt_digest_prevents_reuse(self) -> None:
         self.run_panel(1)

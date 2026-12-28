@@ -34,6 +34,7 @@ class VisualPlanTest(unittest.TestCase):
         self.manifest.write_text(json.dumps({"images": entries}), encoding="utf-8")
 
     def lint(self, draft, lang="zh"):
+        draft += "\n\n[Quality](https://apex-precision.example/quality/)\n"
         (self.article / f"draft.{lang}.md").write_text(draft, encoding="utf-8")
         return lint_article(self.article, self.state, lang, skip_defensive_copy=True)["reports"][0]
 
@@ -139,14 +140,18 @@ class VisualPlanTest(unittest.TestCase):
             self.assertIn(b"SVG content", result.stderr)
 
     def test_offline_status_distinguishes_missing_photos_from_changed_captions(self):
+        from audit_helpers import reviewed_context
+
         entry = dict(id="cover", file="hero.png", file_en="hero-en.png", alt_zh="零件", caption_zh="零件外观",
                      alt_en="Part", caption_en="Part on a table")
         self.write_plan(entry)
         records = []
+        facts = (self.article / "fact-sheet.md").read_text(encoding="utf-8")
         for lang in ("zh", "en"):
             self.assertTrue(self.lint("# Sample\n\n![](assets/hero.png)\n", lang)["passed"])
             draft = self.article / f"draft.{lang}.md"
             records.append({"lang": lang, "decision": "pass_target_85", "round": 1,
+                            "reviewed_context": reviewed_context(self.state["titles"][lang], facts),
                             **compute_review_fingerprints(self.article, lang, draft)})
         history = self.article / "reviews/score-history.json"
         history.write_text(json.dumps(records), encoding="utf-8")

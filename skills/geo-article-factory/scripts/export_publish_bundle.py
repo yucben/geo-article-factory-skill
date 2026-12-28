@@ -16,7 +16,7 @@ from urllib.parse import urljoin
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-from audit_helpers import publish_url_key, sha256_file  # noqa: E402
+from audit_helpers import publish_url_key, review_title, sha256_file  # noqa: E402
 from pre_review_lint import _load_cluster_config, audit_copy  # noqa: E402
 from profile_loader import load_profile, resolve_site_local_hooks  # noqa: E402
 from runtime_env import configure_utf8_stdio  # noqa: E402
@@ -345,7 +345,6 @@ def build_publish_manifest_entries(
         date = state.get("publish_date") or ""
         if date and datetime.strptime(date, "%Y-%m-%d").strftime("%Y-%m-%d") != date:
             raise ValueError(f"Invalid publish date for {slug}")
-        titles = state.get("titles") or {}
         for lang in langs:
             hf = dist / f"{slug}-{lang}.html"
             if not hf.is_file():
@@ -359,7 +358,8 @@ def build_publish_manifest_entries(
                     continue
             # Old reports may predate copy checks. Even overrides must check the current
             # draft, plus the exported HTML when its build provenance is not enforced.
-            copy_errors, copy_warnings, _ = audit_copy(folder / f"draft.{lang}.md", ws)
+            draft = folder / f"draft.{lang}.md"
+            copy_errors, copy_warnings, _ = audit_copy(draft, ws)
             if allow_unverified and not copy_errors:
                 copy_errors, html_warnings, _ = audit_copy(hf, ws)
                 copy_warnings.extend(html_warnings)
@@ -368,13 +368,17 @@ def build_publish_manifest_entries(
             if copy_errors:
                 errors.extend(f"{slug} ({lang}): {e}" for e in copy_errors)
                 continue
+            title = review_title(state, lang, draft.read_text(encoding="utf-8"))
+            if not title:
+                errors.append(f"{slug} ({lang}): Missing English title. Set --en-title or start draft.en.md with # Title.")
+                continue
             name = f"{date}_{hf.name}" if date else hf.name
             if name in names:
                 raise ValueError(f"DUPLICATE_OUTPUT_NAME: {name}")
             names.add(name)
             entry = {
                 "site_id": site, "slug": slug, "lang": lang,
-                "title": str(titles.get(lang) or titles.get("zh") or titles.get("en") or slug),
+                "title": title,
                 "meta_description": _extract_meta_description(folder, hf, lang, state),
                 "publish_date": date,
                 "expected_url": resolve_expected_url(state, profile, slug, lang),
@@ -386,6 +390,42 @@ def build_publish_manifest_entries(
     if errors:
         return [], guides, errors
     return _order_groups(ws, groups, states, profiles), guides, []
+
+
+def _check_destination(dest_dir: Path, planned: dict[str, dict]) -> None:
+    """Only refresh a previous bundle if its entire delivery selection matches."""
+    if not dest_dir.is_dir():
+        return
+    manifest = dest_dir / "publish-manifest.json"
+    has_manifest = manifest.is_file()
+    hint = "Choose an empty --out-dir. Existing files were preserved."
+    extra = []
+    for path in dest_dir.iterdir():
+        if path.name in planned or path.name == manifest.name:
+            if path.is_symlink() or not path.is_file() or path.stat().st_nlink > 1:
+                raise ValueError(f"Cannot replace linked or non-file output {path.name}. {hint}")
+            if not has_manifest:
+                raise ValueError(f"Cannot replace {path.name} without {manifest.name}. {hint}")
+        elif path.suffix.lower() == ".html" or path.name.lower() == manifest.name:
+            extra.append(path.name)
+    if extra:
+        raise ValueError(f"Files outside this selection: {', '.join(sorted(extra))}. {hint}")
+
+    # Other sites can use identical filenames. Check the delivery record even if the HTML was moved.
+    if has_manifest:
+        def identity(row: dict) -> tuple[str, str, str, str]:
+            return row["html_file"], row["site_id"], row["slug"], row["lang"]
+
+        try:
+            rows = json.loads(manifest.read_text(encoding="utf-8-sig"))["articles"]
+            matches = (
+                isinstance(rows, list) and len(rows) == len(planned)
+                and {identity(row) for row in rows} == {identity(entry) for entry in planned.values()}
+            )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError(f"Cannot read existing {manifest.name}. {hint}") from exc
+        if not matches:
+            raise ValueError(f"Existing {manifest.name} does not match this selection. {hint}")
 
 
 def export_bundle(
@@ -411,6 +451,7 @@ def export_bundle(
     if not items:
         raise ValueError("No verified dist/*.html files matched the requested filter.")
 
+    _check_destination(dest_dir, {name: entry for name, _, entry in items})
     dest_dir.mkdir(parents=True, exist_ok=True)
     manifest_articles: list[dict] = []
     copied_htmls: list[str] = []

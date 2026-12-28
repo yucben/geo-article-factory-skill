@@ -1,7 +1,7 @@
 import { initPlannerModule } from './planner.js';
 import { initPublishModule, showExportWarnings } from './publish.js';
 
-const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
+const CSRF_TOKEN = globalThis.document?.querySelector('meta[name="csrf-token"]')?.content || '';
 
 const state = {
   health: null,
@@ -13,6 +13,7 @@ const state = {
   activeSlug: null,
   detail: null,
   activeStep: 'draft',
+  stepChosen: false,
   draftLang: 'zh',
   reviewLang: 'zh',
   previewLang: 'zh',
@@ -35,11 +36,71 @@ function clearDraftDirty() {
   state.dirtyDraftBaseSha = null;
 }
 
+function hasUnsavedMeta() {
+  const saved = state.detail?.state;
+  return !!saved && ($('#inpMetaTitle').value !== (saved.titles?.[state.draftLang] || '') ||
+    $('#inpMetaDate').value !== (saved.publish_date || ''));
+}
+
+function assetFields() {
+  return $$('#assetSlotsGrid input[type="text"]');
+}
+
+function hasUnsavedAssets() {
+  return assetFields().some(input => input.value !== input.defaultValue);
+}
+
+function hasUnsavedChanges() {
+  return !isViewing() && (state.dirtyDraft || hasUnsavedMeta() || hasUnsavedAssets());
+}
+
+// Viewing is a preference for the current page. Server permissions are unchanged.
+function isViewing() {
+  return document.documentElement.hasAttribute('data-viewing');
+}
+
+// An upload may already be disabled because the slot has no id.
+const pausedUploads = new WeakSet();
+function syncViewerFields() {
+  const viewing = isViewing();
+  for (const field of [...$$('#inpMetaDate, #inpMetaTitle, #draftTextarea'), ...assetFields()]) {
+    field.readOnly = viewing;
+  }
+  for (const file of $$('input[type="file"]')) {
+    if (viewing && !file.disabled) {
+      file.disabled = true;
+      pausedUploads.add(file);
+    } else if (!viewing && pausedUploads.delete(file)) {
+      file.disabled = false;
+    }
+  }
+}
+
+function initViewer() {
+  syncViewerFields();
+  $('#btnToggleViewer').addEventListener('click', () => {
+    if (hasUnsavedChanges()) {
+      toast('有未保存的修改。请先保存，或刷新文章放弃修改，再返回查看。', true);
+      return;
+    }
+    document.documentElement.toggleAttribute('data-viewing');
+    syncViewerFields();
+  });
+}
+
+function unsavedSnapshot() {
+  if (!hasUnsavedChanges()) return null;
+  return JSON.stringify([state.draftLang, $('#draftTextarea').value, $('#inpMetaTitle').value,
+    $('#inpMetaDate').value, ...assetFields().map(input => input.value)]);
+}
+
 let plannerMod = null;
 let publishMod = null;
 const trackedJobTimers = new Map();
 let linksSearchQuery = '';
 let cmdIndex = 0;
+
+export { init };
 
 /* Shared Paper Drawers, Lightbox, Popovers & Instant ⌘K Command Palette */
 function closeAllPopovers() {
@@ -129,6 +190,7 @@ function toast(msg, isError = false) {
 async function api(url, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (opts.method && opts.method !== 'GET') {
+    if (isViewing()) throw new Error('请先切换到编辑模式。');
     headers['X-Workbench-Token'] = CSRF_TOKEN;
     if (opts.body && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
@@ -642,9 +704,9 @@ function syncModeVisibility() {
   $('#articlesView').hidden = mode !== 'articles';
   $('#publishView').hidden = mode !== 'publish';
   if (mode === 'articles') {
-    const hasArts = state.articles.length > 0;
+    const hasArts = visibleArticles().length > 0;
     $('#emptyState').hidden = hasArts;
-    $('#workspaceView').hidden = !hasArts;
+    $('#workspaceView').hidden = !hasArts || !state.detail;
     if (hasArts && state.activeStep === 'draft') {
       requestAnimationFrame(() => {
         autoGrow($('#inpMetaTitle'));
@@ -662,7 +724,10 @@ async function switchMode(mode) {
   if (!['planner', 'articles', 'publish'].includes(mode)) return;
   state.activeMode = mode;
   syncModeVisibility();
-  if (mode === 'planner' && plannerMod) {
+  if (mode === 'articles') {
+    renderArticleList();
+    await alignArticleWithFilter();
+  } else if (mode === 'planner' && plannerMod) {
     await plannerMod.loadOverview();
   } else if (mode === 'publish' && publishMod) {
     await publishMod.loadOverview();
@@ -728,21 +793,73 @@ async function resumeActiveJobs() {
   } catch { /* ignore */ }
 }
 
-async function loadArticles(selectFirstIfNone = true) {
-  const data = await api('/api/articles');
-  state.articles = data.articles || [];
+let listRequest = 0;
+let pendingSelection = null;
+
+function visibleArticles() {
+  return state.articles.filter(a => state.siteFilter === 'all' || a.site === state.siteFilter);
+}
+
+function setSiteFilter(site) {
+  // Invalidate requests even if the new site is empty and will not start a new selection.
+  pendingSelection = null;
+  state.siteFilter = site;
+  $('#selSiteFilter').value = site;
+  renderSitePickerMenu();
+  renderSiteKbMeta();
+  renderArticleList();
+}
+
+async function openCreatedArticle(slug) {
+  await loadArticles(false);
+  const item = state.articles.find(a => a.slug === slug);
+  if (!item) return;
+  if (state.siteFilter !== 'all' && state.siteFilter !== item.site) {
+    if (hasUnsavedChanges()) return toast('新文章已创建，请先保存当前文章的修改。', true);
+    setSiteFilter(item.site);
+  }
+  state.activeMode = 'articles';
+  syncModeVisibility();
+  await selectArticle(slug);
+}
+
+async function alignArticleWithFilter() {
+  const items = visibleArticles();
+  if (!items.some(a => a.slug === pendingSelection?.slug)) pendingSelection = null;
+  if (items.some(a => a.slug === state.activeSlug)) return;
+  if (hasUnsavedChanges()) {
+    $('#syncBanner').hidden = false;
+    return;
+  }
+  state.activeSlug = null;
+  state.detail = null;
+  $('#previewFrame').removeAttribute('src');
+  syncModeVisibility();
+  if (state.activeMode === 'articles' && items.length && !pendingSelection) {
+    await selectArticle(items[0].slug);
+  }
+}
+
+async function loadArticles(selectFirstIfNone = true, polling = false) {
+  const request = ++listRequest;
+  const { articles = [] } = await api('/api/articles');
+  if (request !== listRequest) return;
+  if (polling && JSON.stringify(articles) === JSON.stringify(state.articles)) return;
+  state.articles = articles;
+  if (state.health?.installation_complete) {
+    state.health.articles_count = articles.length;
+    $('#envStatusText').textContent = `${state.health.profiles_count} 站点 · ${articles.length} 篇`;
+  }
   renderSitePickerMenu();
   renderArticleList();
   syncModeVisibility();
-  if (state.articles.length === 0) return;
-  if (selectFirstIfNone && (!state.activeSlug || !state.articles.some((a) => a.slug === state.activeSlug))) {
-    await selectArticle(state.articles[0].slug);
-  }
+  if (selectFirstIfNone) await alignArticleWithFilter();
+  if (polling && state.activeMode === 'publish') await publishMod.loadOverview();
 }
 
 function renderArticleList() {
   const list = $('#articleList');
-  const filtered = state.articles.filter((a) => state.siteFilter === 'all' || a.site === state.siteFilter);
+  const filtered = visibleArticles();
   const cntEl = $('#articleQueueCount');
   if (cntEl) cntEl.textContent = String(filtered.length);
   if (!filtered.length) {
@@ -750,11 +867,15 @@ function renderArticleList() {
     return;
   }
   list.innerHTML = filtered.map((a) => {
-    const selected = state.detail?.slug === a.slug ? articleProgress(state.detail) : null;
+    // Only an up-to-date detail can confirm a review independently of HTML verification.
+    const selected = state.detail?.slug === a.slug && state.detail.revision === a.revision
+      ? articleProgress(state.detail) : null;
     const primaryLang = (a.languages || ['zh'])[0];
     const score = a.latest_scores?.[primaryLang]?.mean_score ?? a.latest_scores?.zh?.mean_score;
     const scoreBadge = selected && !selected.passed && typeof score === 'number'
       ? '<span class="score-pill warn">历史分</span>'
+      : !selected && a.verify_passed !== true && typeof score === 'number'
+      ? `<span class="score-pill muted">上次 ${score}</span>`
       : typeof score === 'number'
       ? `<span class="score-pill ${score >= 85 ? '' : 'warn'}">${score}</span>`
       : `<span class="score-pill muted">未评</span>`;
@@ -782,19 +903,49 @@ function renderArticleList() {
 }
 
 async function selectArticle(slug) {
-  if (state.dirtyDraft && slug !== state.activeSlug) {
-    if (!confirm('当前正文有未保存更改，确定切换文章？')) return;
+  if (!visibleArticles().some(a => a.slug === slug)) return;
+  pendingSelection = null;
+  const discard = unsavedSnapshot();
+  if (discard && !confirm('当前文章有未保存的修改。确定放弃修改并载入文章？')) return;
+  // Keep the previous article and its selection together until the newest request succeeds.
+  const request = { slug };
+  pendingSelection = request;
+  try {
+    const detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
+    if (pendingSelection !== request) return;
+    const site = detail.state.profile_id || detail.state.site;
+    if (detail.slug !== slug || (state.siteFilter !== 'all' && site !== state.siteFilter)) {
+      throw new Error('文章所在站点已改变，请刷新列表。');
+    }
+    // A discard confirmation only covers the text visible when it was given.
+    const latest = unsavedSnapshot();
+    if (latest && latest !== discard) return toast('已保留刚才的修改，请先保存。', true);
+    const changed = state.activeSlug !== slug;
+    state.activeSlug = slug;
+    state.detail = detail;
+    clearDraftDirty();
+    $('#syncBanner').hidden = true;
+    const langs = detail.state.languages || ['zh'];
+    if (!langs.includes(state.draftLang)) state.draftLang = langs[0];
+    if (!langs.includes(state.reviewLang)) state.reviewLang = langs[0];
+    if (!langs.includes(state.previewLang)) state.previewLang = langs[0];
+    state.previewKind = detail.dist?.verify?.completed ? 'dist' : 'preview';
+    if (isViewing() && !state.stepChosen) {
+      const available = detail[state.previewKind]?.ready || {};
+      const lang = available[state.previewLang] ? state.previewLang : langs.find(l => available[l]);
+      if (lang) state.previewLang = lang;
+      switchStep(lang ? 'preview' : 'draft', false);
+    }
+    renderWorkspace();
+    syncModeVisibility();
+    if (changed && state.activeMode === 'articles') {
+      $('#articleList .article-item.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  } catch (e) {
+    if (pendingSelection === request) toast(e.message, true);
+  } finally {
+    if (pendingSelection === request) pendingSelection = null;
   }
-  state.activeSlug = slug;
-  clearDraftDirty();
-  $('#syncBanner').hidden = true;
-  state.detail = await api(`/api/articles/${encodeURIComponent(slug)}`);
-  state.previewKind = state.detail.dist?.verify?.completed ? 'dist' : 'preview';
-  const langs = state.detail.state.languages || ['zh'];
-  if (!langs.includes(state.draftLang)) state.draftLang = langs[0];
-  if (!langs.includes(state.reviewLang)) state.reviewLang = langs[0];
-  if (!langs.includes(state.previewLang)) state.previewLang = langs[0];
-  renderWorkspace();
 }
 
 /* Workspace Rendering */
@@ -858,6 +1009,10 @@ function renderWorkspace() {
   renderDraftStep();
   renderReviewStep();
   renderAssetsStep();
+  for (const note of $$('#assetSlotsGrid .round-card .muted')) {
+    note.setAttribute('data-edit-only', '');
+    note.insertAdjacentHTML('afterend', '<p class="muted" data-view-only>Agent 尚未提交配图计划。生成图位后即可查看配图和图注。</p>');
+  }
   renderPreviewStep();
 }
 
@@ -877,6 +1032,7 @@ function shortUrlLabel(u, primaryHost = '') {
 }
 
 function insertLinkAtCursor(url) {
+  if (isViewing()) return;
   const ta = $('#draftTextarea');
   if (!ta) return;
   const start = ta.selectionStart ?? ta.value.length;
@@ -947,7 +1103,8 @@ function renderInternalLinksBar() {
 function renderDraftStep() {
   const d = state.detail;
   renderLangSegs('#draftLangToggle', state.draftLang, (lang) => {
-    if (state.dirtyDraft && !confirm('当前正文有未保存更改，确定切换语言？')) return;
+    if (lang === state.draftLang) return;
+    if ((state.dirtyDraft || hasUnsavedMeta()) && !confirm('有未保存的修改，确定放弃修改并切换语言？')) return;
     state.draftLang = lang;
     clearDraftDirty();
     renderDraftStep();
@@ -963,6 +1120,7 @@ function renderDraftStep() {
   }
   const titleEl = $('#inpMetaTitle');
   titleEl.value = d.state.titles?.[state.draftLang] || '';
+  titleEl.placeholder = draft.title || '文章主标题 (H1)';
   $('#inpMetaDate').value = d.state.publish_date || '';
   $('#factsContent').textContent = d.fact_sheet?.content || '尚未生成 fact-sheet.md';
   $('#copyGateBox').hidden = true;
@@ -973,16 +1131,23 @@ function renderDraftStep() {
   renderInternalLinksBar();
 }
 
-async function refreshSavedArticle(previous) {
-  const updated = await api(`/api/articles/${encodeURIComponent(previous.slug)}`);
+async function refreshSavedArticle(previous, detail) {
+  const updated = detail || await api(`/api/articles/${encodeURIComponent(previous.slug)}`);
   if (state.detail !== previous) return;
+  // Keep the other sections' input values AND their original conflict tokens.
+  // The last section to be saved will refresh the whole article.
+  if (hasUnsavedChanges()) {
+    $('#syncBanner').hidden = false;
+    return;
+  }
   state.detail = updated;
+  $('#syncBanner').hidden = true;
   renderWorkspace();
 }
 
 async function saveDraft() {
   const d = state.detail;
-  if (!d) return;
+  if (!d || isViewing()) return;
   const lang = state.draftLang;
   const content = $('#draftTextarea').value;
   const base_sha256 = (state.dirtyDraft && state.dirtyDraftBaseSha !== null)
@@ -994,14 +1159,16 @@ async function saveDraft() {
       body: JSON.stringify({ lang, content, base_sha256 }),
     });
     if (state.detail !== d || state.draftLang !== lang) return;
-    d.drafts[lang].sha256 = res.sha256;
-    if ($('#draftTextarea').value === content) clearDraftDirty();
-    else state.dirtyDraftBaseSha = res.sha256;
+    d.drafts[lang] = { ...d.drafts[lang], content, sha256: res.sha256, exists: true };
+    if ($('#draftTextarea').value === content) {
+      clearDraftDirty();
+      $('#draftStatsLabel').textContent = `${content.length} 字符`;
+    } else state.dirtyDraftBaseSha = res.sha256;
     await refreshSavedArticle(d);
     toast(`已保存 draft.${lang}.md`);
   } catch (e) {
     if (e.status === 409) {
-      toast('保存冲突：文件已被 Agent 在后台更新，请先点击顶部「刷新」避免覆盖。', true);
+      toast('磁盘上的稿件已有更新。请先复制本地修改，再刷新核对。', true);
       $('#syncBanner').hidden = false;
     } else {
       toast(e.message, true);
@@ -1011,8 +1178,10 @@ async function saveDraft() {
 
 async function saveMeta() {
   const d = state.detail;
-  if (!d) return;
-  const titles = { ...(d.state.titles || {}), [state.draftLang]: $('#inpMetaTitle').value.trim() };
+  if (!d || isViewing()) return;
+  const lang = state.draftLang;
+  const title = $('#inpMetaTitle').value;
+  const titles = { ...(d.state.titles || {}), [lang]: title.trim() };
   const publish_date = $('#inpMetaDate').value.trim();
   const changes = { base_sha256: d.state_sha256, titles };
   if (publish_date !== (d.state.publish_date || '')) changes.publish_date = publish_date;
@@ -1021,20 +1190,29 @@ async function saveMeta() {
       method: 'PUT',
       body: JSON.stringify(changes),
     });
+    if (state.detail !== d) return;
+    if (state.draftLang === lang && $('#inpMetaTitle').value === title) {
+      $('#inpMetaTitle').value = res.state.titles?.[lang] || '';
+    }
     d.state = res.state;
     d.dist.verify = res.verify;
     d.state_sha256 = res.state_sha256;
     d.revision = res.revision;
-    renderWorkspace();
+    await refreshSavedArticle(d);
     toast('已更新标题与发布日期');
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的文章信息已有更新。请先复制本地修改，再刷新核对。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 
 async function runCopyCheck() {
   const d = state.detail;
-  if (!d) return;
+  if (!d || isViewing()) return;
   if (state.dirtyDraft) return toast('请先保存当前正文再检查', true);
   const box = $('#copyGateBox');
   box.hidden = false;
@@ -1078,8 +1256,9 @@ function renderReviewStep() {
     .sort((a, b) => (b.round || 0) - (a.round || 0));
 
   const container = $('#reviewRoundsContainer');
+  $('#btnCopyRevisionPrompt').disabled = rounds.length === 0;
   if (!rounds.length) {
-    container.innerHTML = `<div class="round-card"><p class="muted">当前语言（${state.reviewLang.toUpperCase()}）尚无多厂商盲评记录。可由 Agent 自动运行，或点右上角「手动盲评计分抽屉」粘贴外部模型评语计分。</p></div>`;
+    container.innerHTML = `<div class="round-card"><p class="muted">当前语言（${state.reviewLang.toUpperCase()}）尚无盲评记录。Agent 完成评审后，结果会显示在这里。</p></div>`;
     return;
   }
 
@@ -1166,7 +1345,7 @@ function slotImage(slot, lang, label) {
         <div>${label} <code style="font-size:12px">${esc(file || '')}</code></div>
         <span class="mono-meta">${url ? fmtBytes(bytes) : '待补图'}</span>
       </div>
-      ${slot.id ? '' : '<span class="muted small">请先在 manifest.json 为这张图填写唯一的 id。</span>'}
+      ${slot.id ? '' : '<span class="muted small">此图位缺少唯一编号，暂时无法绑定图片。</span>'}
     </div>`;
 }
 
@@ -1200,6 +1379,12 @@ function renderAssetsStep() {
       </article>`;
   }).join('');
 
+  // Keep the photographer's brief visible, but hide upload instructions while reading.
+  grid.querySelectorAll('.slot-empty-msg .small').forEach(note => {
+    const index = note.closest('.slot-card').dataset.slotIndex;
+    if (note.textContent !== slots[index]?.shooting_brief) note.setAttribute('data-edit-only', '');
+  });
+  syncViewerFields();
   grid.querySelectorAll('.slot-zoom-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1210,16 +1395,22 @@ function renderAssetsStep() {
 
   $$('.slot-file-input').forEach((inp) => {
     inp.addEventListener('change', async () => {
-      if (inp.files?.[0]) await uploadAssetToSlot(inp.files[0], inp.dataset.slotId, inp.dataset.lang);
+      const file = inp.files?.[0];
+      inp.value = '';
+      if (file) await uploadAssetToSlot(file, inp.dataset.slotId, inp.dataset.lang);
     });
   });
 
   $$('.slot-dropzone').forEach((zone) => {
-    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (!isViewing()) zone.classList.add('drag-over');
+    });
     zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
     zone.addEventListener('drop', async (e) => {
       e.preventDefault();
       zone.classList.remove('drag-over');
+      if (isViewing()) return;
       const f = e.dataTransfer?.files?.[0];
       if (f && zone.dataset.slotId) await uploadAssetToSlot(f, zone.dataset.slotId, zone.dataset.lang);
     });
@@ -1228,29 +1419,39 @@ function renderAssetsStep() {
 
 async function uploadAssetToSlot(file, slotId = '', langSlot = 'zh') {
   const d = state.detail;
-  if (!d) return;
-  if ($$('#assetSlotsGrid input[type="text"]').some(input => input.value !== input.defaultValue)) {
-    return toast('请先保存改过的 Alt 和图注。', true);
-  }
+  if (!d || isViewing()) return;
+  // Switching to or from SVG can also rewrite the draft's image references.
+  if (state.dirtyDraft || hasUnsavedAssets()) return toast('请先保存改过的正文、Alt 和图注，再上传图片。', true);
   toast(`正在上传 ${file.name}…`);
   try {
     const content_base64 = await readFileAsBase64(file);
+    if (state.detail !== d || isViewing()) return;
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/assets/upload`, {
       method: 'POST',
       body: JSON.stringify({ filename: file.name, content_base64, slot_id: slotId, lang_slot: langSlot, base_sha256: d.manifest_sha256 }),
     });
     if (state.detail !== d) return;
-    state.detail = res.detail;
-    renderWorkspace();
+    // A pending title or newly typed caption defers a full render. The next
+    // save must still refer to the uploaded file and its new manifest.
+    d.manifest_sha256 = res.detail.manifest_sha256;
+    d.slots = res.detail.slots;
+    if (hasUnsavedChanges() && !hasUnsavedAssets()) renderAssetsStep();
+    await refreshSavedArticle(d, res.detail);
     toast(`已归档并绑定：${res.file} (${fmtBytes(res.bytes)})`);
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的配图清单已有更新。请先刷新核对后再上传。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 
 async function saveManifest() {
   const d = state.detail;
-  if (!d) return;
+  if (!d || isViewing()) return;
+  const submitted = assetFields().map(input => [input, input.value]);
   const cards = $$('.slot-card');
   const images = (d.slots || []).map((orig, idx) => {
     const card = cards[idx];
@@ -1269,20 +1470,42 @@ async function saveManifest() {
     };
   });
   try {
-    await api(`/api/articles/${encodeURIComponent(d.slug)}/manifest`, {
+    const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/manifest`, {
       method: 'PUT',
       body: JSON.stringify({ base_sha256: d.manifest_sha256, images }),
     });
+    if (state.detail !== d) return;
+    d.manifest_sha256 = res.manifest_sha256;
+    for (const [input, value] of submitted) {
+      if (input.value === value) input.value = value.trim();
+      input.defaultValue = value.trim();
+    }
     await refreshSavedArticle(d);
     toast('已保存配图 Alt 与图注');
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的配图清单已有更新。请先复制本地修改，再刷新核对。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 
 /* Step 4: Preview & Export */
 function renderPreviewStep() {
   const d = state.detail;
+  if (!d) return;
+  if (isViewing() && !$('#syncBanner').hidden) {
+    $('#hdrPhaseBadge').textContent = '等待同步';
+    $('#deviceFrame').hidden = true;
+    $('#previewFrame').removeAttribute('src');
+    $('#previewEmpty').hidden = false;
+    $('#verifySummary').textContent = '当前稿件有更新，点击「同步最新状态」查看最新版本。';
+    $('#btnCopyHtml').disabled = true;
+    $('#btnDownloadHtml').removeAttribute('href');
+    return;
+  }
   const pBadge = $('#hdrPhaseBadge');
   if (pBadge) {
     const dotCls = d.dist?.verify?.completed ? 'dot-ok' : 'dot-warn';
@@ -1325,9 +1548,9 @@ function renderPreviewStep() {
   const gate = d.reviews?.status?.[state.previewLang];
   if (gate?.status !== 'passed' || gate.missing_assets.length) {
     summaryEl.textContent = gate?.status === 'stale'
-      ? '本语言的盲评依据已变。请重新盲评，仍可先看本地预览。'
-      : gate?.status === 'passed' ? `请补齐 ${gate.missing_assets.join('、')}，然后编译验收。`
-      : '可以先看本地预览。导出前请完成盲评和正式验收。';
+      ? '本语言的盲评依据已变，待重新盲评。'
+      : gate?.status === 'passed' ? `还缺 ${gate.missing_assets.join('、')}。补齐后可编译验收。`
+      : '待 Agent 完成盲评和正式验收。';
   } else if (rep) {
     const cap = rep.max_bytes || 2 * 1024 * 1024;
     const capMib = (cap / (1024 * 1024)).toFixed(2);
@@ -1344,7 +1567,7 @@ function renderPreviewStep() {
       ${rep.errors?.length ? `<span class="badge err">${esc(rep.errors[0])}</span>` : ''}
       ${Array.isArray(rep.warnings) && rep.warnings.length ? `<span class="muted small">${esc(rep.warnings.join(' · '))}</span>` : ''}`;
   } else {
-    summaryEl.textContent = '点击「一键编译并验收 HTML」生成可导入后台的自包含 Base64 静态文件。';
+    summaryEl.textContent = '编译并验收后，这里会显示正式 HTML 的检查结果。';
   }
 
   const distReady = Boolean(articleProgress(d).passed && d.dist?.ready?.[state.previewLang] && verify?.completed && rep?.passed);
@@ -1362,13 +1585,15 @@ function renderPreviewStep() {
 
 async function runBuild(mode) {
   const d = state.detail;
-  if (!d) return;
+  if (!d || isViewing()) return;
+  if (hasUnsavedChanges()) return toast('请先保存文章修改，再开始编译。', true);
   toast(mode === 'dist' ? '正在编译并执行 CMS 验收…' : '正在编译本地预览…');
   try {
     const res = await api(`/api/articles/${encodeURIComponent(d.slug)}/build`, {
       method: 'POST',
       body: JSON.stringify({ mode }),
     });
+    if (state.detail !== d || hasUnsavedChanges()) return;
     state.detail = res.detail;
     state.previewKind = mode;
     renderWorkspace();
@@ -1383,7 +1608,8 @@ async function runBuild(mode) {
   }
 }
 
-function switchStep(step) {
+function switchStep(step, explicit = true) {
+  if (explicit) state.stepChosen = true;
   state.activeStep = step;
   $$('.step-tab').forEach((t) => t.classList.toggle('active', t.dataset.step === step));
   $$('.step-panel').forEach((p) => { p.hidden = p.id !== `panel-${step}`; });
@@ -1396,59 +1622,36 @@ function switchStep(step) {
   }
 }
 
-function articlesSignature(list) {
-  return (list || []).map((a) => [
-    a.slug,
-    a.site || '',
-    a.phase || '',
-    a.revision || '',
-    a.titles?.zh || a.titles?.en || '',
-    a.latest_scores?.zh?.mean_score ?? a.latest_scores?.en?.mean_score ?? '',
-  ].join('|')).join('\n');
-}
-
 function startRevisionPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   let checking = false;
-  state.pollTimer = setInterval(async () => {
+  async function check() {
     if (document.hidden || checking) return;
     checking = true;
     try {
-      const data = await api('/api/articles');
-      const fresh = data.articles || [];
-      if (articlesSignature(fresh) !== articlesSignature(state.articles)) {
-        state.articles = fresh;
-        renderArticleList();
-        if (fresh.length === 0) {
-          $('#emptyState').hidden = false;
-          $('#workspaceView').hidden = true;
-        } else {
-          $('#emptyState').hidden = true;
-          $('#workspaceView').hidden = false;
-          if (!state.activeSlug || !fresh.some((a) => a.slug === state.activeSlug)) {
-            await selectArticle(fresh[0].slug);
-            return;
-          }
-        }
-      }
+      await loadArticles(true, true);
       if (state.activeSlug && state.detail) {
-        const cur = fresh.find((a) => a.slug === state.activeSlug);
+        const cur = state.articles.find((a) => a.slug === state.activeSlug);
         const detail = state.detail;
         if (cur && cur.revision !== detail.revision) {
           $('#syncBanner').hidden = false;
+          if (isViewing()) renderPreviewStep();
         } else if (cur && cur.verify_passed !== (detail.dist?.verify?.completed ?? null)) {
           // The checker can change without an article edit. Leave unsaved text alone.
           const updated = await api(`/api/articles/${encodeURIComponent(cur.slug)}`);
           if (state.detail !== detail || updated.revision !== detail.revision) return;
           detail.dist = updated.dist;
           detail.state.phase = updated.state.phase;
+          renderArticleList();
           renderPreviewStep();
         }
       }
     } catch {} finally {
       checking = false;
     }
-  }, 4000);
+  }
+  state.pollTimer = setInterval(check, 4000);
+  document.addEventListener('visibilitychange', check);
 }
 
 async function exportHtmlFolder() {
@@ -1501,7 +1704,7 @@ function getCommandItems() {
       },
     });
   }
-  for (const a of state.articles.slice(0, 12)) {
+  for (const a of visibleArticles().slice(0, 12)) {
     cmds.push({
       cat: '文章',
       label: a.titles?.zh || a.titles?.en || a.slug,
@@ -1538,6 +1741,7 @@ function renderCmdList() {
 }
 
 function openCmdPalette() {
+  if (isViewing()) return;
   closeAllPopovers();
   const bd = $('#cmdBackdrop');
   const inp = $('#cmdInput');
@@ -1551,6 +1755,15 @@ function openCmdPalette() {
 
 /* Wire Events */
 function bindEvents() {
+  initViewer();
+  for (const type of ['dragover', 'drop']) {
+    document.addEventListener(type, e => {
+      if (isViewing()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+  }
   $('#envStatusTrigger').addEventListener('click', openEnvModal);
   $('#btnUpdateBadge')?.addEventListener('click', renderSkillUpdateModal);
   $('#btnMenuEnv')?.addEventListener('click', () => { closeAllPopovers(); openEnvModal(); });
@@ -1626,19 +1839,24 @@ function bindEvents() {
 
   // Topbar stage-adaptive Primary CTA
   $('#btnTopPrimary')?.addEventListener('click', () => {
+    if (isViewing()) return;
     if (state.activeMode === 'planner') openDrawer('drawerPlannerScore');
     else if (state.activeMode === 'publish') exportHtmlFolder();
     else if (state.activeStep === 'assets') saveManifest();
     else if (state.activeStep === 'preview') runBuild('dist');
-    else saveDraft();
+    else return saveDraft();
   });
 
   $$('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
-  $('#selSiteFilter').addEventListener('change', (e) => {
-    state.siteFilter = e.target.value;
-    renderSitePickerMenu();
-    renderSiteKbMeta();
-    renderArticleList();
+  $('#selSiteFilter').addEventListener('change', async (e) => {
+    const site = e.target.value;
+    const current = state.detail?.state;
+    if (site !== 'all' && site !== (current?.profile_id || current?.site) && hasUnsavedChanges()) {
+      e.target.value = state.siteFilter;
+      return toast('请先保存文章修改，再切换站点。', true);
+    }
+    setSiteFilter(site);
+    await alignArticleWithFilter();
     if (state.activeMode === 'planner' && plannerMod) plannerMod.loadOverview();
     if (state.activeMode === 'publish' && publishMod) publishMod.loadOverview();
   });
@@ -1653,7 +1871,7 @@ function bindEvents() {
   // Step 1 (Single Continuous Paper Scroll autoGrow + single Primary CTA)
   $('#inpMetaTitle').addEventListener('input', () => autoGrow($('#inpMetaTitle')));
   $('#inpMetaTitle').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); saveMeta(); }
+    if (e.key === 'Enter') { e.preventDefault(); if (!isViewing()) saveMeta(); }
   });
   $('#draftTextarea').addEventListener('input', () => {
     markDraftDirty();
@@ -1675,6 +1893,10 @@ function bindEvents() {
   $('#btnCloseFacts').addEventListener('click', closeAllDrawers);
 
   document.addEventListener('keydown', (e) => {
+    if (isViewing() && (e.metaKey || e.ctrlKey) && ['k', 's'].includes(e.key.toLowerCase())) {
+      e.preventDefault();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if ($('#cmdBackdrop')?.hidden) openCmdPalette();
@@ -1731,10 +1953,10 @@ function bindEvents() {
           responses,
         }),
       });
-      state.detail = res.detail;
+      if (state.detail !== d) return;
       $('#txtRev1').value = '';
       $('#txtRev2').value = '';
-      renderWorkspace();
+      await refreshSavedArticle(d, res.detail);
       showReviewWarnings(res.summary.warnings);
       toast(`计分完成：均分 ${res.summary.mean_score}（${res.summary.decision}）`);
     } catch (e) { toast(e.message, true); }
@@ -1836,8 +2058,7 @@ function bindEvents() {
     try {
       const created = await api('/api/articles', { method: 'POST', body: JSON.stringify(payload) });
       $('#modalNew').hidden = true;
-      await loadArticles(false);
-      await selectArticle(created.slug);
+      await openCreatedArticle(created.slug);
       await copyText(created.agent_prompt, '工作区已创建，并已复制 Agent 开工指令');
     } catch (err) { toast(err.message, true); }
   });
@@ -1978,7 +2199,7 @@ function bindEvents() {
   });
 }
 
-(async function init() {
+async function init() {
   bindEvents();
   plannerMod = initPlannerModule({
     $, $$, esc, api, toast, readFileAsBase64,
@@ -1988,18 +2209,16 @@ function bindEvents() {
     openDrawer,
     closeAllDrawers,
     onArticlesCreated: async (firstSlug) => {
-      await loadArticles(false);
-      if (firstSlug) {
-        state.activeMode = 'articles';
-        syncModeVisibility();
-        await selectArticle(firstSlug);
-      }
+      if (firstSlug) await openCreatedArticle(firstSlug);
+      else await loadArticles(false);
     },
   });
   publishMod = initPublishModule({
     $, esc, api, toast, copyText,
     getActiveSite: () => state.siteFilter,
     onOpenArticle: async (slug) => {
+      if (!visibleArticles().some(a => a.slug === slug)) await loadArticles(false);
+      if (!visibleArticles().some(a => a.slug === slug)) return toast('当前筛选下已没有这篇文章。', true);
       state.activeMode = 'articles';
       syncModeVisibility();
       await selectArticle(slug);
@@ -2009,7 +2228,7 @@ function bindEvents() {
     },
   });
   window.addEventListener('beforeunload', (e) => {
-    if (state.dirtyDraft) {
+    if (hasUnsavedChanges()) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -2018,4 +2237,6 @@ function bindEvents() {
   await loadArticles(true);
   await resumeActiveJobs();
   startRevisionPoll();
-})();
+}
+
+if (globalThis.document) init();

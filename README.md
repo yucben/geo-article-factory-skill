@@ -104,7 +104,7 @@ npx skills add yucben/anti-defensive-copy-skill
 按 skills/geo-article-factory/references/installation-and-hosts.md 操作。
 1. 确认当前 Agent 实际使用的技能目录，先核对本地改动，保留项目资料和私人配置。安装全部五个必装技能。主仓库提供 skills/setup-geo-factory-skill、skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher。另从 https://github.com/yucben/anti-defensive-copy-skill 安装 skills/anti-defensive-copy，包含文案检查脚本。没有 Git 可下载两个仓库的 ZIP，手动安装时将五个完整目录作为实文件放在同一级。
 2. 进入 setup-geo-factory-skill。检查并补齐依赖，在主技能目录运行 python3 scripts/doctor.py --workspace . --offline。缺 sharp 或 markdown-it 时加 --install-deps，修复后重新检查。仅当 installation_complete=true 时告诉我安装完成。仍有缺项时，告诉我缺什么、能先做什么。
-3. 直接使用我提供过的资料。还没有项目时，先让我看一篇本地示例。每次只问一个问题，等我回答再继续。
+3. 直接使用我提供过的资料。还没有项目时，先让我看一篇本地示例。每个阶段把仍缺的信息一次列全，等我回答后再继续。
 ```
 
 ### 多厂商盲评的 4 级自适应策略（`doctor.py` 自动探测）
@@ -160,6 +160,12 @@ npm run workbench
 ```
 
 - 支持三段闭环视图切换（**1 选题规划**：七大维度 D1–D7 核心词库、词库导入、市场路由评审团探活与非阻塞后台打分、一键转排期建篇；**2 文章生产**：站点筛选、知识库管理、Markdown 微调与 `check-defensive-copy`、拖拽配图、桌面/375px 手机预览；**3 发布复测**：锁定 slug 上线链接登记、导出含 `publish-manifest.json` 的纯净发布包与月度 `T0 / T+30d` AI 引用复测回填）。
+
+**打开后直接查看。** Agent 负责改稿、配图、编译和验收。选择站点和文章后，优先展示已有的成品或预览。还没生成页面时，可以先读正文。切到「选题规划」看选题，切到「发布复测」看待发布数量和引用复测结果。Agent 更新了文件时，点「同步最新状态」载入新稿。
+
+双语稿优先使用指定的英文标题。若未填写，请让 Agent 在 `draft.en.md` 首行写 `# English title`。改标题时重评对应语言，改共享事实表时重评所有语言。仅调整日期时重新编译验收。旧评审缺少核对标题和事实表的依据时，保留记录，重新评审后再交付。导出篇目变化时请使用新目录。
+
+**需要手动操作时点「切换编辑」。** 点「返回查看」恢复查看模式。模式切换只影响当前页面，本地接口权限保持不变。
 
 ---
 

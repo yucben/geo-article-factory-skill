@@ -18,17 +18,38 @@ export function initPublishModule(ctx) {
     editingStateSha: '',
   };
 
+  let latestOverview = 0;
+
+  function clearOverview(message) {
+    pubState.overview = null;
+    $('#publishKpiStrip').innerHTML = '';
+    $('#publishProbeSiteTag').textContent = '—';
+    $('#publishMonthSelect').innerHTML = '';
+    for (const id of ['#publishArticlesBody', '#publishProbesBody']) {
+      $(id).innerHTML = `<tr><td colspan="5" class="muted">${esc(message)}</td></tr>`;
+    }
+  }
+
   async function loadOverview(opts = {}) {
+    const request = ++latestOverview;
     const site = opts.site ?? getActiveSite() ?? 'all';
+    if (pubState.site !== site) {
+      pubState.month = '';
+      clearOverview('正在加载当前站点…');
+    }
     pubState.site = site;
+    pubState.month = opts.month ?? pubState.month;
     const params = new URLSearchParams({ site });
-    if (opts.month ?? pubState.month) params.set('month', opts.month ?? pubState.month);
+    if (pubState.month) params.set('month', pubState.month);
     try {
       const data = await api(`/api/publish/overview?${params.toString()}`);
+      if (request !== latestOverview) return;
       pubState.overview = data;
       pubState.month = data.active_month || '';
       render();
     } catch (e) {
+      if (request !== latestOverview) return;
+      clearOverview('加载失败，请刷新状态。');
       toast(`加载发布与复测台失败：${e.message}`, true);
     }
   }
@@ -92,7 +113,7 @@ export function initPublishModule(ctx) {
           <div class="row-actions">
             <button type="button" class="btn btn-quiet btn-xs btn-edit-pub" data-slug="${esc(a.slug)}">${a.stage === 'published' ? '链接' : '记录上线'}</button>
             <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-copy-pub-prompt" data-slug="${esc(a.slug)}" title="导出 publish-manifest.json 并复制 geo-cms-publisher 指令">发布包</button>
-            <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-open-art" data-slug="${esc(a.slug)}">编辑</button>
+            <button type="button" class="btn btn-ghost btn-xs hover-reveal btn-open-art" data-slug="${esc(a.slug)}"><span data-view-only>查看</span><span data-edit-only>编辑</span></button>
           </div>
         </td>
       </tr>`;

@@ -14,11 +14,12 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    article_link_base,
     audit_links,
     audit_zh_title_length,
     extract_forbidden_local_doc_links,
@@ -27,6 +28,7 @@ from audit_helpers import (  # noqa: E402
     extract_svg_texts,
     is_upload_filename,
     load_manifest,
+    markdown_article_links,
     matching_manifest_entries,
     resolve_referenced_assets,
     publish_url_key,
@@ -237,6 +239,9 @@ def lint_language(
             f"FORBIDDEN_LOCAL_DOC_LINKS: local/Markdown links must never ship to web articles: {local_doc_links}"
         )
 
+    if lang == "en" and not state_title.strip() and not inspect_markdown(draft_text)["leadingTitle"]:
+        errors.append("Missing English title. Set --en-title or start draft.en.md with # Title.")
+
     # 2b. Chinese SEO title length check (SERP display budget including optional CMS site suffix)
     zh_warn = int(cms_cfg.get("zh_title_warn_chars", 30))
     zh_max = int(cms_cfg.get("zh_title_max_chars", 36))
@@ -260,18 +265,14 @@ def lint_language(
             warnings.extend(t_warns)
 
     # 2c. URL allowlist + deprecated/redirect checks + first-party guard + bilingual routing + cluster links
-    urls = extract_markdown_urls(draft_text, site_url=profile.get("site_url") or "")
+    base = article_link_base(profile, slug, lang, expected_url)
+    rendered = markdown_article_links(draft_text, base)
+    urls = list(dict.fromkeys([*extract_markdown_urls(draft_text), *rendered]))
     extra_allowed, required_links, forbidden_links = _load_cluster_config(cluster_links_path, slug, lang)
 
-    anchors = set()
-    if required_links or forbidden_links:
-        template = (profile.get("article_url_template") or {}).get(lang, "")
-        base = expected_url or template.replace("{slug}", slug) or profile.get("site_url") or ""
-        anchors = {urljoin(base, href) for href in inspect_markdown(draft_text)["hrefs"]
-                   if href and not href.startswith("#")}
     if forbidden_links:
         forbidden_keys = {publish_url_key(u) for u in forbidden_links}
-        hit_forbidden = sorted({u for u in anchors if publish_url_key(u) in forbidden_keys})
+        hit_forbidden = sorted({u for u in rendered if publish_url_key(u) in forbidden_keys})
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
@@ -280,6 +281,7 @@ def lint_language(
         profile,
         extra_allowed_links=extra_allowed,
         allow_unverified_first_party=allow_unverified_first_party,
+        rendered_links=rendered,
     )
     errors.extend(link_errors)
     warnings.extend(link_warnings)
@@ -305,7 +307,7 @@ def lint_language(
                 errors.append(f"Bilingual URL isolation ({lang}): '{u}' must NOT start with '{forbid_prefix}'")
 
     # Required sibling links (for batch interlinking)
-    url_set = {publish_url_key(u) for u in anchors}
+    url_set = {publish_url_key(u) for u in rendered}
     missing_req = [u for u in required_links if publish_url_key(u) not in url_set]
     if missing_req:
         errors.append(f"Missing required cluster sibling link(s): {missing_req}")

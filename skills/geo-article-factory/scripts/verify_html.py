@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 from html.parser import HTMLParser
 import json
 import os
@@ -18,18 +19,22 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    article_link_base,
     audit_links,
     audit_meta_description,
     audit_zh_title_length,
     compute_review_fingerprints,
     is_forbidden_local_doc_href,
+    resolve_article_href,
     resolve_referenced_assets,
-    scoring_policy_sha256,
+    review_title,
+    reviewed_context,
+    scoring_policy_matches,
     publish_url_key,
     review_round_sets,
     sha256_file,
@@ -116,15 +121,8 @@ class StaticAuditor(HTMLParser):
                 self.local_doc_links.append(href)
             if href.startswith("#") and len(href) > 1:
                 self.anchors.append(href[1:])
-            elif re.match(r"^https?://", href, re.I):
-                self.external_links.append(href.split("#", 1)[0])
-            elif href.startswith("//") and self.site_url:
-                scheme = self.site_url.split("://", 1)[0] if "://" in self.site_url else "https"
-                self.external_links.append(f"{scheme}:{href}".split("#", 1)[0])
-            elif self.site_url and href and not href.startswith(("mailto:", "tel:", "javascript:", "data:")):
-                resolved = urljoin(self.site_url, href).split("#", 1)[0]
-                if re.match(r"^https?://", resolved, re.I):
-                    self.external_links.append(resolved)
+            elif resolved := resolve_article_href(href, self.site_url):
+                self.external_links.append(resolved)
         elif t == "table":
             self.tables += 1
         elif t == "div" and "gf-table-wrap" in a.get("class", "").split():
@@ -203,6 +201,30 @@ def run_ts_cms_hook(html_path: Path, sanitizer_ts: Path) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+def _legacy_review_context(round_dir: Path, lang: str, digest: str) -> dict | None:
+    """Read a pre-upgrade prompt only when its digest matches the accepted round."""
+    paths = [round_dir / "blind-prompt.md", *(round_dir / "attempts").glob("attempt-*/blind-prompt.md")]
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+            continue
+        title = re.search(rf"\n- Language: {lang}\n- Article Title: ([^\n]*)\n- Publish Date: ", text)
+        start = "\n## Locked Fact Sheet (Source of Truth)\n"
+        end = f"\n\n## Draft Under Review (draft.{lang}.md)\n"
+        visuals = "\n\n## Referenced Visual Captions & SVG Diagram Text (Audit Against Fact Sheet Too)\n"
+        # Ambiguous or unfamiliar layouts cannot prove what the reviewers saw.
+        if not title or text.count(start) != 1 or text.count(end) != 1:
+            return None
+        section, marker, _ = text.partition(start)[2].partition(end)
+        if not marker or section.count(visuals) > 1:
+            return None
+        return reviewed_context(title.group(1), section.partition(visuals)[0])
+    return None
+
+
 def audit_review_gate(
     article_dir: Path,
     lang: str,
@@ -254,10 +276,16 @@ def audit_review_gate(
     # Cross-check round summary.json if present for P0 count and hashes
     summary_path = article_dir / "reviews" / f"{lang}-round-{round_num}" / "summary.json"
     summary_data = {}
+    accepted_summary = {}
     if summary_path.is_file():
         try:
-            summary_data = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            text = summary_path.read_text(encoding="utf-8")
+            saved = json.loads(text)
+            summary_data = saved if isinstance(saved, dict) else {}
+            # Another attempt in the same folder may have replaced the original summary.
+            if latest.get("summary_sha256") == hashlib.sha256(text.encode("utf-8")).hexdigest():
+                accepted_summary = summary_data
+        except (OSError, UnicodeError, json.JSONDecodeError):
             summary_data = {}
 
     if decision not in PASSING_DECISIONS:
@@ -274,11 +302,31 @@ def audit_review_gate(
 
     draft_path = article_dir / f"draft.{lang}.md"
     current_fp = compute_review_fingerprints(article_dir, lang, draft_path)
-    policy_hash = latest.get("scoring_policy_sha256") or summary_data.get("scoring_policy_sha256")
-    if policy_hash or decision == "pass_fallback_80":
+    policy_hash = latest.get("scoring_policy_sha256") or accepted_summary.get("scoring_policy_sha256")
+    context = latest.get("reviewed_context", accepted_summary.get("reviewed_context"))
+    prompt_hash = latest.get("prompt_sha256") or accepted_summary.get("prompt_sha256")
+    if context is None and prompt_hash:
+        context = _legacy_review_context(summary_path.parent, lang, prompt_hash)
+    if context is None and decision in PASSING_DECISIONS:
+        errors.append(f"STALE_REVIEW_CONTEXT ({lang}): cannot verify the original title and fact-sheet.md. "
+                      "Restore the original review records and blind prompt or re-run blind review.")
+    if policy_hash or decision == "pass_fallback_80" or context is not None:
         state = json.loads((article_dir / "state.json").read_text(encoding="utf-8"))
-        if policy_hash and policy_hash != scoring_policy_sha256(state):
+        if policy_hash and not scoring_policy_matches(state, policy_hash):
             errors.append(f"STALE_SCORING_POLICY ({lang}): scoring rules changed. Re-run blind review.")
+        if context is not None:
+            draft = draft_path.read_text(encoding="utf-8") if draft_path.is_file() else ""
+            facts_path = article_dir / "fact-sheet.md"
+            try:
+                facts = facts_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                facts = None
+            current = reviewed_context(review_title(state, lang, draft), facts)
+            if not isinstance(context, dict) or context.get("title") != current["title"]:
+                errors.append(f"STALE_TITLE_AFTER_REVIEW ({lang}): the published title changed. Re-run blind review.")
+            if not isinstance(context, dict) or facts is None or context.get("fact_sheet_sha256") != current["fact_sheet_sha256"]:
+                errors.append(f"STALE_FACT_SHEET_AFTER_REVIEW ({lang}): fact-sheet.md changed or is missing. "
+                              "Restore the reviewed facts or re-run blind review for each affected language.")
         if decision == "pass_fallback_80":
             attempts, complete = review_round_sets(lang_rows)
             minimum = max(3, int((state.get("scoring_policy") or {}).get("max_rounds", 3)))
@@ -399,7 +447,7 @@ def audit_build_provenance(
         errors.append(f"BUILD_PROVENANCE_INCOMPLETE ({lang}): missing complete build input fingerprints in dist/build-manifest.json. Re-run build_html.mjs.")
     else:
         draft_path = article_dir / f"draft.{lang}.md"
-        cur_fp = compute_review_fingerprints(article_dir, lang, draft_path)
+        cur_fp = compute_review_fingerprints(article_dir, lang, draft_path, include_manifest_svgs=False)
         if cur_fp.get("draft_sha256") != inputs.get("draft_sha256"):
             errors.append(
                 f"STALE_HTML_BUILD_INPUTS ({lang}): draft.{lang}.md changed since dist HTML was compiled. Re-run build_html.mjs."
@@ -450,8 +498,8 @@ def audit_build_provenance(
                     f"BUILD_PROVENANCE_INCOMPLETE ({lang}): legacy dist/build-manifest.json lacks raster_hashes for referenced raster images. Re-run build_html.mjs."
                 )
         if isinstance(state, dict):
-            titles = state.get("titles") or {}
-            cur_title = str(titles.get(lang) or titles.get("zh") or titles.get("en") or state.get("slug") or "")
+            draft_text = draft_path.read_text(encoding="utf-8") if draft_path.is_file() else ""
+            cur_title = review_title(state, lang, draft_text)
             if cur_title != str(inputs.get("title")):
                 errors.append(
                     f"STALE_HTML_BUILD_META ({lang}): state.json title changed since dist HTML was compiled. Re-run build_html.mjs."
@@ -598,8 +646,7 @@ def audit_file(
         if sp.is_file():
             state_obj = json.loads(sp.read_text(encoding="utf-8"))
         slug = (state_obj or {}).get("slug") or article_dir.name
-        template = (profile.get("article_url_template") or {}).get(lang, "")
-        base = ((state_obj or {}).get("expected_urls") or {}).get(lang) or template.replace("{slug}", slug) or base
+        base = article_link_base(profile, slug, lang, ((state_obj or {}).get("expected_urls") or {}).get(lang))
     auditor = StaticAuditor(wrapper, site_url=base)
     auditor.feed(raw)
     auditor.close()
@@ -670,23 +717,16 @@ def audit_file(
         if hit_forbidden:
             errors.append(f"Forbidden future-dated sibling URL(s) (staggered_dag): {hit_forbidden}")
 
-    link_errors, link_warnings, verified_used = audit_links(
+    link_errors, link_warnings, _ = audit_links(
         auditor.external_links,
         profile,
         extra_allowed_links=extra_allowed_links,
         allow_any_links=allow_any_links,
         allow_unverified_first_party=allow_unverified_first_party,
+        rendered_links=auditor.external_links,
     )
     errors.extend(link_errors)
     warnings.extend(link_warnings)
-
-    enforce_links = not (allow_any_links or profile.get("allow_any_links"))
-    allowed_raw = set(profile.get("verified_links") or []) | (extra_allowed_links or set())
-    if enforce_links and allowed_raw:
-        if len(verified_used) < 1:
-            errors.append("No verified internal links found in article (include contextual body links + CTA links from profile.verified_links)")
-        elif len(allowed_raw) >= 3 and len(verified_used) < 3:
-            warnings.append(f"Only {len(verified_used)} verified internal link(s) used; recommend weaving 3-6 contextual internal links into body arguments for richer evidence.")
 
     if auditor.tables > auditor.table_wraps:
         errors.append(f"Unwrapped tables detected ({auditor.tables} tables vs {auditor.table_wraps} wrappers)")

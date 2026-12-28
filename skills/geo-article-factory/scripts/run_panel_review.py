@@ -35,13 +35,17 @@ SKILL_DIR = SCRIPTS_DIR.parent
 RUBRIC_PATH = SKILL_DIR / "references" / "geo-rubric.md"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from audit_helpers import (  # noqa: E402
+    article_link_base,
     audit_links,
     compute_review_fingerprints,
-    extract_markdown_urls,
     extract_svg_texts,
+    markdown_article_links,
     normalize_url_key,
     publish_url_key,
     resolve_referenced_assets,
+    review_title,
+    reviewed_context,
+    scoring_policy_matches,
     scoring_policy_sha256,
     review_round_sets,
 )
@@ -141,6 +145,19 @@ def _review_inputs(fp: dict) -> dict:
     return {key: fp.get(key) for key in ("draft_sha256", "svg_hashes", "review_manifest_sha256")}
 
 
+def _same_review_prompt(path: Path, recorded_sha: str, current: str) -> bool:
+    """Authenticate the saved prompt before allowing a date-only reschedule."""
+    try:
+        saved = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if _sha256_text(saved) != recorded_sha:
+        return False
+    # Ignore only the assignment's schedule. Dates in the facts, purpose or draft stay locked.
+    date = re.compile(r"\n- Publish Date: \d{4}-\d{2}-\d{2}(?=\n- Core GEO Purpose )")
+    return date.sub("", saved, count=1) == date.sub("", current, count=1)
+
+
 def _round_history(article_dir: Path, lang: str) -> list[dict]:
     path = article_dir / "reviews" / "score-history.json"
     rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
@@ -190,7 +207,7 @@ def _archive_round_attempt(round_dir: Path) -> Path | None:
 
 def find_reusable_reports(
     article_dir: Path, reviewers: list[str], *, lang: str, round_num: int,
-    author_model: str, prompt_sha256: str, scoring_policy_sha256: str, fingerprints: dict,
+    author_model: str, prompt_text: str, state: dict, fingerprints: dict,
 ) -> dict[str, dict]:
     """Only resume the immediately preceding unfinished automated panel for this language."""
     history = _round_history(article_dir, lang)
@@ -210,10 +227,13 @@ def find_reusable_reports(
         expected = {
             "lang": lang, "round": n, "author_model": author_model, "source": "herdr-orch",
             "decision": "needs_second_vendor", "valid_reviewer_count": 1, "p0_count": 0,
-            "prompt_sha256": prompt_sha256, "scoring_policy_sha256": scoring_policy_sha256,
             "input_fingerprints": _review_inputs(fingerprints),
         }
         if any(summary.get(k) != v for k, v in expected.items()):
+            return {}
+        if not scoring_policy_matches(state, summary.get("scoring_policy_sha256")):
+            return {}
+        if not _same_review_prompt(summary_path.parent / "blind-prompt.md", summary.get("prompt_sha256"), prompt_text):
             return {}
         for result in summary["results"]:
             model = result["reviewer_model"]
@@ -357,11 +377,9 @@ def trip_quota_breaker(
         _atomic_write_text(breaker_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path) -> str:
+def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Path, *,
+                       draft: str, fact_sheet: str, title: str) -> str:
     rubric = RUBRIC_PATH.read_text(encoding="utf-8")
-    fact_sheet = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
-    draft = draft_path.read_text(encoding="utf-8")
-    title = state["titles"].get(lang) or state["titles"].get("zh") or state["titles"].get("en") or ""
     profile = _try_load_profile(article_dir, state)
 
     profile_rules = ""
@@ -390,9 +408,9 @@ def build_blind_prompt(article_dir: Path, state: dict, lang: str, draft_path: Pa
                         )
                     except (OSError, ValueError, json.JSONDecodeError):
                         pass
-                draft_urls = list(dict.fromkeys(
-                    extract_markdown_urls(draft, site_url=str(profile.get("site_url") or ""))
-                ))
+                base = article_link_base(profile, state.get("slug", ""), lang,
+                                         (state.get("expected_urls") or {}).get(lang))
+                draft_urls = list(dict.fromkeys(markdown_article_links(draft, base)))
                 forbidden_keys = {publish_url_key(u) for u in forbidden_links if publish_url_key(u)}
                 allow_keys = {
                     normalize_url_key(u) for u in (*vlinks, *extra_allowed) if normalize_url_key(u)
@@ -641,6 +659,7 @@ def evaluate_results(
         "svg_hashes": fp.get("svg_hashes") or {},
         "manifest_sha256": fp.get("manifest_sha256"),
         "review_manifest_sha256": fp.get("review_manifest_sha256"),
+        "reviewed_context": fp.get("reviewed_context"),
         "input_fingerprints": _review_inputs(fp),
         "prompt_sha256": prompt_sha256 or "",
         "scoring_policy_sha256": scoring_policy_sha256(state),
@@ -679,6 +698,7 @@ def save_summary(article_dir: Path, round_dir: Path, summary: dict) -> None:
             "svg_hashes": summary.get("svg_hashes") or {},
             "manifest_sha256": summary.get("manifest_sha256"),
             "review_manifest_sha256": summary.get("review_manifest_sha256"),
+            "reviewed_context": summary.get("reviewed_context"),
             "panel_complete": bool(summary.get("panel_complete")),
             "completed_panel_count": summary["completed_panel_count"],
             "report_digests": [r["parsed_sha256"] for r in summary["results"] if r.get("valid")],
@@ -806,13 +826,22 @@ def main() -> int:
         print("PRE_REVIEW_LINT: " + " | ".join(report["errors"]), file=sys.stderr)
         return 2
 
+    try:
+        draft = draft_path.read_text(encoding="utf-8")
+        facts = (article_dir / "fact-sheet.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"ERROR: Cannot read draft or fact-sheet.md: {exc}", file=sys.stderr)
+        return 2
+    title = review_title(state, args.lang, draft)
     round_dir = article_dir / "reviews" / f"{args.lang}-round-{args.round}"
     round_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = round_dir / "blind-prompt.md"
     prompt_fp_file = round_dir / "prompt-fingerprints.json"
     fingerprints = compute_review_fingerprints(article_dir, args.lang, draft_path)
+    fingerprints["reviewed_context"] = reviewed_context(title, facts)
 
-    prompt_text = build_blind_prompt(article_dir, state, args.lang, draft_path)
+    prompt_text = build_blind_prompt(article_dir, state, args.lang, draft_path,
+                                     draft=draft, fact_sheet=facts, title=title)
     prompt_sha256 = _sha256_text(prompt_text)
     if args.mode == "prompt-only":
         fingerprints["prompt_sha256"] = prompt_sha256
@@ -839,10 +868,11 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+        expected_fp = {}
         if prompt_fp_file.is_file():
             try:
                 expected_fp = json.loads(prompt_fp_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeError, json.JSONDecodeError):
                 expected_fp = None
             if not isinstance(expected_fp, dict):
                 print("ERROR: INGEST_INPUT_DRIFT — prompt-fingerprints.json is unreadable.", file=sys.stderr)
@@ -852,18 +882,25 @@ def main() -> int:
                 expected_fp.get("draft_sha256") != fingerprints.get("draft_sha256")
                 or (expected_fp.get("svg_hashes") or {}) != (fingerprints.get("svg_hashes") or {})
                 or expected_fp.get(manifest_key) != fingerprints.get(manifest_key)
-                or expected_fp.get("scoring_policy_sha256", scoring_policy_sha256(state)) != scoring_policy_sha256(state)
-                or ("prompt_sha256" in expected_fp and (
-                    expected_fp["prompt_sha256"] != prompt_sha256 or not prompt_file.is_file()
-                    or _sha256_text(prompt_file.read_text(encoding="utf-8")) != prompt_sha256
-                ))
+                or ("reviewed_context" in expected_fp and expected_fp["reviewed_context"] != fingerprints["reviewed_context"])
+                or ("scoring_policy_sha256" in expected_fp and not scoring_policy_matches(state, expected_fp["scoring_policy_sha256"]))
+                or ("prompt_sha256" in expected_fp and not _same_review_prompt(prompt_file, expected_fp["prompt_sha256"], prompt_text))
             ):
                 print(
-                    "ERROR: INGEST_INPUT_DRIFT — prompt, policy, draft, SVG, or manifest changed after blind-prompt.md was generated. "
+                    "ERROR: INGEST_INPUT_DRIFT — prompt, policy, title, fact sheet, draft, SVG, or manifest changed after blind-prompt.md was generated. "
                     "Re-run --mode prompt-only before ingesting reviewer reports.",
                     file=sys.stderr,
                 )
                 return 2
+        # Preserve the authenticated digest of the version sent, including its original date.
+        prompt_sha256 = expected_fp.get("prompt_sha256", "")
+        if not prompt_sha256 and not expected_fp.get("reviewed_context"):
+            # A legacy import preserves the report without attributing it to today's title or facts.
+            fingerprints.pop("reviewed_context", None)
+            report["warnings"].append(
+                "STALE_REVIEW_CONTEXT: no evidence of the reviewed title and fact-sheet.md. "
+                "Re-run blind review before delivery."
+            )
         history = _round_history(article_dir, args.lang)
         prior_attempts, prior_complete = review_round_sets(history)
         # Only an unfinished report on identical inputs can be carried into another attempt.
@@ -872,11 +909,10 @@ def main() -> int:
                     for digest in _recorded_reports(article_dir, row)}
         for row in history:
             if (row.get("prompt_sha256") != prompt_sha256 or row.get("author_model") != args.author_model
-                    or row.get("scoring_policy_sha256") != scoring_policy_sha256(state)
+                    or not scoring_policy_matches(state, row.get("scoring_policy_sha256"))
                     or any(row.get(k) != v for k, v in _review_inputs(fingerprints).items())
                     or (row.get("panel_complete") and row["round"] != args.round)):
                 consumed.update(_recorded_reports(article_dir, row))
-        prompt_sha256 = _sha256_text(prompt_file.read_text(encoding="utf-8")) if prompt_file.is_file() else ""
         results = []
         for rep_str in args.report:
             rp = Path(rep_str).expanduser().resolve()
@@ -949,8 +985,8 @@ def main() -> int:
         round_num=args.round,
         lang=args.lang,
         author_model=args.author_model,
-        prompt_sha256=prompt_sha256,
-        scoring_policy_sha256=scoring_policy_sha256(state),
+        prompt_text=prompt_text,
+        state=state,
         fingerprints=fingerprints,
     )
     prompt_file.write_text(prompt_text, encoding="utf-8")
