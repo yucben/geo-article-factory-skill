@@ -25,6 +25,7 @@ import sys
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import sha256_file  # noqa: E402
 from init_article import validate_date, validate_slug  # noqa: E402
 from profile_loader import load_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
@@ -32,6 +33,41 @@ from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 configure_utf8_stdio()
 
 BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+INITIAL_ARTICLE_FILES = ("state.json", "brief.md", "fact-sheet.md", "assets/manifest.json")
+
+
+def _initial_files(article_dir: Path) -> dict[str, str | None]:
+    """Track the files init_article.py would replace during a weekly rebuild."""
+    return {name: sha256_file(article_dir / name) for name in INITIAL_ARTICLE_FILES}
+
+
+def _check_weekly_rebuild(cluster_path: Path, article_root: Path, slugs: set[str]) -> None:
+    """Check the whole batch before any article is reinitialized, including removed siblings."""
+    baseline = {}
+    if cluster_path.exists():
+        old = json.loads(cluster_path.read_text(encoding="utf-8"))
+        baseline = old.get("initial_files") if isinstance(old, dict) else None
+        if not isinstance(baseline, dict) or not baseline:
+            raise ValueError(f"No initial file hashes in {cluster_path.name} for {', '.join(sorted(slugs))}.")
+
+    conflicts = []
+    for slug in sorted(slugs | {validate_slug(key) for key in baseline}):
+        article_dir = article_root / slug
+        if not article_dir.exists():
+            continue
+        expected = baseline.get(slug)
+        if not isinstance(expected, dict):
+            conflicts.append(f"{slug} (no initial file hashes)")
+            continue
+        changed = [
+            name for name, digest in _initial_files(article_dir).items()
+            if not digest or digest != expected.get(name)
+        ]
+        changed.extend(sorted(p.name for p in article_dir.glob("draft.*.md")))
+        if changed:
+            conflicts.append(f"{slug} ({', '.join(changed)})")
+    if conflicts:
+        raise ValueError("Edited or unverified articles: " + ", ".join(conflicts) + ".")
 
 
 def _build_article_urls(slug: str, langs: list[str], templates: dict[str, str]) -> dict[str, str]:
@@ -80,7 +116,7 @@ def main() -> int:
     parser.add_argument("--batch-id", default="", help="Override batch ID (default: batch-YYYYMMDD-HHMMSS)")
     parser.add_argument("--link-mode", default="auto", choices=["auto", "same_day_mesh", "staggered_dag"])
     parser.add_argument("--strict-siblings", action="store_true", help="Require every eligible sibling URL in pre_review_lint")
-    parser.add_argument("--force", action="store_true", help="Pass --force to init_article.py")
+    parser.add_argument("--force", action="store_true", help="Reinitialize existing articles. Weekly batches require unchanged files and no drafts.")
     parser.add_argument("--weekly-cluster", action="store_true", help="Require exactly five same-day articles with one pillar and four children")
     parser.add_argument("--cluster-link-strategy", choices=["selective_sibling", "dense_mesh", "hub_and_spoke"], default="", help="Link contract for a weekly cluster")
     args = parser.parse_args()
@@ -271,6 +307,16 @@ def main() -> int:
     if cluster_path.exists() and not args.force:
         print(f"ERROR: Batch '{batch_id}' already exists. Pass --force to replace its cluster contract.", file=sys.stderr)
         return 1
+    if weekly_cluster and args.force:
+        try:
+            _check_weekly_rebuild(cluster_path, article_root, seen_slugs)
+        except (OSError, ValueError) as exc:
+            print(
+                f"ERROR: Weekly rebuild stopped before writing articles. {exc}\n"
+                "Review the existing files or export a separate plan without --init-batch.",
+                file=sys.stderr,
+            )
+            return 1
 
     # Compute per-article allowed, recommended & forbidden sibling URLs
     allowed_by_slug: dict[str, dict[str, list[str]]] = {}
@@ -420,6 +466,8 @@ def main() -> int:
                     f"- **Link Strategy**: `{cluster_strategy}`\n"
                 )
                 brief_path.write_text(brief.rstrip() + "\n", encoding="utf-8")
+            # Snapshot each article after adding its batch metadata, links and brief.
+            cluster_data.setdefault("initial_files", {})[rec["slug"]] = _initial_files(art_dir)
         initialized.append({
             "slug": rec["slug"],
             "date": rec["date"],
@@ -428,6 +476,8 @@ def main() -> int:
             "eligible_sibling_count": sum(len(v) for v in recommended_by_slug[rec["slug"]].values()),
         })
 
+    if weekly_cluster:
+        staged_cluster_path.write_text(json.dumps(cluster_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     staged_cluster_path.replace(cluster_path)
 
     print(json.dumps({

@@ -2,6 +2,7 @@
 """End-to-end tests for skills/geo-topic-planner and its handoff to geo-article-factory."""
 from __future__ import annotations
 
+import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -239,6 +240,111 @@ class GeoTopicPlannerTests(unittest.TestCase):
             # Inquiry logs have highest source_weight (1.0)
             self.assertEqual(seeds_data["seeds"][0]["source"], "inquiry_log")
 
+    def test_query_headers_and_unknown_table_preserve_seed_bank(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            profile = _setup_mock_workspace(ws)
+            source = ws / "queries.csv"
+            args = ["--workspace", str(ws), "--site", "demo-oem", "--gsc-csv", str(source),
+                    "--seed", "冷泡茶最低订多少袋？"]
+            rows = "\n冷泡茶最低订多少袋？,3,40\n绿茶入库怎么存放？,2,10\n纸箱唛头应该写什么？,1,20\n"
+            for header in (
+                "Top queries,Clicks,Impressions", "热门查询,Clicks,Impressions", "热门查询,点击次数,展示次数",
+                "Keyword,Clicks,Search Volume (US)", "Top queries,Clicks,Impressions (last 28 days)",
+                " SEARCH_Query ,Keyword Difficulty,Search Volume (US) (monthly)",
+                "Search-Term,Search Volume Change (US),Impressions (last 28 days)",
+                "热门查询,点击次数,展示次数（近28天）", "Keyword,Search Volume (US),Impressions",
+            ):
+                with self.subTest(header=header):
+                    source.write_text(header + rows, encoding="utf-8-sig")
+                    proc = _run_script("collect_seeds.py", args, cwd=ws)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    seeds = json.loads(Path(json.loads(proc.stdout)["out_json"]).read_text(encoding="utf-8"))["seeds"]
+                    self.assertEqual([(s["text"], s["volume"]) for s in seeds],
+                                     [("冷泡茶最低订多少袋？", 40), ("纸箱唛头应该写什么？", 20), ("绿茶入库怎么存放？", 10)])
+
+            bank = profile / "topic-bank"
+            previous = {p: p.read_bytes() for p in bank.glob("seeds-latest.*")}
+            for header in ("客户原话,点击次数,展示次数", "Notes,Keyword Difficulty,Impressions",
+                           "备注,关键词难度,展示次数", "Notes,Keyword (Difficulty),Impressions (last 28 days)"):
+                with self.subTest(header=header):
+                    source.write_text(header + rows, encoding="utf-8-sig")
+                    invalid = _run_script("collect_seeds.py", args, cwd=ws)
+                    self.assertNotEqual(invalid.returncode, 0)
+                    self.assertIn(source.name, invalid.stderr)
+                    self.assertIn("Top queries", invalid.stderr)
+                    self.assertEqual({p: p.read_bytes() for p in bank.glob("seeds-latest.*")}, previous)
+
+            # Exact column names must take precedence over similarly named metrics.
+            source.write_text("Keyword Difficulty,Keyword,Search Volume\n71,绿茶储存,0\n", encoding="utf-8")
+            valid = _run_script("collect_seeds.py", args[:-2], cwd=ws)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            with Path(json.loads(valid.stdout)["out_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+                self.assertEqual([(r["text"], r["volume"]) for r in csv.DictReader(stream)], [("绿茶储存", "0")])
+            for header in ("Phrase,Keyword Difficulty,Impressions", "Search Query,Keyword Difficulty,Search Volume (monthly)"):
+                with self.subTest(header=header):
+                    source.write_text(header + "\n冷泡茶怎么保存,58,140\n", encoding="utf-8")
+                    valid = _run_script("collect_seeds.py", args[:-2], cwd=ws)
+                    self.assertEqual(valid.returncode, 0, valid.stderr)
+                    seeds = json.loads(Path(json.loads(valid.stdout)["out_json"]).read_text(encoding="utf-8"))["seeds"]
+                    self.assertEqual([(s["text"], s["volume"]) for s in seeds], [("冷泡茶怎么保存", 140)])
+
+    def test_explicit_monthly_ids_are_validated_before_export_and_initialization(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            profile = _setup_mock_workspace(ws)
+            titles = [{"id": f"T00{i}", "slug": f"tea-guide-{i}", "title": title, "kb_files": ["factory-kb.md"]}
+                      for i, title in enumerate(("冷泡茶起订量", "绿茶仓库温度", "外箱标签核对"), 1)]
+            source = ws / "approved.json"
+            source.write_text(json.dumps(titles), encoding="utf-8")
+            args = ["--workspace", str(ws), "--site", "demo-oem", "--input", str(source), "--count", "3",
+                    "--start-date", "2027-01-08", "--cadence", "weekdays", "--require-kb", "--init-batch", "--ids"]
+            for ids, culprit in (("T001,T002,T001", "T001"), ("T001,T002,T030", "T030"),
+                                 ("T001,,T003", "--ids"), ("", "--ids")):
+                with self.subTest(ids=ids):
+                    proc = _run_script("export_batch_plan.py", [*args, ids], cwd=ws)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn(culprit, proc.stderr)
+                    self.assertFalse((profile / "topic-bank" / "plans").exists())
+                    self.assertFalse((profile / "batches").exists())
+                    self.assertFalse((ws / "articles").exists())
+            source.write_text(json.dumps([*titles, dict(titles[0], title="同一个 ID 的另一篇文章")]), encoding="utf-8")
+            ambiguous = _run_script("export_batch_plan.py", [*args, "T001,T002,T003"], cwd=ws)
+            self.assertEqual(ambiguous.returncode, 2, ambiguous.stderr)
+            self.assertIn("T001", ambiguous.stderr)
+            self.assertFalse((ws / "articles").exists())
+            source.write_text(json.dumps(titles), encoding="utf-8")
+            proc = _run_script("export_batch_plan.py", [*args, "T003,T001,T002"], cwd=ws)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            plan = json.loads(Path(json.loads(proc.stdout)["out_json"]).read_text(encoding="utf-8"))
+            self.assertEqual([a["source_id"] for a in plan["articles"]], ["T003", "T001", "T002"])
+            self.assertEqual([a["date"] for a in plan["articles"]], ["2027-01-08", "2027-01-11", "2027-01-12"])
+            for article in plan["articles"]:
+                state = json.loads((ws / "articles" / article["slug"] / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["titles"]["zh"], article["title"])
+                self.assertEqual(state["publish_date"], article["date"])
+
+    def test_explicit_ids_exceeding_count_are_reported_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            _setup_mock_workspace(ws)
+            source = ws / "approved.json"
+            titles = [{"id": f"T00{i}", "slug": f"tea-guide-{i}", "title": title}
+                      for i, title in enumerate(("冷泡茶起订量", "绿茶仓库温度", "外箱标签核对"), 1)]
+            source.write_text(json.dumps(titles), encoding="utf-8")
+            args = ["--workspace", str(ws), "--site", "demo-oem", "--input", str(source),
+                    "--ids", "T003,T001,T002", "--start-date", "2027-01-08", "--count", "2", "--init-batch"]
+            proc = _run_script("export_batch_plan.py", args, cwd=ws)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads(proc.stdout)
+            plan = json.loads(Path(result["out_json"]).read_text(encoding="utf-8"))
+            self.assertEqual([a["source_id"] for a in plan["articles"]], ["T003", "T001"])
+            self.assertEqual((result["scheduled_count"], result["skipped_count"]), (2, 1))
+            self.assertEqual(result["skipped"], [{"id": "T002", "reason": "count_limit"}])
+            self.assertEqual(plan["skipped"], result["skipped"])
+            self.assertIn("T002", Path(result["out_md"]).read_text(encoding="utf-8"))
+            self.assertEqual({p.name for p in (ws / "articles").iterdir()}, {"tea-guide-1", "tea-guide-3"})
+
     def test_full_funnel_prompt_ingest_bank_probes_and_init_batch_handoff(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
@@ -475,6 +581,56 @@ class GeoTopicPlannerTests(unittest.TestCase):
                 cwd=ws,
             )
             self.assertEqual(forced.returncode, 0, forced.stderr)
+
+    def test_weekly_force_checks_all_articles_before_reinitializing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            _setup_mock_workspace(ws)
+            titles = [
+                {"id": f"T00{i}", "slug": f"weekly-guide-{i}", "title": f"洗护产品选购指南 {i}",
+                 "cluster_role": "pillar" if i == 1 else "child", "main_question": f"采购问题 {i}？",
+                 "ai_citation_angle": "打样用时", "conversion_intent": "申请打样", "kb_evidence": "打样周期",
+                 "kb_files": ["factory-kb.md"], "exclusion_boundary": "不涉及报价"}
+                for i in range(1, 6)
+            ]
+            source = ws / "approved.json"
+            source.write_text(json.dumps(titles), encoding="utf-8")
+            args = ["--workspace", str(ws), "--site", "demo-oem", "--input", str(source), "--weekly-cluster",
+                    "--count", "5", "--start-date", "2027-01-11", "--cadence", "same-day", "--init-batch"]
+            first = _run_script("export_batch_plan.py", args, cwd=ws)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            contract = Path(json.loads(first.stdout)["init_batch_result"]["cluster_links_path"])
+            last = ws / "articles" / "weekly-guide-5"
+
+            def snapshot() -> dict[Path, bytes]:
+                return {p: p.read_bytes() for p in ws.rglob("*") if p.is_file()}
+
+            # One edited child must protect the entire batch, including the first four articles.
+            for name in ("fact-sheet.md", "assets/manifest.json", "brief.md", "state.json", "draft.zh.md", "legacy"):
+                with self.subTest(change=name):
+                    path = contract if name == "legacy" else last / name
+                    original = path.read_bytes() if path.exists() else None
+                    if name == "legacy":
+                        old = json.loads(contract.read_text(encoding="utf-8"))
+                        old.pop("initial_files", None)
+                        contract.write_text(json.dumps(old), encoding="utf-8")
+                    elif name == "assets/manifest.json":
+                        path.write_text('{"images":[{"id":"cover","file":"hero.webp"}]}', encoding="utf-8")
+                    elif name == "state.json":
+                        state = json.loads(path.read_text(encoding="utf-8"))
+                        state["phase"] = "completed"
+                        path.write_text(json.dumps(state), encoding="utf-8")
+                    else:
+                        path.write_text("编辑补充的核实记录", encoding="utf-8")
+                    before = snapshot()
+                    retry = _run_script("export_batch_plan.py", [*args, "--allow-refresh", "--force"], cwd=ws)
+                    self.assertNotEqual(retry.returncode, 0)
+                    self.assertIn(last.name, retry.stderr)
+                    self.assertEqual(snapshot(), before)
+                    if original is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(original)
 
     def test_init_batch_failure_keeps_existing_plan_and_removes_staged_exports(self) -> None:
         with tempfile.TemporaryDirectory() as td:
