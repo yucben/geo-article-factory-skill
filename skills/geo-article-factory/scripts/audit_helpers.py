@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -268,12 +269,37 @@ def _resolve_profile_url(raw_entry: str, site_url: str, *, keep_fragment: bool =
     return entry
 
 
+def article_link_base(profile: dict, slug: str, lang: str, expected_url: str = "") -> str:
+    template = (profile.get("article_url_template") or {}).get(lang, "")
+    return expected_url or template.replace("{slug}", slug) or profile.get("site_url") or ""
+
+
+def resolve_article_href(href: str, site_url: str) -> str:
+    """Resolve an actual article anchor identically in Markdown preflight and HTML acceptance."""
+    href = (href or "").strip()
+    if not href or href.startswith("#"):
+        return ""
+    if not re.match(r"^https?://", href, re.I):
+        if not site_url:
+            return ""
+        href = urljoin(site_url, href)
+    return href.split("#", 1)[0] if re.match(r"^https?://", href, re.I) else ""
+
+
+def markdown_article_links(draft: str, site_url: str) -> list[str]:
+    """Count rendered links only. MarkdownIt has linkify disabled in publication builds."""
+    hrefs = inspect_markdown(draft)["hrefs"]
+    return [link for href in hrefs if (link := resolve_article_href(href, site_url))]
+
+
 def audit_links(
     urls: list[str],
     profile: dict,
     extra_allowed_links: set[str] | None = None,
     allow_any_links: bool = False,
     allow_unverified_first_party: bool = False,
+    *,
+    rendered_links: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Validate URLs against deprecated/redirect maps, first-party allowlist, external allowlist, and hub-link rules.
 
@@ -338,7 +364,18 @@ def audit_links(
     allowed_keys = {normalize_url_key(u) for u in allowed_raw if normalize_url_key(u)}
     first_party_allowed = {u for u in allowed_raw if is_first_party_url(u, site_url)}
 
-    verified_used = [u for u in urls if normalize_url_key(u) in allowed_keys]
+    # Raw URLs still undergo the ordinary safety checks, but text, code examples and
+    # unused reference definitions cannot satisfy a site's minimum internal link.
+    candidates = urls if rendered_links is None else rendered_links
+    verified_used = [u for u in candidates if normalize_url_key(u) in allowed_keys]
+    if rendered_links is not None and not allow_external and allowed_raw:
+        internal = [u for u in verified_used if not site_url or is_first_party_url(u, site_url)]
+        if not internal:
+            errors.append("MISSING_VERIFIED_LINK: No verified internal links found in article. "
+                          "Add a Markdown link to a verified site or cluster page in the body or CTA.")
+        elif len(allowed_raw) >= 3 and len(internal) < 3:
+            warnings.append(f"Only {len(internal)} verified internal link(s) used; recommend weaving "
+                            "3-6 contextual internal links into body arguments for richer evidence.")
 
     if allowed_keys:
         if not allow_external:
@@ -481,7 +518,29 @@ def inspect_markdown(text: str) -> dict:
     return json.loads(proc.stdout)
 
 
-def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str, *, manifest: dict | None = None) -> list[dict]:
+def review_title(state: dict, lang: str, draft_text: str) -> str:
+    """Use the localized title that will appear in the article and publish manifest."""
+    titles = state.get("titles") or {}
+    explicit = str(titles.get(lang) or "").strip()
+    if explicit:
+        return explicit
+    if lang == "en":
+        return str(inspect_markdown(draft_text).get("leadingTitle") or "").strip()
+    return str(titles.get("zh") or titles.get("en") or state.get("slug") or "").strip()
+
+
+def reviewed_context(title: str, facts: str | None) -> dict:
+    """Keep the title and exact UTF-8 text shown to reviewers, independent of the release date."""
+    return {
+        "title": title,
+        "fact_sheet_sha256": hashlib.sha256(facts.encode("utf-8")).hexdigest() if facts is not None else None,
+    }
+
+
+def resolve_referenced_assets(
+    article_dir: Path, lang: str, draft_text: str, *, manifest: dict | None = None,
+    include_manifest_svgs: bool = True,
+) -> list[dict]:
     """Return ordered list of visual slots referenced by draft.<lang>.md, resolved for lang."""
     if manifest is None:
         manifest = load_manifest(article_dir)
@@ -511,7 +570,9 @@ def resolve_referenced_assets(article_dir: Path, lang: str, draft_text: str, *, 
         })
         seen_paths.add(str(full_path.resolve()) if full_path.exists() else rel_path)
 
-    # Also include any lang-matched SVG in manifest even if not yet embedded via markdown
+    # The review may inspect planned diagrams. Only Markdown slots enter compiled HTML.
+    if not include_manifest_svgs:
+        return slots
     for item in manifest.get("images") or []:
         if not isinstance(item, dict):
             continue
@@ -585,10 +646,30 @@ def review_round_sets(history: list[dict]) -> tuple[set[int], set[int]]:
     return set(latest), complete
 
 
-def scoring_policy_sha256(state: dict) -> str:
+def _policy_digests(state: dict):
+    """Yield the canonical digest first, then equivalent pre-upgrade JSON number spellings."""
     policy = state.get("scoring_policy") or {}
-    canonical = json.dumps(policy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    forms = {}
+    # Profiles initialize scores as floats and max_rounds as an integer. JSON tools can
+    # rewrite 85.0 as 85 (or vice versa). Keep booleans, fractions and other fields exact.
+    if isinstance(policy, dict):
+        for key in ("target_score", "fallback_score_after_round_3", "factual_fidelity_floor", "max_rounds"):
+            value = policy.get(key)
+            if type(value) in (int, float) and 0 <= value <= 2**53 - 1 and value == int(value):
+                forms[key] = (int(value), float(value)) if key == "max_rounds" else (float(value), int(value))
+    # At most 16 representations, checked lazily only for records with a different digest.
+    for values in product(*forms.values()):
+        variant = {**policy, **dict(zip(forms, values))} if forms else policy
+        canonical = json.dumps(variant, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        yield hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def scoring_policy_sha256(state: dict) -> str:
+    return next(_policy_digests(state))
+
+
+def scoring_policy_matches(state: dict, recorded: str) -> bool:
+    return recorded in _policy_digests(state)
 
 
 def _compute_media_hashes(article_dir: Path, slots: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
@@ -624,7 +705,9 @@ def _effective_review_manifest_sha256(slots: list[dict]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def compute_review_fingerprints(article_dir: Path, lang: str, draft_path: Path) -> dict:
+def compute_review_fingerprints(
+    article_dir: Path, lang: str, draft_path: Path, *, include_manifest_svgs: bool = True,
+) -> dict:
     """Compute SHA-256 fingerprints of draft.<lang>.md, referenced assets, and manifest.json.
 
     ``manifest_sha256`` remains the raw manifest.json hash for legacy review gates.
@@ -633,7 +716,7 @@ def compute_review_fingerprints(article_dir: Path, lang: str, draft_path: Path) 
     """
     draft_sha = sha256_file(draft_path)
     draft_text = draft_path.read_text(encoding="utf-8", errors="replace") if draft_path.is_file() else ""
-    slots = resolve_referenced_assets(article_dir, lang, draft_text)
+    slots = resolve_referenced_assets(article_dir, lang, draft_text, include_manifest_svgs=include_manifest_svgs)
     svg_hashes, raster_hashes = _compute_media_hashes(article_dir, slots)
     manifest_sha = sha256_file(article_dir / "assets" / "manifest.json")
     return {

@@ -20,10 +20,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import unquote
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
+from audit_helpers import inspect_markdown  # noqa: E402
 from init_profile import THEME_PRESETS, theme_preset  # noqa: E402
 from profile_loader import LAYOUTS, load_profile, resolve_site_local_hooks, validate_profile  # noqa: E402
 from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
@@ -31,7 +31,6 @@ from runtime_env import configure_utf8_stdio, run_utf8  # noqa: E402
 configure_utf8_stdio()
 from verify_html import audit_file  # noqa: E402
 
-MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"([^"]*)")?\)')
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -54,49 +53,59 @@ def resolve_publish_date(raw: str) -> str:
     return val
 
 
-def stage_images_and_rewrite_md(
+def publish_verified_html(built_html: Path, out_path: Path) -> None:
+    """Keep the previous file intact even if staging the new copy fails."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # The build and destination can be on different volumes. Replace from the destination volume.
+    with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=".geo-direct-") as tmp:
+        candidate = Path(tmp) / "verified.html"
+        shutil.copy2(built_html, candidate)
+        candidate.replace(out_path)
+
+
+def stage_images(
     md_text: str,
     md_dir: Path,
     images_dir: Path | None,
     stage_assets_dir: Path,
-) -> tuple[str, list[str]]:
-    """Resolve relative markdown image paths (including CJK/spaces) and stage them into temp assets/."""
+    out_path: Path,
+) -> dict[str, str]:
+    """Map only rendered image sources to staged files, leaving code and reference definitions intact."""
+    if "![" not in md_text:
+        return {}
+    parsed = inspect_markdown(md_text)
+    if parsed["misplacedImages"]:
+        raise ValueError(
+            "Put each image in its own body paragraph between blank lines, outside CTA and SUMMARY blocks."
+        )
+    staged: dict[str, str] = {}
     missing: list[str] = []
-    counter = 0
-
-    def _replace(match: re.Match[str]) -> str:
-        nonlocal counter
-        alt = match.group(1)
-        raw_src = (match.group(2) or match.group(3) or "").strip()
-        cap = match.group(4)
-        if re.match(r"^(?:https?:|data:)", raw_src, re.I):
-            return match.group(0)
-
-        decoded_src = unquote(raw_src)
+    for slot in parsed["images"]:
+        src = slot["src"]
+        if src in staged:
+            continue
+        if re.match(r"^(?:https?:|data:|//)", src, re.I):
+            raise ValueError("Use local image files for offline conversion.")
+        # MarkdownIt has already decoded the path. Retain the literal filename fallback.
         candidates: list[Path] = []
-        for cand_str in dict.fromkeys([decoded_src, raw_src]):
-            raw_p = Path(cand_str)
-            if raw_p.is_absolute():
-                candidates.append(raw_p)
-            else:
-                candidates.append((md_dir / cand_str).resolve())
-                if images_dir is not None:
-                    candidates.append((images_dir / cand_str).resolve())
-                    candidates.append((images_dir / raw_p.name).resolve())
-
+        for name in dict.fromkeys([src, slot.get("rawSrc", src)]):
+            path = Path(name)
+            candidates.append(md_dir / path)
+            if images_dir is not None and not path.is_absolute():
+                candidates.extend([images_dir / path, images_dir / path.name])
         resolved = next((p for p in candidates if p.is_file()), None)
         if resolved is None:
-            missing.append(raw_src)
-            return match.group(0)
-        counter += 1
+            missing.append(src)
+            continue
+        if out_path.exists() and out_path.samefile(resolved):
+            raise ValueError(f"--out points to a source image: {resolved}. Choose a different HTML path.")
         ext = resolved.suffix.lower() or ".png"
-        staged_name = f"img-{counter:02d}{ext}"
+        staged_name = f"img-{len(staged) + 1:02d}{ext}"
         shutil.copy2(resolved, stage_assets_dir / staged_name)
-        cap_part = f' "{cap}"' if cap else ""
-        return f"![{alt}](assets/{staged_name}{cap_part})"
-
-    rewritten = MD_IMAGE_RE.sub(_replace, md_text)
-    return rewritten, missing
+        staged[src] = f"assets/{staged_name}"
+    if missing:
+        raise ValueError(f"Referenced image file(s) not found: {missing}")
+    return staged
 
 
 def main() -> int:
@@ -136,6 +145,12 @@ def main() -> int:
     title = args.title.strip() or extract_title(md_text, md_path.stem)
     pub_date = resolve_publish_date(args.date)
     out_path = Path(args.out).expanduser().resolve() if args.out.strip() else md_path.with_suffix(".html")
+    if out_path == md_path or (out_path.exists() and out_path.samefile(md_path)):
+        print("ERROR: --out points to the original Markdown file. Choose a different HTML path.", file=sys.stderr)
+        return 2
+    if out_path.exists() and not out_path.is_file():
+        print(f"ERROR: --out must name an HTML file: {out_path}", file=sys.stderr)
+        return 2
 
     ws = Path(args.workspace).expanduser().resolve()
     py_dir_str = args.cms_python_dir.strip()
@@ -152,9 +167,10 @@ def main() -> int:
         stage_assets_dir = art_dir / "assets"
         stage_assets_dir.mkdir(parents=True, exist_ok=True)
 
-        rewritten_md, missing_imgs = stage_images_and_rewrite_md(md_text, md_path.parent, images_dir, stage_assets_dir)
-        if missing_imgs:
-            print(f"ERROR: Referenced image file(s) not found: {missing_imgs}", file=sys.stderr)
+        try:
+            staged = stage_images(md_text, md_path.parent, images_dir, stage_assets_dir, out_path)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 2
 
         if args.site.strip() or args.profile_path.strip():
@@ -172,7 +188,6 @@ def main() -> int:
             allow_any_links = bool(args.allow_any_links or profile.get("allow_any_links"))
         else:
             preset = theme_preset(args.theme, args.layout)
-            has_images = bool(MD_IMAGE_RE.search(rewritten_md))
             profile = validate_profile({
                 "id": "direct-html",
                 "name": args.author.strip() or "Editorial",
@@ -185,12 +200,12 @@ def main() -> int:
                     **preset,
                 },
                 "cms_constraints": {
-                    "require_cover_image": has_images,
+                    "require_cover_image": bool(staged),
                 },
             })
             allow_any_links = True
 
-        (art_dir / f"draft.{lang}.md").write_text(rewritten_md, encoding="utf-8")
+        (art_dir / f"draft.{lang}.md").write_text(md_text, encoding="utf-8")
 
         ephemeral_profile = tdir / "profile.json"
         ephemeral_profile.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -199,6 +214,7 @@ def main() -> int:
         kicker_val = args.kicker.strip() or (profile.get("default_kickers") or {}).get(lang, "")
         state = {
             "slug": "direct",
+            "direct_assets": staged,
             "site": profile["id"],
             "profile_id": profile["id"],
             "profile_path": str(ephemeral_profile),
@@ -216,6 +232,7 @@ def main() -> int:
                 str(SCRIPTS_DIR / "build_html.mjs"),
                 "--article-dir", str(art_dir),
                 "--mode", "dist",
+                "--direct-assets",
                 "--lang", lang,
                 "--profile-path", str(ephemeral_profile),
             ],
@@ -225,13 +242,11 @@ def main() -> int:
             return proc.returncode
 
         built_html = art_dir / "dist" / f"direct-{lang}.html"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(built_html, out_path)
 
         py_dir = Path(py_dir_str).expanduser().resolve() if py_dir_str else None
         ts_san = Path(ts_san_str).expanduser().resolve() if ts_san_str else None
         report = audit_file(
-            out_path,
+            built_html,
             profile,
             lang=lang,
             article_dir=None,
@@ -241,6 +256,15 @@ def main() -> int:
             require_review_gate=False,
             skip_review_gate=True,
         )
+        if report["passed"]:
+            try:
+                publish_verified_html(built_html, out_path)
+            except OSError as exc:
+                report["passed"] = False
+                report["errors"].append(f"Cannot write HTML to {out_path}: {exc}")
+        # Keep the public destination fields stable. A failed report describes the rejected candidate.
+        report["file"] = str(out_path)
+        report["output_written"] = report["passed"]
 
     result = {
         "status": "ok" if report["passed"] else "failed",

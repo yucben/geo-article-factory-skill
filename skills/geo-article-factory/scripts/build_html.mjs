@@ -49,6 +49,7 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--article-dir') out.articleDir = argv[++i];
+    else if (a === '--direct-assets') out.directAssets = true;
     else if (a === '--mode') out.mode = argv[++i];
     else if (a === '--lang') out.langs = [argv[++i]];
     else if (a === '--profile-path') out.profilePath = argv[++i];
@@ -107,8 +108,13 @@ function formatDate(isoDate, lang) {
   return `${months[parts[1] - 1] || parts[1]} ${parts[2]}, ${parts[0]}`;
 }
 
-function stripLeadingH1(md) {
-  return md.replace(/^\s*#\s+[^\n]+\n+/, '');
+// Only a leading ATX heading is consumed. An H1 inside the article or a code
+// sample must never silently become the title shown to an English reviewer.
+function splitLeadingH1(md, source) {
+  const match = /^\uFEFF?(?:[ \t]*\r?\n)* {0,3}#[ \t]+[^\r\n]*(?:\r?\n|$)/.exec(source);
+  if (!match) return { leadingTitle: '', body: source };
+  const heading = md.parse(match[0].replace(/^\uFEFF/, ''), {});
+  return { leadingTitle: extractInlineVisibleText(heading[1]), body: source.slice(match[0].length) };
 }
 
 const NAMED_HTML_ENTITIES = {
@@ -531,7 +537,7 @@ function extractImageSlots(tokens) {
       const alt = imgTok.content || '';
       const caption = imgTok.attrGet('title') || '';
       const slotIndex = imageSlots.length;
-      const slot = { src, alt, caption, slotIndex };
+      const slot = { src, rawSrc, alt, caption, slotIndex };
       imageSlots.push(slot);
       tokens[i].type = 'gf_figure';
       tokens[i].meta = slot;
@@ -541,7 +547,7 @@ function extractImageSlots(tokens) {
   return imageSlots;
 }
 
-async function compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode, tier, outDir }) {
+async function compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, directAssets, lang, mode, tier, outDir }) {
   const wrapClass = profile.theme.container_class;
   const draftPath = path.join(articleDir, `draft.${lang}.md`);
   if (!fs.existsSync(draftPath)) {
@@ -552,9 +558,12 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   const manifestFile = path.join(articleDir, 'assets', 'manifest.json');
   const svgHashesSnapshot = {};
   const rasterHashesSnapshot = {};
-  const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(stripLeadingH1(rawMd));
-
   const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
+  const { leadingTitle, body } = splitLeadingH1(md, rawMd);
+  const title = String(state.titles?.[lang] || '').trim() ||
+    (lang === 'en' ? leadingTitle : state.titles?.zh || state.titles?.en || state.slug);
+  if (!title) throw new Error('Missing English title. Set --en-title or start draft.en.md with # Title.');
+  const { bodyMd, summaryMd, heroCtaMd, ctaMd } = extractSpecialBlocks(body);
   const tokens = md.parse(bodyMd, {});
 
   const toc = [];
@@ -599,8 +608,9 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
   const missingFiles = [];
 
   for (const slot of imageSlots) {
-    const entry = findManifestEntry(manifest, slot.src);
-    let relPath = slot.src;
+    const entry = directAssets ? null : findManifestEntry(manifest, slot.src);
+    let relPath = directAssets ? directAssets.get(slot.src) : slot.src;
+    if (directAssets && !relPath) throw new Error(`Unstaged Markdown image: ${slot.src}`);
     if (entry && lang === 'en' && entry.file_en) relPath = `assets/${entry.file_en}`;
     else if (!relPath.startsWith('assets/') && entry?.file) relPath = `assets/${entry.file}`;
     const fullPath = safeResolveAsset(articleDir, relPath);
@@ -652,7 +662,6 @@ async function compileOneLanguage({ articleDir, state, profile, manifest, manife
     }
   }
 
-  const title = state.titles?.[lang] || state.titles?.zh || state.titles?.en || state.slug;
   const explicitMetaDescription = String(state.meta_descriptions?.[lang] || '').trim();
   const metaDescription = extractCleanMetaDescription({
     mdParser: md,
@@ -782,23 +791,25 @@ ${css}
 
 async function main() {
   if (process.argv[2] === '--inspect-markdown') {
-    const raw = stripLeadingH1(fs.readFileSync(0, 'utf8'));
-    const { bodyMd, ...special } = extractSpecialBlocks(raw);
     const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
-    const hrefs = md.parse(raw, {}).flatMap(token => token.children || [])
+    const { leadingTitle, body: raw } = splitLeadingH1(md, fs.readFileSync(0, 'utf8'));
+    const { bodyMd, ...special } = extractSpecialBlocks(raw);
+    // References are local to each independently rendered block.
+    const blocks = [bodyMd, ...Object.values(special)].map(block => md.parse(block, {}));
+    const hrefs = blocks.flat().flatMap(token => token.children || [])
       .filter(token => token.type === 'link_open').map(token => token.attrGet('href'));
-    const body = md.parse(bodyMd, {});
-    const images = extractImageSlots(body);
+    const images = extractImageSlots(blocks[0]);
     // extractImageSlots consumes standalone figures. Remaining images bypass asset compilation.
-    const misplacedImages = [body, ...Object.values(special).map(block => md.parse(block, {}))]
-      .flat().flatMap(token => token.children || [])
+    const misplacedImages = blocks.flat().flatMap(token => token.children || [])
       .filter(token => token.type === 'image').map(token => token.attrGet('src'));
-    console.log(JSON.stringify({ images, misplacedImages, hrefs }));
+    console.log(JSON.stringify({ images, misplacedImages, hrefs, leadingTitle }));
     return;
   }
   const args = parseArgs(process.argv);
   const articleDir = fs.realpathSync(path.resolve(args.articleDir));
   const state = JSON.parse(fs.readFileSync(path.join(articleDir, 'state.json'), 'utf8'));
+  // Only the standalone converter opts into its temporary source-to-file mapping.
+  const directAssets = args.directAssets ? new Map(Object.entries(state.direct_assets)) : null;
   const profile = resolveProfile(state, articleDir, args.profilePath);
   const manifestPath = path.join(articleDir, 'assets', 'manifest.json');
   const manifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
@@ -833,7 +844,7 @@ async function main() {
     let chosen = null;
     let chosenTier = null;
     for (const tier of tiers) {
-      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, lang, mode: args.mode, tier, outDir });
+      const attempt = await compileOneLanguage({ articleDir, state, profile, manifest, manifestShaSnapshot, directAssets, lang, mode: args.mode, tier, outDir });
       chosen = attempt;
       chosenTier = tier.name;
       if (attempt.bytes <= safeBudget || args.mode === 'preview') break;

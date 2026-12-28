@@ -247,7 +247,7 @@ class GeoFactoryPipelineTest(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
             art = Path(json.loads(r_init.stdout)["article_dir"])
-            write_zh_draft_with_cover(art, "评分测试", "正文。")
+            write_zh_draft_with_cover(art, "评分测试", "正文。[产品](https://sumu-living.example/products)")
 
             p = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_panel_review.py"), "--article-dir", str(art), "--lang", "zh", "--round", "1", "--mode", "prompt-only"],

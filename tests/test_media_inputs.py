@@ -95,12 +95,15 @@ class MediaProvenanceTest(unittest.TestCase):
             self.assertEqual(fp2["review_manifest_sha256"], fp1["review_manifest_sha256"])
 
             # New review records prefer review_manifest_sha256 even when raw manifest bytes change.
+            (art / "state.json").write_text(json.dumps({"titles": {"zh": "标题"}}), encoding="utf-8")
+            (art / "fact-sheet.md").write_text("# Facts", encoding="utf-8")
             history_path = art / "reviews" / "score-history.json"
             history_path.parent.mkdir(parents=True)
             new_row = {
                 "lang": "zh",
                 "round": 1,
                 "decision": "pass_target_85",
+                "reviewed_context": ah.reviewed_context("标题", "# Facts"),
                 "draft_sha256": fp2["draft_sha256"],
                 "svg_hashes": fp2["svg_hashes"],
                 "manifest_sha256": fp2["manifest_sha256"],
@@ -126,6 +129,7 @@ class MediaProvenanceTest(unittest.TestCase):
                 "lang": "zh",
                 "round": 1,
                 "decision": "pass_target_85",
+                "reviewed_context": ah.reviewed_context("标题", "# Facts"),
                 "draft_sha256": fp3["draft_sha256"],
                 "svg_hashes": fp3["svg_hashes"],
                 "manifest_sha256": fp3["manifest_sha256"],

@@ -193,7 +193,7 @@ class WorkbenchServerTest(unittest.TestCase):
         return article, f"/api/articles/{article.name}/assets/upload", upload
 
     def test_raster_upload_keeps_reviewed_slots_and_bilingual_drafts(self) -> None:
-        from audit_helpers import compute_review_fingerprints
+        from audit_helpers import compute_review_fingerprints, reviewed_context, review_title
         from verify_html import audit_review_gate
 
         article, url, upload = self._planned_upload()
@@ -202,9 +202,12 @@ class WorkbenchServerTest(unittest.TestCase):
         planned = json.loads(mp.read_bytes())
         history = article / "reviews" / "score-history.json"
         history.parent.mkdir()
+        state = json.loads((article / "state.json").read_bytes())
+        (article / "fact-sheet.md").write_text("# Facts", encoding="utf-8")
         drafts = [article / f"draft.{lang}.md" for lang in ("zh", "en")]
         history.write_text(json.dumps([
             {"lang": lang, "round": 1, "decision": "pass_target_85",
+             "reviewed_context": reviewed_context(review_title(state, lang, draft.read_text(encoding="utf-8")), "# Facts"),
              **compute_review_fingerprints(article, lang, draft)}
             for lang, draft in zip(("zh", "en"), drafts)
         ]), encoding="utf-8")

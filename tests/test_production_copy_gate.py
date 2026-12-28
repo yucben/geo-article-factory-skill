@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "geo-article-factory" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+from audit_helpers import reviewed_context  # noqa: E402
 from copy_check import probe_copy  # noqa: E402
 import verify_html  # noqa: E402
 
@@ -57,10 +58,13 @@ class ProductionCopyGateTest(unittest.TestCase):
     def legacy_pass(self):
         reviews = self.article / "reviews"
         reviews.mkdir(exist_ok=True)
+        state = json.loads(self.state.read_bytes())
+        facts = (self.article / "fact-sheet.md").read_text(encoding="utf-8")
         rows = [{
             "lang": lang, "round": 1, "decision": "pass_target_85", "p0_count": 0,
+            "reviewed_context": reviewed_context(state["titles"][lang], facts),
             "draft_sha256": sha256((self.article / f"draft.{lang}.md").read_bytes()).hexdigest(),
-        } for lang in json.loads(self.state.read_bytes())["languages"]]
+        } for lang in state["languages"]]
         (reviews / "score-history.json").write_text(json.dumps(rows), encoding="utf-8")
 
     def test_missing_skill_stops_every_panel_mode_before_creating_round(self):
