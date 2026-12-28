@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { initPublishModule, showExportWarnings } from '../skills/geo-article-factory/scripts/workbench_ui/publish.js';
 import { initPlannerModule } from '../skills/geo-article-factory/scripts/workbench_ui/planner.js';
@@ -29,6 +29,9 @@ function makeFakeElement(id = '') {
     hidden: false,
     disabled: false,
     dataset: {},
+    style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    removeAttribute(key) { delete this[key]; },
     className: '',
     addEventListener(type, fn) {
       const list = listeners.get(type) || [];
@@ -36,9 +39,7 @@ function makeFakeElement(id = '') {
       listeners.set(type, list);
     },
     dispatch(type, eventObj = {}) {
-      for (const fn of (listeners.get(type) || [])) {
-        fn(eventObj);
-      }
+      return Promise.all((listeners.get(type) || []).map(fn => fn({ target: this, ...eventObj })));
     },
     querySelectorAll() {
       return [];
@@ -182,4 +183,322 @@ test('workbench UI wires update badge and safely escapes remote version highligh
   assert.match(appSrc, /MAX_UPDATE_RECHECKS/, 'app.js should use bounded retries for background update recheck');
   assert.match(appSrc, /finally\s*\{\s*updateRecheckTimer = null;/, 'app.js must reset updateRecheckTimer in finally');
   assert.match(appSrc, /upd\?\.status === 'ok'/, 'app.js must only claim 已是最新 when status === ok');
+});
+
+function fakeSelectors() {
+  const nodes = new Map();
+  return sel => {
+    if (!nodes.has(sel)) nodes.set(sel, makeFakeElement(sel));
+    return nodes.get(sel);
+  };
+}
+
+test('publication overview discards late responses and clears stale rows on a failed site switch', async () => {
+  const $ = fakeSelectors();
+  const errors = [];
+  const pending = [];
+  const mod = initPublishModule({
+    $, esc, toast: msg => errors.push(msg),
+    api: url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })),
+  });
+  const old = mod.loadOverview({ site: 'old', month: '2026-11' });
+  const newer = mod.loadOverview({ site: 'new' });
+  assert.equal(pending[1].url, '/api/publish/overview?site=new');
+  pending[1].resolve({ articles: [{ slug: 'new-post', site: 'new' }], counts: { drafting: 1 } });
+  await newer;
+  pending[0].resolve({ articles: [{ slug: 'old-post', site: 'old' }] });
+  await old;
+  assert.match($('#publishArticlesBody').innerHTML, /new-post/);
+  assert.doesNotMatch($('#publishArticlesBody').innerHTML, /old-post/);
+  const failed = mod.loadOverview({ site: 'empty' });
+  assert.doesNotMatch($('#publishArticlesBody').innerHTML, /new-post/);
+  pending[2].reject(new Error('offline'));
+  await failed;
+  assert.match($('#publishArticlesBody').innerHTML, /刷新/);
+  assert.equal(errors.length, 1);
+});
+
+async function workbenchFixture(t, editing = false) {
+  // Bind the actual UI listeners to a small in-memory document. No timers, browser, or network.
+  const app = pathToFileURL(path.join(UI_DIR, 'app.js'));
+  app.searchParams.set('test', t.name);
+  const { init } = await import(app.href);
+  const $ = fakeSelectors();
+  const rows = [
+    { slug: 'bag', site: 'paper', revision: 'a', verify_passed: true, latest_scores: { zh: { mean_score: 87.5 } } },
+    { slug: 'box', site: 'tea', revision: 'b', verify_passed: null },
+  ];
+  const draft = makeFakeElement();
+  draft.dataset.step = 'draft';
+  const publish = makeFakeElement();
+  publish.dataset.mode = 'publish';
+  const articles = makeFakeElement();
+  articles.dataset.mode = 'articles';
+  const panels = [$('#panel-draft'), $('#panel-preview')];
+  panels.forEach(p => { p.id = p.id.slice(1); });
+  const caption = makeFakeElement();
+  caption.defaultValue = '';
+  const uploads = [makeFakeElement(), makeFakeElement()];
+  uploads[0].dataset = { slotId: 'cover', lang: 'zh' };
+  uploads[1].disabled = true;
+  const card = { querySelector: sel => sel === '.inp-cap-zh' ? caption : null };
+  Object.defineProperty($('#assetSlotsGrid'), 'innerHTML', {
+    set(html) {
+      caption.value = caption.defaultValue = /inp-cap-zh" value="([^"]*)"/.exec(html)?.[1] || '';
+    },
+  });
+  $('#toastHost').appendChild = el => { $('#toastHost').textContent = el.textContent; };
+  let buttons, tick, hold;
+  const document = Object.assign(makeFakeElement(), {
+    documentElement: {
+      hasAttribute: name => name === 'data-viewing' && !editing,
+      toggleAttribute(name) {
+        assert.equal(name, 'data-viewing');
+        editing = !editing;
+      },
+    },
+    createElement: () => makeFakeElement(),
+    querySelector: $,
+    querySelectorAll(sel) {
+      if (sel === '#assetSlotsGrid input[type="text"]') return [caption];
+      if (sel === '#inpMetaDate, #inpMetaTitle, #draftTextarea') return sel.split(', ').map($);
+      if (sel === 'input[type="file"]') return uploads;
+      if (sel === '.slot-file-input') return [uploads[0]];
+      if (sel === '.slot-card') return [card];
+      if (sel === '.mode-btn') return [publish, articles];
+      if (sel === '.step-tab') return [draft];
+      if (sel === '.step-panel') return panels;
+      if (sel !== '.article-item') return [];
+      buttons = new Map();
+      for (const [, slug] of $('#articleList').innerHTML.matchAll(/data-slug="([^"]+)"/g)) {
+        const b = makeFakeElement();
+        b.dataset.slug = slug;
+        buttons.set(slug, b);
+      }
+      return [...buttons.values()];
+    },
+  });
+  const writes = [];
+  const request = async (url, opts) => {
+    if (url.endsWith('/assets/upload')) {
+      writes.push({ url, body: JSON.parse(opts.body) });
+      const detail = await request(url.split('/assets/upload')[0], {});
+      detail.manifest_sha256 = 'uploaded-image';
+      detail.slots[0].file = 'new.svg';
+      return { file: 'new.svg', bytes: 32, detail };
+    }
+    if (opts.method === 'PUT') {
+      const body = JSON.parse(opts.body);
+      writes.push({ url, body });
+      const row = rows.find(r => url.startsWith('/api/articles/' + r.slug + '/'));
+      if (url.endsWith('/draft')) {
+        row.content = body.content;
+        return { sha256: 'saved-draft' };
+      }
+      if (url.endsWith('/manifest')) {
+        row.caption = body.images[0].caption_zh;
+        row.imageSha = 'saved-image';
+        return { manifest_sha256: 'saved-image' };
+      }
+      if (url.endsWith('/meta')) {
+        row.titles = body.titles;
+        return { state: { site: row.site, languages: ['zh'], titles: row.titles }, state_sha256: 'saved-title' };
+      }
+    }
+    if (url === '/api/articles') return { articles: rows };
+    if (url === '/api/health') return { installation_complete: true, profiles_count: 3 };
+    if (url.startsWith('/api/publish/overview?')) return { articles: rows };
+    const row = rows.find(a => url === '/api/articles/' + a.slug);
+    if (!row) return {};
+    if (hold?.slug === row.slug) await hold.wait;
+    return {
+      slug: row.slug, revision: row.revision,
+      state: { site: row.site, languages: ['zh'], titles: row.titles || {} },
+      drafts: { zh: { title: row.slug, content: row.content || row.slug, exists: true } },
+      manifest_sha256: row.imageSha || 'original-image',
+      slots: [{ id: 'cover', file: 'cover.webp', caption_zh: row.caption || 'original' }],
+      reviews: { status: { zh: { status: row.verify_passed ? 'passed' : 'stale', missing_assets: [] } } },
+      dist: { verify: { completed: row.verify_passed }, ready: { zh: row.verify_passed } },
+    };
+  };
+  const stubs = {
+    document, window: makeFakeElement(),
+    FileReader: class {
+      readAsDataURL() { this.result = 'data:image/svg+xml;base64,PHN2Zy8+'; this.onload(); }
+    },
+    confirm: () => true,
+    setTimeout: () => 1,
+    requestAnimationFrame: callback => callback(),
+    setInterval: callback => { tick = callback; return 1; },
+    fetch: async (url, opts) => {
+      if (!editing) assert.equal(opts.method ?? 'GET', 'GET');
+      const text = JSON.stringify(await request(url, opts));
+      return { ok: true, text: async () => text };
+    },
+  };
+  for (const [key, value] of Object.entries(stubs)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  const click = slug => buttons.get(slug).dispatch('click');
+  const pause = slug => {
+    let release;
+    hold = { slug, wait: new Promise(resolve => { release = resolve; }) };
+    const response = click(slug);
+    return () => { hold = null; release(); return response; };
+  };
+  const filter = async site => {
+    $('#selSiteFilter').value = site;
+    await $('#selSiteFilter').dispatch('change');
+  };
+  await init();
+  return { $, rows, draft, publish, articles, tick, click, pause, filter, caption, writes, uploads };
+}
+
+test('viewing guards keyboard saves and file fields until the user opts into editing', async t => {
+  const { $, draft, caption, writes, uploads } = await workbenchFixture(t);
+  const fields = [$('#draftTextarea'), $('#inpMetaTitle'), $('#inpMetaDate'), caption];
+  const toggle = () => $('#btnToggleViewer').dispatch('click');
+  await draft.dispatch('click');
+  assert.ok(fields.every(field => field.readOnly));
+  assert.ok(uploads.every(input => input.disabled));
+  let prevented = 0;
+  const preventDefault = () => { prevented++; };
+  await document.dispatch('keydown', { key: 's', ctrlKey: true, preventDefault });
+  await document.dispatch('keydown', { key: 's', metaKey: true, preventDefault });
+  await $('#inpMetaTitle').dispatch('keydown', { key: 'Enter', preventDefault });
+  assert.equal(prevented, 3);
+  await toggle();
+  assert.ok(fields.every(field => !field.readOnly));
+  assert.deepEqual(uploads.map(input => input.disabled), [false, true]);
+  caption.value = 'unsaved caption';
+  await toggle();
+  assert.equal(caption.readOnly, false);
+  assert.equal(caption.value, 'unsaved caption');
+  caption.value = caption.defaultValue;
+  await toggle();
+  assert.ok(fields.every(field => field.readOnly));
+  assert.ok(uploads.every(input => input.disabled));
+  assert.deepEqual(writes, []);
+});
+
+test('the active article, its site, preview and score stay consistent across late replies and CLI changes', async t => {
+  const { $, rows, draft, publish, articles, tick, click, pause, filter } = await workbenchFixture(t);
+  assert.equal($('#panel-preview').hidden, false);
+  assert.match($('#previewFrame').src, /bag\/html\?kind=dist/);
+  const late = pause('bag');
+  await click('box');
+  await late();
+  assert.equal($('#draftTextarea').value, 'box');
+  assert.equal($('#inpMetaTitle').placeholder, 'box');
+  assert.equal($('#inpMetaTitle').value, '');
+  assert.equal($('#panel-draft').hidden, false);
+  const lateSite = pause('bag');
+  await filter('empty');
+  await lateSite();
+  assert.equal($('#workspaceView').hidden, true);
+  assert.equal($('#articleQueueCount').textContent, '0');
+  await draft.dispatch('click');
+  await filter('paper');
+  assert.equal($('#draftTextarea').value, 'bag');
+  assert.equal($('#panel-draft').hidden, false, 'explicit tab choices survive site changes');
+  assert.doesNotMatch($('#articleList').innerHTML, /data-slug="box"/);
+  await publish.dispatch('click');
+  assert.match($('#publishArticlesBody').innerHTML, /可导出发布包/);
+  rows[0].revision = 'changed';
+  rows[0].verify_passed = false;
+  rows.push({ slug: 'next', site: 'paper', revision: 'c' });
+  await tick();
+  assert.doesNotMatch($('#publishArticlesBody').innerHTML, /可导出发布包/);
+  await articles.dispatch('click');
+  assert.equal($('#syncBanner').hidden, false);
+  assert.equal($('#previewFrame').src, undefined);
+  assert.match($('#articleList').innerHTML, /上次 87\.5/);
+  assert.equal($('#articleQueueCount').textContent, '2');
+  assert.match($('#envStatusText').textContent, /3 篇/);
+  await $('#btnSyncRefresh').dispatch('click');
+  assert.match($('#articleList').innerHTML, /历史分/);
+  await click('next');
+  assert.match($('#articleList').innerHTML, /上次 87\.5/);
+});
+
+test('confirming discard covers only edits made before the article request', async t => {
+  const { $, pause, click } = await workbenchFixture(t, true);
+  const body = $('#draftTextarea');
+  body.value = 'confirmed discard';
+  await body.dispatch('input');
+  const finish = pause('box');
+  body.value = 'new work';
+  await body.dispatch('input');
+  await finish();
+  assert.equal(body.value, 'new work');
+  assert.match($('#toastHost').textContent, /保留/);
+  await click('box');
+  assert.equal(body.value, 'box', 'an unchanged, confirmed discard still navigates');
+});
+
+test('a photo replacement keeps pending titles and advances the manifest before the next edit', async t => {
+  const { $, caption, uploads, writes } = await workbenchFixture(t, true);
+  const title = $('#inpMetaTitle');
+  title.value = 'working title';
+  uploads[0].files = [{ name: 'new.svg' }];
+  await uploads[0].dispatch('change');
+  assert.equal(writes[0].body.base_sha256, 'original-image');
+  assert.equal(title.value, 'working title');
+  caption.value = 'revised caption';
+  await $('#btnSaveManifest').dispatch('click');
+  assert.equal(writes[1].body.base_sha256, 'uploaded-image');
+  assert.equal(writes[1].body.images[0].file, 'new.svg');
+  assert.equal(title.value, 'working title');
+  await $('#draftTextarea').dispatch('input');
+  await uploads[0].dispatch('change');
+  assert.equal(writes.length, 2, 'an upload can rewrite draft image references and needs a saved draft');
+});
+
+test('saving one section preserves edits and the original conflict token in the others', async t => {
+  const { $, caption, writes, rows } = await workbenchFixture(t, true);
+  const body = $('#draftTextarea');
+  caption.value = 'new caption';
+  body.value = 'new body';
+  await body.dispatch('input');
+  rows[0].imageSha = 'external-change';
+  await $('#btnTopPrimary').dispatch('click');
+  assert.equal(writes[0].body.content, 'new body');
+  assert.equal(caption.value, 'new caption');
+  assert.doesNotMatch($('#draftStatsLabel').textContent, /未保存/);
+  $('#inpMetaTitle').value = 'new title';
+  await $('#btnSaveManifest').dispatch('click');
+  assert.equal(writes[1].body.base_sha256, 'original-image');
+  assert.equal(writes[1].body.images[0].caption_zh, 'new caption');
+  assert.equal($('#inpMetaTitle').value, 'new title');
+  caption.value = 'next caption';
+  await $('#btnSaveMeta').dispatch('click');
+  assert.equal(caption.value, 'next caption');
+  await $('#btnSaveManifest').dispatch('click');
+  assert.equal(writes[3].body.base_sha256, 'saved-image');
+  assert.equal(caption.defaultValue, 'next caption');
+  assert.equal(body.value, 'new body');
+});
+
+test('edits made while a section is saving survive its response', async t => {
+  const { $, caption, writes } = await workbenchFixture(t, true);
+  caption.value = 'sent caption';
+  const saving = $('#btnSaveManifest').dispatch('click');
+  caption.value = 'later caption';
+  await saving;
+  assert.equal(caption.value, 'later caption');
+  assert.equal(caption.defaultValue, 'sent caption');
+  const title = $('#inpMetaTitle');
+  title.value = 'sent title';
+  const savingTitle = $('#btnSaveMeta').dispatch('click');
+  title.value = 'later title';
+  await savingTitle;
+  assert.equal(title.value, 'later title');
+  await $('#btnSaveManifest').dispatch('click');
+  assert.equal(writes[2].body.images[0].caption_zh, 'later caption');
+  assert.equal(writes[2].body.base_sha256, 'saved-image');
+  await $('#btnSaveMeta').dispatch('click');
+  assert.equal(writes[3].body.base_sha256, 'saved-title');
+  assert.equal(writes[3].body.titles.zh, 'later title');
 });

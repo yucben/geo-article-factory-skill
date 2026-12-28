@@ -76,6 +76,8 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_KB_BYTES = 15 * 1024 * 1024
 MAX_JSON_BODY = 35 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
+# Bump when a viewer requires different behavior from a running Python process.
+WORKBENCH_API_VERSION = 2
 
 _ARTICLE_LOCKS_GUARD = threading.Lock()
 _ARTICLE_LOCKS: dict[str, threading.Lock] = {}
@@ -674,7 +676,7 @@ def build_article_summary(
     }
 
 
-def preview_is_current(article_dir: Path, lang: str, manifest: dict | None, state: dict) -> bool:
+def preview_is_current(article_dir: Path, lang: str, manifest: dict | None, state: dict, title: str) -> bool:
     if not (article_dir / "preview" / f"preview-{lang}.html").is_file():
         return False
     try:
@@ -682,11 +684,10 @@ def preview_is_current(article_dir: Path, lang: str, manifest: dict | None, stat
         inputs = output.get("inputs") or {}
         if not inputs:
             return False
-        titles = state.get("titles") or {}
-        if (inputs.get("draft_sha256") != sha256_file(article_dir / f"draft.{lang}.md")
+        if (not title or inputs.get("draft_sha256") != sha256_file(article_dir / f"draft.{lang}.md")
                 or inputs.get("manifest_sha256") != sha256_file(article_dir / "assets/manifest.json")
                 or inputs.get("publish_date") != state.get("publish_date")
-                or inputs.get("title") != (titles.get(lang) or titles.get("zh") or titles.get("en") or state["slug"])
+                or inputs.get("title") != title
                 or inputs.get("explicit_meta_description") != ((state.get("meta_descriptions") or {}).get(lang) or "").strip()):
             return False
         # Only compare files used by this preview, including placeholders filled on disk.
@@ -703,6 +704,8 @@ def preview_is_current(article_dir: Path, lang: str, manifest: dict | None, stat
 
 
 def build_article_detail(article_dir: Path, workspace: Path) -> dict:
+    from audit_helpers import review_title
+
     state_path = article_dir / "state.json"
     state = read_json_if_exists(state_path, None)
     if not isinstance(state, dict):
@@ -718,6 +721,11 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
             "content": dp.read_text(encoding="utf-8") if dp.is_file() else "",
             "sha256": sha256_file(dp) or "",
         }
+        try:
+            drafts[lang]["title"] = review_title(state, lang, drafts[lang]["content"]) if dp.is_file() else ""
+        except (ValueError, OSError, subprocess.SubprocessError):
+            # A broken Markdown installation must not make the draft itself unreadable.
+            drafts[lang]["title"] = ""
 
     fs_path = article_dir / "fact-sheet.md"
     manifest_path = article_dir / "assets" / "manifest.json"
@@ -761,7 +769,7 @@ def build_article_detail(article_dir: Path, workspace: Path) -> dict:
     dist_manifest = read_json_if_exists(article_dir / "dist" / "build-manifest.json", None)
     verify_report = current_verification(article_dir, slug, required, state, wp.copy_probe_for_view(workspace))
 
-    preview_ready = {l: preview_is_current(article_dir, l, preview_manifest, state) for l in langs}
+    preview_ready = {l: preview_is_current(article_dir, l, preview_manifest, state, drafts[l]["title"]) for l in langs}
     dist_ready = {l: (article_dir / "dist" / f"{slug}-{l}.html").is_file() for l in langs}
 
     return {
@@ -958,6 +966,7 @@ def make_handler(
                 if qs.get("quick") == ["1"]:
                     self._send_json({
                         "ok": True,
+                        "api_version": WORKBENCH_API_VERSION,
                         "workspace": str(workspace),
                         "pid": os.getpid(),
                         "instance_id": instance_id,
@@ -970,6 +979,7 @@ def make_handler(
                 update_info = check_for_update(workspace, background=True)
                 self._send_json({
                     "ok": readiness["installation_complete"],
+                    "api_version": WORKBENCH_API_VERSION,
                     "version": update_info["current"],
                     "update": update_info,
                     "workspace": str(workspace),
@@ -1903,6 +1913,7 @@ def _probe_running_workbench(workspace: Path, expected_instance_id: str = "") ->
             return None
         return {
             "pid": data.get("pid") or info.get("pid"),
+            "api_version": data.get("api_version"),
             "instance_id": live_inst or recorded_inst,
             "port": port,
             "url": f"http://127.0.0.1:{port}/",
@@ -1924,7 +1935,7 @@ def ensure_running_workbench(
     ws = workspace.expanduser().resolve()
     with _workspace_startup_lock(ws):
         existing = _probe_running_workbench(ws)
-        if existing:
+        if existing and existing.get("api_version") == WORKBENCH_API_VERSION:
             if open_browser:
                 open_browser_url(existing["url"])
             return {"status": "already_running", **existing}

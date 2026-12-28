@@ -82,6 +82,28 @@ class WorkbenchServerTest(unittest.TestCase):
             except Exception:
                 return code, raw
 
+    def test_workbench_opens_in_viewing_mode(self) -> None:
+        code, page = self._req("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"data-viewing", page)
+        self.assertIn(b'id="btnToggleViewer"', page)
+        code, module = self._req("GET", "/app.js")
+        self.assertEqual(code, 200)
+        self.assertTrue(module)
+
+    def test_upgrade_does_not_open_a_legacy_server_with_new_viewer_files(self) -> None:
+        # The static files can change on disk while an old Python process still
+        # serves the original review and preview contract for this workspace.
+        legacy = {"url": self.base, "port": self.port, "workspace": str(self.ws)}
+        with patch.object(workbench, "_probe_running_workbench", side_effect=[legacy, {"url": "new"}]), \
+                patch.object(workbench.subprocess, "Popen") as launch, \
+                patch.object(workbench, "open_browser_url") as opened:
+            launch.return_value.poll.return_value = None
+            result = workbench.ensure_running_workbench(self.ws, port=0, open_browser=True)
+        self.assertEqual(result["status"], "started")
+        launch.assert_called_once()
+        opened.assert_called_once_with("new")
+
     def test_security_guards(self) -> None:
         # Missing CSRF token -> 403
         code, _ = self._req("POST", "/api/articles", {"site": "example-brand-cn"}, headers={"X-Workbench-Token": ""})

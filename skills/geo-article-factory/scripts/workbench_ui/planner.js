@@ -26,8 +26,13 @@ export function initPlannerModule(ctx) {
 
   async function loadOverview(opts = {}) {
     const site = opts.site || resolveSite();
+    $('#plannerHeadActions').hidden = !site;
+    $('#plannerContent').hidden = !site;
+    $('#plannerEmpty').hidden = Boolean(site);
     if (!site) {
-      $('#plannerContent').innerHTML = `<div class="card"><p class="muted">请先在左侧点击「+ 站点」创建站点 Profile。</p></div>`;
+      ++pState.reqSeq;
+      pState.overview = null;
+      $('#plannerSiteBadge').textContent = '—';
       return;
     }
     const siteChanged = Boolean(pState.site && pState.site !== site);
@@ -143,7 +148,7 @@ export function initPlannerModule(ctx) {
     if (!providers.length) {
       box.innerHTML = `
         <div class="alert-box warn">
-          尚未配置本机评审团（<code>.geo-factory-local.json</code>）。可先使用「仅导出 Prompt」零 API 模式，或在终端运行 <code>configure_judges.py --from-pi-models ~/.pi/agent/models.json --pi-provider magpie</code> 一键接入。
+          尚未配置本机评审团（<code>.geo-factory-local.json</code>）。<span data-edit-only>可先使用「仅导出 Prompt」零 API 模式，或在终端运行 <code>configure_judges.py --from-pi-models ~/.pi/agent/models.json --pi-provider magpie</code> 一键接入。</span>
         </div>`;
       return;
     }
@@ -199,7 +204,7 @@ export function initPlannerModule(ctx) {
     if (!wrap) return;
     const run = ov.active_run;
     if (!run) {
-      wrap.innerHTML = `<p class="muted small" style="margin:8px 0 0">尚未运行评审打分。粘贴候选短问题或标题后点击「开始评审打分」，结果会以非阻塞方式实时回传并落盘。</p>`;
+      wrap.innerHTML = `<p class="muted small" style="margin:8px 0 0">暂无评审记录。<span data-edit-only>粘贴候选短问题或标题后点击「开始评审打分」。</span></p>`;
       return;
     }
 
@@ -234,7 +239,7 @@ export function initPlannerModule(ctx) {
       const rawScore = it.weighted_score ?? it.final_score;
       const score = rawScore != null ? Number(rawScore).toFixed(1) : '—';
       return `<tr>
-        <td><input type="checkbox" class="chk-run-item" data-id="${esc(id)}"${checked}></td>
+        <td data-edit-only><input type="checkbox" class="chk-run-item" data-id="${esc(id)}"${checked}></td>
         <td class="mono-meta">${esc(id)}</td>
         <td>${dim}</td>
         <td>
@@ -268,13 +273,13 @@ export function initPlannerModule(ctx) {
       <div class="table-scroll">
         <table class="data-table">
           <thead>
-            <tr><th style="width:32px"></th><th style="width:76px">ID</th><th style="width:54px">维度</th><th>候选短问题 / 标题</th><th style="width:68px">综合分</th><th style="width:74px">去重态</th></tr>
+            <tr><th data-edit-only style="width:32px"></th><th style="width:76px">ID</th><th style="width:54px">维度</th><th>候选短问题 / 标题</th><th style="width:68px">综合分</th><th style="width:74px">去重态</th></tr>
           </thead>
           <tbody>${rowsHtml || '<tr><td colspan="6" class="muted">无优选结果</td></tr>'}</tbody>
         </table>
       </div>
       ${vetoHtml}
-      <div class="run-action-bar">
+      <div class="run-action-bar" data-edit-only>
         <button type="button" class="btn btn-secondary btn-sm" id="btnPromoteSelected">晋升勾选到核心词库 & 月表</button>
         <div class="inline-export-controls">
           <input type="date" id="inpExportStartDate" value="${new Date().toISOString().slice(0, 10)}" aria-label="排期开始日期">
@@ -325,7 +330,7 @@ export function initPlannerModule(ctx) {
     if (countEl) countEl.textContent = `显示 ${list.length} / ${ov.bank?.total_questions || 0} 条`;
 
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">暂无匹配核心词库条目。可点击右上角「导入词库 (.md/.csv/.json)」一键导入七大维度总表，或先运行评分后晋升。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">暂无匹配的核心词库条目。<span data-edit-only>可导入词库或从评审结果中晋升。</span></td></tr>`;
       return;
     }
 
@@ -346,7 +351,7 @@ export function initPlannerModule(ctx) {
         </td>
         <td class="mono-meta"${highCls}>${qScore != null ? Number(qScore).toFixed(1) : '—'}</td>
         <td><span class="status-text"><span class="status-dot ${covDot}"></span>${covLabel}</span>${slugInfo}</td>
-        <td>
+        <td data-edit-only>
           <div class="row-actions">
             <button type="button" class="btn btn-link btn-xs hover-reveal btn-copy-q-to-score" data-q="${esc(q.question)}" data-dim="${esc(q.dimension || '')}">送去评标题 →</button>
           </div>

@@ -126,6 +126,10 @@ python3 skills/geo-article-factory/scripts/workbench.py --workspace . --ensure-r
 npm run workbench
 ```
 
+The workbench starts in viewing mode. The agent edits and rebuilds the article while you inspect the draft, facts, reviews, images, preview and publishing status. Select a site or article and use the sync prompt after an external update. Switch to editing explicitly to use the existing authoring and export controls. The mode affects this page only. Local API permissions are unchanged.
+
+For bilingual articles, supply `--en-title` or start `draft.en.md` with `# English title`. Re-review a changed title in its language and a changed shared fact sheet in all languages. A date-only change requires a rebuild and verification. If an older review lacks evidence of the title or facts reviewed, keep the original report and obtain a fresh review before delivery. Use separate output folders when the selection changes.
+
 ## Run Tests
 
 Run `npm install` in `skills/geo-article-factory`. The full suite runs the real copy checker. For a separate checkout, set `GEO_FACTORY_COPY_SKILL_DIR` to the absolute path of its `skills/anti-defensive-copy` directory.
