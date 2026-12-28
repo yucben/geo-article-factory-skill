@@ -104,7 +104,7 @@ npx skills add yucben/anti-defensive-copy-skill
 按 skills/geo-article-factory/references/installation-and-hosts.md 操作。
 1. 确认当前 Agent 实际使用的技能目录，先核对本地改动，保留项目资料和私人配置。安装全部五个必装技能。主仓库提供 skills/setup-geo-factory-skill、skills/geo-topic-planner、skills/geo-article-factory 和 skills/geo-cms-publisher。另从 https://github.com/yucben/anti-defensive-copy-skill 安装 skills/anti-defensive-copy，包含文案检查脚本。没有 Git 可下载两个仓库的 ZIP，手动安装时将五个完整目录作为实文件放在同一级。
 2. 进入 setup-geo-factory-skill。检查并补齐依赖，在主技能目录运行 python3 scripts/doctor.py --workspace . --offline。缺 sharp 或 markdown-it 时加 --install-deps，修复后重新检查。仅当 installation_complete=true 时告诉我安装完成。仍有缺项时，告诉我缺什么、能先做什么。
-3. 直接使用我提供过的资料。还没有项目时，先让我看一篇本地示例。每次只问一个问题，等我回答再继续。
+3. 直接使用我提供过的资料。还没有项目时，先让我看一篇本地示例。每个阶段把仍缺的信息一次列全，等我回答后再继续。
 ```
 
 ### 多厂商盲评的 4 级自适应策略（`doctor.py` 自动探测）

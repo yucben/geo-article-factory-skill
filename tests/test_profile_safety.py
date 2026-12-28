@@ -132,11 +132,12 @@ class ProfileSafetyTests(unittest.TestCase):
         self.assertEqual(current["review_tier"], "B")
         self.assertEqual(current["sites"]["demo"], {"export_dir": "other", "cms_python_dir": str(self.root)})
 
-    def test_setup_and_install_prompt_share_one_question_default(self):
+    def test_setup_and_install_prompt_share_batched_stage_default(self):
         setup = (ROOT / "skills/setup-geo-factory-skill/SKILL.md").read_text(encoding="utf-8")
         prompt = (ROOT / "prompts/install-and-adapt-prompt-zh.txt").read_text(encoding="utf-8")
-        for text in (setup, prompt):
-            self.assertIn("每次只问一个问题", text)
-        self.assertIn("用户明确要求一次列齐", setup)
+        self.assertIn("每个阶段把所有仍缺的信息一次列全", setup)
+        self.assertIn("每个阶段把仍缺的信息一次列全", prompt)
+        self.assertIn("一轮收齐本站接入信息", setup)
         self.assertIn("只想看示例时，交付预览即可", setup)
-        self.assertNotIn("一轮收齐本站接入信息", setup)
+        self.assertNotIn("每次只问一个问题", setup)
+        self.assertNotIn("每次只问一个问题", prompt)

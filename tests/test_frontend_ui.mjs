@@ -502,3 +502,18 @@ test('edits made while a section is saving survive its response', async t => {
   assert.equal(writes[3].body.base_sha256, 'saved-title');
   assert.equal(writes[3].body.titles.zh, 'later title');
 });
+
+test('409 conflicts in saveMeta, saveManifest and uploadAssetToSlot reveal syncBanner', async t => {
+  const appSrc = fs.readFileSync(path.join(UI_DIR, 'app.js'), 'utf8');
+  for (const fnName of ['saveDraft', 'saveMeta', 'uploadAssetToSlot', 'saveManifest']) {
+    const start = appSrc.indexOf(`async function ${fnName}(`);
+    assert.ok(start >= 0, `missing ${fnName}`);
+    const next = appSrc.indexOf('\nasync function ', start + 1);
+    const body = next > 0 ? appSrc.slice(start, next) : appSrc.slice(start);
+    assert.match(body, /e\.status === 409/, `${fnName} must handle 409 conflict`);
+    assert.match(body, /#syncBanner['"]\)\.hidden = false/, `${fnName} must reveal #syncBanner on 409`);
+  }
+  const copyIdx = appSrc.indexOf('async function runCopyCheck(');
+  const copySlice = appSrc.slice(copyIdx, copyIdx + 160);
+  assert.match(copySlice, /if\s*\(!d\s*\|\|\s*isViewing\(\)\)\s*return;/, 'runCopyCheck must guard viewing mode');
+});

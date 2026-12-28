@@ -23,7 +23,7 @@ Every article lives in `<workspace>/articles/<slug>/`. Every project/website liv
 
 ## Context Pointers (Read Only What Applies)
 
-- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and one question at a time. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
+- **First use or unfinished setup**. Start `setup-geo-factory-skill` for a local sample and stage-batched setup questions. Follow the [installation guide](references/installation-and-hosts.md) to install the four GEO skills plus `anti-defensive-copy`. Only report a complete installation when `doctor.py --offline` reports `installation_complete=true`. Use `preview_ready` for previews.
 - **Before drafting**. Read the installed `anti-defensive-copy/SKILL.md` and apply its writing and editing passes. The checker runs again before review, final acceptance and export. Report warnings. Resolve any missing checker or error before proceeding. Only `completed=true` in the verification report indicates formal acceptance.
 - **Safe upgrades & update checks**: `doctor.py` and the local workbench silently check for newer releases once per 24 hours (offline-safe; disable via `GEO_FACTORY_NO_UPDATE_CHECK=1` or `--offline`). When upgrading standalone folders, check for customizations first. Update only installed skills and preserve workspace `profiles/`, `articles/`, `knowledge-bases/`, or `.geo-factory-local.json`.
 - **Onboarding a new site** (self-contained project folders, themes, `terminology_rules`, `lang_url_rules`, `asset-library.json`): read [references/site-profiles.md](references/site-profiles.md).
@@ -57,7 +57,7 @@ Reuses the exact same WebP/SVG compiler and contract verifier (`build_html.mjs` 
 
 ## Step 0: Onboard Any New Project (One-Time Per Website, ~3 Minutes)
 
-If `<workspace>/profiles/<site-id>/profile.json` is missing, check for existing project files before retrying. Preserve previously imported material. Reuse details the user already supplied and ask for the next missing requirement one question at a time, unless they request a single checklist. Defer optional details until they matter.
+If `<workspace>/profiles/<site-id>/profile.json` is missing, check for existing project files before retrying and preserve previously imported material. Reuse details the user already supplied and **ask for the remaining missing inputs together in one numbered batch**:
 
 1. **Site name, primary URL, languages** (`zh`, `en`, or `zh,en`), and GEO object (`c`, `b`, `b_primary_c_secondary`, or `c_primary_b_secondary`) plus article URL template (e.g., `https://example.com/guides/{slug}/`),
 2. **Knowledge base `.md` file location**,

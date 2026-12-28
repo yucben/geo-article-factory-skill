@@ -1201,13 +1201,18 @@ async function saveMeta() {
     await refreshSavedArticle(d);
     toast('已更新标题与发布日期');
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的文章信息已有更新。请先复制本地修改，再刷新核对。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 
 async function runCopyCheck() {
   const d = state.detail;
-  if (!d) return;
+  if (!d || isViewing()) return;
   if (state.dirtyDraft) return toast('请先保存当前正文再检查', true);
   const box = $('#copyGateBox');
   box.hidden = false;
@@ -1434,7 +1439,12 @@ async function uploadAssetToSlot(file, slotId = '', langSlot = 'zh') {
     await refreshSavedArticle(d, res.detail);
     toast(`已归档并绑定：${res.file} (${fmtBytes(res.bytes)})`);
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的配图清单已有更新。请先刷新核对后再上传。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 
@@ -1473,7 +1483,12 @@ async function saveManifest() {
     await refreshSavedArticle(d);
     toast('已保存配图 Alt 与图注');
   } catch (e) {
-    toast(e.message, true);
+    if (e.status === 409) {
+      toast('磁盘上的配图清单已有更新。请先复制本地修改，再刷新核对。', true);
+      $('#syncBanner').hidden = false;
+    } else {
+      toast(e.message, true);
+    }
   }
 }
 

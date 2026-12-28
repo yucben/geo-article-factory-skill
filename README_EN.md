@@ -95,7 +95,7 @@ Please install GEO Article Factory from https://github.com/yucben/geo-article-fa
 Follow skills/geo-article-factory/references/installation-and-hosts.md.
 1. Find this agent's active skills directory. Check local edits and preserve project data and private settings. Install all five required skills. The main repository provides skills/setup-geo-factory-skill, skills/geo-topic-planner, skills/geo-article-factory and skills/geo-cms-publisher. Also install skills/anti-defensive-copy and its checker from https://github.com/yucben/anti-defensive-copy-skill. Without Git, use both ZIP archives. For manual installs, copy all five complete directories as real sibling folders.
 2. Start setup-geo-factory-skill. From the core skill directory, run python3 scripts/doctor.py --workspace . --offline. Add --install-deps for missing sharp or markdown-it. Repair missing components, then check again. Report a complete installation only when installation_complete=true. Otherwise explain what is missing and what I can do now.
-3. Use information I have already provided. If I have no project yet, show me a local sample first. Ask one question at a time and wait for my answer.
+3. Use information I have already provided. If I have no project yet, show me a local sample first. List all missing inputs for each stage together in one numbered batch and wait for my reply.
 ```
 
 ---

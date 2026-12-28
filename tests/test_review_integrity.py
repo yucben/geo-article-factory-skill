@@ -312,3 +312,15 @@ class ReviewIntegrityTest(unittest.TestCase):
         write_json(self.state_path, dict(self.state, profile_path=str(override)))
         self.en.write_text(original.replace(LINK, ""), encoding="utf-8")
         prompt(self.article, "en", 2)
+
+    def test_unauthenticated_summary_policy_hash_does_not_fail_accepted_review(self):
+        rows = json.loads(self.history.read_text(encoding="utf-8"))
+        for row in rows:
+            if row["lang"] == "zh":
+                row.pop("scoring_policy_sha256", None)
+        write_json(self.history, rows)
+        summary_path = self.article / "reviews/zh-round-1/summary.json"
+        tampered = json.loads(summary_path.read_text(encoding="utf-8"))
+        tampered["scoring_policy_sha256"] = "0" * 64
+        write_json(summary_path, tampered)
+        self.statuses(zh="passed", en="passed")

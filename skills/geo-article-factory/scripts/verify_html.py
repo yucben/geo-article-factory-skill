@@ -302,7 +302,7 @@ def audit_review_gate(
 
     draft_path = article_dir / f"draft.{lang}.md"
     current_fp = compute_review_fingerprints(article_dir, lang, draft_path)
-    policy_hash = latest.get("scoring_policy_sha256") or summary_data.get("scoring_policy_sha256")
+    policy_hash = latest.get("scoring_policy_sha256") or accepted_summary.get("scoring_policy_sha256")
     context = latest.get("reviewed_context", accepted_summary.get("reviewed_context"))
     prompt_hash = latest.get("prompt_sha256") or accepted_summary.get("prompt_sha256")
     if context is None and prompt_hash:
